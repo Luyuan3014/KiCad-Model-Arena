@@ -491,6 +491,35 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             st,h,r,_=isolated_outcome(next_rid(),[missing,lane_rec(mB,70,False)])
         assert calls and arena.lanes[0]['score']==99 and st['lanes'][0]['score']==99 and r['lanes'][0]['score']==99
         assert st['outcome']['reason']=='only_pass' and st['outcome']['winner']=='A'
+
+        # R2: only a missing audit_status field may be inferred from legacy evidence.
+        for bad_st in ('interrupted',None,123):
+            assert arena.round_outcome([V(mA,score=80,passed=True,audit_status=bad_st),V(mB,score=70,passed=False)])['reason']=='unverified'
+        for unknown in ('interrupted','unknown_state',None,123):
+            pair=[lane_rec(mA,80,True,audit_status=unknown),lane_rec(mB,70,False)]
+            st,h,r,rep=isolated_outcome(next_rid(),pair)
+            assert st['lanes'][0]['audit_status']!='complete' and r['lanes'][0]['audit_status']!='complete'
+            assert r['legacy'] is False
+            for o in (st['outcome'],r):
+                assert (o['reason'],o['winner'],o['counted'])==('unverified',None,False),(unknown,o)
+            stats={(s['model'],s['effort']):s for s in h['stats']}
+            sa,sb=stats[(mA,'high')],stats[(mB,'high')]
+            for s in (sa,sb):
+                assert (s['wins'],s['losses'],s['draws'],s['games'])==(0,0,0,0) and s['win_rate'] is None
+            assert sa['valid_lanes']==0 and sa['passes']==0 and sa['pass_rate'] is None and sa['median_score'] is None
+            assert sb['valid_lanes']==1 and sb['passes']==0 and sb['pass_rate']==0.0
+            assert r['note'] in rep and 'reason=unverified' in rep and 'A 组胜' not in rep
+            a_row=next(line for line in rep.splitlines() if line.startswith('| A |'))
+            assert '| 未确认 |' in a_row, a_row
+
+        # Present 'complete' still requires valid evidence; missing field on a legacy record is inferred.
+        st,h,r,_=isolated_outcome(next_rid(),[lane_rec(mA,80,True,audit_status='complete',erc=None),lane_rec(mB,70,False)])
+        assert st['lanes'][0]['audit_status']!='complete' and st['outcome']['reason']=='unverified' and r['reason']=='unverified'
+        assert all(s['valid_lanes']!=1 or s['model']!=mA for s in h['stats'])
+        legacy_pair=[lane_rec(mA,80,True),lane_rec(mB,70,False)]
+        for s in legacy_pair:s.pop('audit_status')
+        st,h,r,_=isolated_outcome(next_rid(),legacy_pair)
+        assert r['legacy'] is True and st['outcome']['reason']=='only_pass' and st['outcome']['winner']=='A' and st['outcome']['counted'] is True
     server.shutdown()
 
 print('PASS')

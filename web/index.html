@@ -105,6 +105,10 @@ const GSHORT={'电路连接':'电路','元件与封装':'元件','原理图可�
 const fmtTok=n=>n===null||n===undefined?'—':n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e4?(n/1e3).toFixed(1)+'k':Number(n).toLocaleString();
 const pct=x=>x===null||x===undefined?'—':(x*100).toFixed(1)+'%';
 const hasScore=s=>s.score!==null&&s.score!==undefined;
+const auditDone=s=>s.audit_status==='complete';
+const gateLabel=s=>s.audit_status==='pending'?'复核未结束':'复核不完整';
+const gatePill=(s,passText='硬门槛通过')=>!auditDone(s)?'<span class="pill mut">'+gateLabel(s)+'</span>':'<span class="pill '+(s.passed?'ok':'no')+'">'+(s.passed?passText:'未过硬门槛')+'</span>';
+const gateText=s=>!auditDone(s)?'未确认（'+gateLabel(s)+'）':s.passed?'通过':'未通过';
 const groupText=g=>Object.entries(g||{}).map(([k,v])=>k+' '+v[0]+'/'+v[1]).join('；');
 const costHtml=(c,t,cur)=>c!==null&&c!==undefined?'<span title="按当前单价估算，非账单">'+esc(cur)+Number(c).toFixed(4)+'</span>':(t?'<button type="button" class="linkbtn price-open" title="尚未配置该模型的 Token 单价，点击设置">未设单价</button>':'<span class="muted">—</span>');
 function outcomeText(o){return o?o.note:'本轮尚未完成或复核未结束，暂不判胜。';}
@@ -149,12 +153,12 @@ function render(){
  q('.report').innerHTML=[['ERC 错误',s.erc],['DRC 错误',s.drc],['未连接',s.open],['图板差异',s.parity],['警告',s.warns]].map(([key,v])=>'<span>'+key+' <b class="'+(v?'bad':'')+'">'+(v??'—')+'</b></span>').join('');
  const cur=(state.pricing&&state.pricing.currency)||'¥',t=s.tokens;
  q('.score-num strong').textContent=hasScore(s)?s.score:(s.status==='独立复核中'?'…':'—');
- q('.groups').innerHTML=hasScore(s)?'<span class="pill '+(s.passed?'ok':'no')+'">'+(s.passed?'硬门槛通过':'未过硬门槛')+'</span>'+Object.entries(s.groups||{}).map(([k,v])=>'<span class="gchip" title="'+esc(k)+'">'+esc(GSHORT[k]||k)+' '+v[0]+'/'+v[1]+'</span>').join(''):'<span class="muted" style="font-size:12px">'+(run&&s.status==='独立复核中'?'正在独立复核与评分…':'赛后自动出分（满分 100）')+'</span>';
+ q('.groups').innerHTML=hasScore(s)?gatePill(s)+Object.entries(s.groups||{}).map(([k,v])=>'<span class="gchip" title="'+esc(k)+'">'+esc(GSHORT[k]||k)+' '+v[0]+'/'+v[1]+'</span>').join(''):(s.audit_status==='failed'?gatePill(s):'<span class="muted" style="font-size:12px">'+(run&&s.status==='独立复核中'?'正在独立复核与评分…':'赛后自动出分（满分 100）')+'</span>');
  q('.score-btn').disabled=!s.score_detail||!s.score_detail.length;
  q('.tokenbar').innerHTML=(t?'<span title="输入 '+t.input.toLocaleString()+'（含缓存 '+t.cached.toLocaleString()+'）">输入 <b>'+fmtTok(t.input)+'</b></span><span title="输出 '+t.output.toLocaleString()+'（含推理 '+t.reasoning.toLocaleString()+'）">输出 <b>'+fmtTok(t.output)+'</b></span><span title="缓存命中率 = 缓存输入 / 输入">缓存 <b>'+pct(t.cache_hit)+'</b></span>':'<span>'+(run?'Token：等待回合结束上报（进程提前终止则不上报）':'Token 与成本 · 赛后统计')+'</span>')+'<span class="push">估算成本 '+costHtml(s.cost,t,cur)+'</span>';
  q('.log small').textContent='用时 '+minsec(s.seconds);
  q('pre').textContent=s.events.length?s.events.join('\n'):'暂无工具调用';
- q('.log p').textContent=(s.passed===undefined?'':s.passed?'自动项通过，请复核图纸。\n':'自动项未通过。\n')+(s.message||'');
+ q('.log p').textContent=(run&&!auditDone(s)?gateLabel(s)+'，硬门槛结论未确认。\n':s.passed===undefined?'':s.passed?'自动项通过，请复核图纸。\n':'自动项未通过。\n')+(s.message||'');
  });
 }
 async function poll(){if(closed)return;try{const r=await fetch('/state');const prevBusy=state?.busy;if(!r.ok)throw Error();state=await r.json();render();$('#link').textContent='● 本机已连接';if(prevBusy&&!state.busy)loadHistory()}catch{$('#link').textContent='服务未连接';$('#go').disabled=true}}
@@ -196,7 +200,7 @@ function renderHistory(){
  };
  const lcell=v=>{
   const nm=state?.models?.[v.model]?.name||v.model;
-  return '<td class="wrap" style="min-width:190px" title="'+esc(groupText(v.groups))+'"><div><b>'+(hasScore(v)?v.score:'—')+'</b><span class="muted"> /100</span> '+(v.passed?'<span class="pill ok">硬门槛过</span>':'<span class="pill no">未过硬门槛</span>')+(v.status!=='已交卷'?' <span class="pill mut">'+esc(v.status)+'</span>':'')+'</div><div class="muted" style="font-size:11px;margin-top:3px">'+esc(nm)+' · '+esc(v.effort)+'</div></td>';
+  return '<td class="wrap" style="min-width:190px" title="'+esc(groupText(v.groups))+'"><div><b>'+(hasScore(v)?v.score:'—')+'</b><span class="muted"> /100</span> '+gatePill(v,'硬门槛过')+(v.status!=='已交卷'?' <span class="pill mut">'+esc(v.status)+'</span>':'')+'</div><div class="muted" style="font-size:11px;margin-top:3px">'+esc(nm)+' · '+esc(v.effort)+'</div></td>';
  };
  $('#historyTable').innerHTML='<thead><tr><th>轮次</th><th>A 组</th><th>B 组</th><th>结果</th><th>总 Token</th><th>估算成本</th><th>用时</th><th>文件</th></tr></thead><tbody>'+
   (history.rounds.length?history.rounds.map(r=>{
@@ -214,7 +218,7 @@ function showScore(i){
  const s=state?.lanes?.[i];if(!s)return;
  $('#scoreTitle').textContent=('AB'[i])+' 组自动评分明细 · 总分 '+(s.score??'—')+' / 100';
  const rows=(s.score_detail||[]).map(it=>'<tr><td>'+esc(it.group)+'</td><td>'+esc(it.name)+'</td><td><b class="'+(it.got>=it.max?'good':it.got>0?'warn':'bad')+'">'+it.got+'</b></td><td>'+it.max+'</td><td class="wrap">'+esc(it.note)+'</td></tr>').join('');
- $('#scoreBody').innerHTML='<p class="hist-note"><b>'+esc(state.models?.[s.model]?.name||s.model)+'</b> · '+esc(s.effort)+' · '+esc(s.status)+'　|　硬门槛 passed：'+(s.passed?'通过':'未通过')+'<br>分组小计：'+esc(groupText(s.groups))+'<br>胜负按统一规则（双方通过才比总分；仅一方通过则通过方胜；双方均未通过不计正式胜负）。可读性/布局分项是按源文件几何与标注包围盒自动判定的代理指标。</p>'+
+ $('#scoreBody').innerHTML='<p class="hist-note"><b>'+esc(state.models?.[s.model]?.name||s.model)+'</b> · '+esc(s.effort)+' · '+esc(s.status)+'　|　硬门槛 passed：'+gateText(s)+'<br>分组小计：'+esc(groupText(s.groups))+'<br>胜负按统一规则（双方通过才比总分；仅一方通过则通过方胜；双方均未通过不计正式胜负）。可读性/布局分项是按源文件几何与标注包围盒自动判定的代理指标。</p>'+
   '<table class="data"><thead><tr><th>分组</th><th>评分项</th><th>得分</th><th>满分</th><th class="wrap">判定依据（实测值与阈值）</th></tr></thead><tbody>'+(rows||'<tr><td colspan="5" class="muted">尚未生成分项明细。</td></tr>')+'</tbody></table>';
  if(!$('#scoreModal').open)$('#scoreModal').showModal();
 }

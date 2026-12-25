@@ -427,9 +427,11 @@ def _evidence_valid(s,score):
             and _valid_score(score))
 
 def _audit_status(s,score):
+    if 'audit_status' not in s:
+        return 'complete' if _evidence_valid(s,score) else 'failed'
     st=s.get('audit_status')
-    if st in ('pending','failed'):return st
-    return 'complete' if _evidence_valid(s,score) else 'failed'
+    if st=='pending':return st
+    return 'complete' if st=='complete' and _evidence_valid(s,score) else 'failed'
 
 def state_lane(s,pricing):
     t=token_info(s.get('usage'))
@@ -465,7 +467,7 @@ def round_outcome(views):
     not_sub=[f"{side} 组{v.get('status')}" for side,v in zip('AB',views) if v.get('status')!='已交卷']
     if not_sub:
         return make('incomplete',None,None,False,'、'.join(not_sub)+'，保留已有分项，不计正式胜负')
-    invalid=[side for side,v in zip('AB',views) if v.get('audit_status')=='failed' or v.get('audit_status')=='pending' or not _evidence_valid(v,v.get('score'))]
+    invalid=[side for side,v in zip('AB',views) if _audit_status(v,v.get('score'))!='complete']
     sv_mismatch=a.get('score_version',1)!=b.get('score_version',1)
     if invalid or sv_mismatch:
         detail='两侧评分版本不一致' if sv_mismatch else f"{invalid[0]} 组复核证据缺失或分数无效"
@@ -602,7 +604,8 @@ def write_report(folder,lanes):
            '|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
     for side,v in zip('AB',views):
         g=v['groups'];t=v['tokens']
-        row=[side,f"`{md(v['model'])}`",v['effort'],v['status'],'是' if v['passed'] else '否',v['score'],
+        passed_text='未确认' if v['audit_status']!='complete' else ('是' if v['passed'] else '否')
+        row=[side,f"`{md(v['model'])}`",v['effort'],v['status'],passed_text,v['score'],
              g['电路连接'][0],g['元件与封装'][0],g['原理图可读性'][0],g['PCB'][0],g['验证'][0],
              v['seconds'],v['calls'],f"{t['input']:,}" if t else '—',f"{t['cached']:,}" if t else '—',f"{t['output']:,}" if t else '—',
              fmt_cost(v['cost'],bool(t))]
