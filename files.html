@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本轮文件 · $run</title><link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f4f7;color:#142336;font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+header{background:#101f32;color:white;padding:16px 4%;font-size:16px;font-weight:600}
+main{width:min(1080px,92%);margin:30px auto}nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1,h2{margin:0}h1{font-size:26px;margin-right:auto}h2{font-size:18px;margin-bottom:12px}
+button,nav a{background:white;border:1px solid #ced7e0;color:inherit;font:inherit;cursor:pointer;border-radius:7px;padding:7px 14px}
+button{background:#106453;color:white;border-color:#106453}a{color:inherit;text-decoration:none}a:hover,button:hover{filter:brightness(.93)}
+code{user-select:all;overflow-wrap:anywhere}p{color:#536479}
+article{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:16px;margin:24px 0}
+section{border:1px solid #d6dfe9;border-top:3px solid #106453;border-radius:10px;padding:18px;background:white}
+section:nth-child(2){border-top-color:#285acc}section:nth-child(3){border-top-color:#b74819}
+section a{display:block;border-top:1px solid #e6eaf0;padding:8px 0;color:#1b5194;overflow-wrap:anywhere}section a:hover{text-decoration:underline}
+</style></head><body>
+<header><a href="/">←　KiCad 双模型竞技场</a></header>
+<main><nav><h1>本轮文件</h1><button id="open">在资源管理器中打开</button><button id="copy">复制路径</button></nav>
+<p><code>$folder</code></p>
+<p id="notice" role="status">点击报告可查看，点击 KiCad 源文件可下载。比赛中请勿编辑工程，刷新本页可查看新文件。</p>
+<article>$listing</article>
+<p>完整工程和其他输出请在资源管理器中查看。日志可能含本机路径等信息，分享前请检查。</p>
+</main><script>
+const notice=document.querySelector('#notice');
+document.querySelector('#open').onclick=async()=>{
+ try{
+  const response=await fetch('/open/$run',{method:'POST',headers:{'X-Arena':'1'}});
+  notice.textContent=response.ok?'已请求打开资源管理器。若窗口未出现，请复制路径后粘贴到资源管理器地址栏。':await response.text();
+ }catch{notice.textContent='服务未连接，请复制路径后在资源管理器中打开。'}
+};
+document.querySelector('#copy').onclick=async()=>{
+ try{await navigator.clipboard.writeText(document.querySelector('code').textContent);notice.textContent='已复制目录路径。'}
+ catch{notice.textContent='浏览器未允许复制，请选中上方路径手动复制。'}
+};
+</script></body></html>

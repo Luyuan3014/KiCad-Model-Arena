@@ -1,4 +1,6 @@
 import os, sys, json, tomllib, subprocess, time, threading, shutil, re, math
+from html import escape
+from string import Template
 from pathlib import Path
 HOME = Path(__file__).resolve().parent
 CONF = tomllib.loads((Path.home()/'.codex/config.toml').read_text('utf-8-sig'))
@@ -66,7 +68,7 @@ import webbrowser, psutil, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from judge import audit,preview,netlist,score as score_design,GROUP_MAX
 from datetime import datetime
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote
 
 LIMIT=45*60
 HIDE=subprocess.CREATE_NO_WINDOW
@@ -303,6 +305,25 @@ def race():
         (run_dir/'results.json').write_text(json.dumps(lanes,ensure_ascii=False,indent=2),encoding='utf8')
     finally:busy=False
 
+FILES=['results.json','赛后评审.md']
+for side in 'AB':
+    FILES.append(side+'-error.txt')
+    FILES.extend(side+'/Chase.kicad_'+ext for ext in ('pro','sch','pcb'))
+    FILES.extend(side+'-review/'+name for name in (
+        'sch.pdf','pcb.pdf','erc.json','drc.json','netlist.xml','events.txt','codex.log','audit-error.txt'))
+
+def file_page(folder):
+    groups={'本轮汇总':[], 'A 组':[], 'B 组':[]}
+    for name in FILES:
+        if not (folder/name).is_file():continue
+        group=name[0]+' 组' if name[0] in 'AB' else '本轮汇总'
+        action='download' if '.kicad_' in name else 'target="_blank" rel="noopener"'
+        groups[group].append(f'<a href="{name}" {action}>{name}</a>')
+    listing=''.join(f'<section><h2>{label}</h2>'+(''.join(links) or '暂无文件')+'</section>'
+                    for label,links in groups.items())
+    return Template((HOME/'files.html').read_text('utf8')).substitute(
+        run=folder.name,folder=escape(str(folder)),listing=listing)
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def reply(self,data,kind='text/plain',code=200):
@@ -312,6 +333,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Frame-Options','DENY')
         self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Cross-Origin-Resource-Policy','same-origin')
         self.send_header('Content-Length',str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -325,6 +347,16 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/state':
             return self.reply(json.dumps(dict(busy=busy,lanes=[dict(s,groups=groups_of(s.get('score_detail'))) for s in lanes],models=OPTIONS,run=run_dir.name if run_dir else '',limit=LIMIT),ensure_ascii=False),
                               'application/json')
+        m=re.fullmatch(r'/files/('+RUN_ID+r')/(.*)',path)
+        if m and (folder:=round_folder(m[1])):
+            if not m[2]:return self.reply(file_page(folder),'text/html')
+            name=unquote(m[2])
+            if name in FILES:
+                f=folder/name
+                if f.is_file() and f.resolve()==folder.resolve()/name:
+                    kind={'.pdf':'application/pdf','.json':'application/json'}.get(f.suffix,'text/plain')
+                    if f.suffix.startswith('.kicad_'):kind='application/octet-stream'
+                    return self.reply(f.read_bytes(),kind)
         m=re.fullmatch(r'/([AB])/(sch|pcb)\.png',path)
         if run_dir and m:
             f=run_dir/(m[1]+'-review')/(m[2]+'.png')
@@ -352,7 +384,11 @@ class Handler(BaseHTTPRequestHandler):
                 busy=True
                 threading.Thread(target=race).start()
             elif self.path=='/stop' and busy:stop.set()
-            elif self.path=='/open' and run_dir:os.startfile(run_dir)
+            elif self.path=='/open' or self.path.startswith('/open/'):
+                folder=run_dir if self.path=='/open' else round_folder(self.path[6:])
+                if not folder or not folder.is_dir():return self.reply('本轮目录不存在',code=404)
+                try:os.startfile(folder)
+                except OSError:return self.reply('无法打开资源管理器，请复制目录路径。',code=500)
             elif self.path=='/close' and not busy:threading.Thread(target=self.server.shutdown).start()
             else:return self.reply('当前状态无法执行',code=409)
         self.reply('OK')

@@ -44,6 +44,14 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             assert s['model']==model and s['effort']==choice['effort']
             args=arena.command(folder/side,s['model'],s['effort'])
             assert args[args.index('-m')+1]==model and args[args.index('--effort')+1]==choice['effort']
+        url='/files/'+state['run']+'/'
+        code,page=request(url)
+        assert code==200 and state['run'].encode() in page
+        (folder/'results.json').write_text('{"ok":1}',encoding='utf8')
+        assert request(url+'results.json')==(200,b'{"ok":1}')
+        assert request(url+'../index.html')[0]==404
+        assert request('/files/00000000-000000-000000/')[0]==404
+        assert request('/open/00000000-000000-000000','')[0]==404
         sc,det=arena.ensure_score(Path(tmp)/'round','A',{'nets':0})
         assert isinstance(sc,(int,float)) and isinstance(det,list) and det
         assert arena.ensure_score(Path(tmp)/'round','A',{'nets':0})==(sc,det)

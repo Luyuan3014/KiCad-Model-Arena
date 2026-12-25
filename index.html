@@ -9,6 +9,7 @@
 select{background:#fafcfd;color:#142336;padding:7px 9px;border:1px solid #cbd6e2;border-radius:6px;font:14px "Segoe UI","Microsoft YaHei",sans-serif;min-width:0;flex:1;cursor:pointer}
 select:focus-visible{outline:2px solid var(--accent)}
 .effort{min-width:106px}.top>div:nth-child(2){min-width:0;overflow-wrap:anywhere}.badge,.status{flex-shrink:0}
+#files:not([href]){opacity:.48;cursor:default}
 @media(max-width:840px){.settings{padding:0 13px 13px;gap:8px}.settings label{flex:1 1 100%}.settings span{width:54px}.row{flex-wrap:wrap}header button{margin-left:auto}}
 .scorebar{display:flex;align-items:center;gap:12px;padding:11px 18px;border-bottom:1px solid #edf1f5;background:#fff;flex-wrap:wrap}
 .score-num{display:flex;align-items:baseline;gap:4px;min-width:86px}
@@ -31,7 +32,7 @@ table.data td.wrap,table.data th.wrap{white-space:normal;min-width:200px}
 <main><nav><div><h1>五灯流水板 <span style="color:#738399;font-weight:400;font-size:.72em">/ 双人同题赛</span></h1><p>TLC555 + CD4017　 ·　5 V　 ·　20 个器件　 ·　60 × 38 mm 双层板</p></div>
 <div class="actions"><div class="center"><small>剩余时间</small><div class="time" id="clock">45:00</div></div><button id="go" disabled>▶　同时开赛</button></div></nav>
 <div class="row"><div id="mode"><button class="on" data-k="sch">原理图</button><button data-k="pcb">PCB</button></div><span class="muted" style="font-size:12px">每 10 秒检查已保存的图纸，点击可放大</span>
-<button id="brief" class="mini push">查看赛题</button><button id="files" class="mini" disabled>本轮文件 ↗</button></div>
+<button id="brief" class="mini push">查看赛题</button><a id="files" class="mini" target="_blank" rel="noopener" aria-disabled="true">本轮文件 ↗</a></div>
 <section></section>
 <footer><div id="note">点击开赛将同时调用两个模型，使用本机配置的模型额度。</div>验收采用独立导出的网表、ERC、DRC 和图板一致性报告。布局、走线、封装与图面质量需人工复核。</footer></main>
 <dialog id="modal"><div class="row"><h2>统一赛题</h2><button class="push" onclick="this.closest('dialog').close()">关闭</button></div><pre></pre></dialog>
@@ -90,7 +91,10 @@ function render(){
   });
   configuredRun=run;
  }
- $('#close').disabled=busy;$('#files').disabled=!run;$('#go').disabled=pending;
+ if(run)$('#files').setAttribute('href','/files/'+run+'/');
+ else $('#files').removeAttribute('href');
+ $('#files').setAttribute('aria-disabled',String(!run));
+ $('#close').disabled=busy;$('#go').disabled=pending;
  $('#go').textContent=busy?'■　停止本轮':run?'▶　再赛一轮':'▶　同时开赛';
  $('#go').classList.toggle('stop',busy);
  $('#clock').textContent=minsec(Math.max(0,limit-Math.max(...lanes.map(s=>s.seconds))));
@@ -129,7 +133,7 @@ function showScore(i){
 async function poll(){if(closed)return;try{const r=await fetch('/state');if(!r.ok)throw Error();state=await r.json();render();$('#link').textContent='● 本机已连接'}catch{$('#link').textContent='服务未连接';$('#go').disabled=true}}
 async function action(path){pending=true;$('#go').disabled=true;try{const r=await fetch('/'+path,{method:'POST',headers:{'X-Arena':'1','Content-Type':'application/json'},body:path==='start'?JSON.stringify(choices()):undefined});if(!r.ok){alert(await r.text());return}if(path==='close'){closed=true;$('#link').textContent='服务已关闭';$('#note').textContent='服务已关闭，可关闭此页。';$('#close').disabled=true}}catch{alert('操作没有完成，请检查本地服务。')}finally{pending=false;await poll()}}
 $('#go').onclick=()=>{if(state.busy){if(confirm('停止两边的任务并保留已保存的工程？'))action('stop')}else action('start')};
-$('#files').onclick=()=>action('open');$('#close').onclick=()=>action('close');
+$('#close').onclick=()=>action('close');
 $('#brief').onclick=async()=>{$('#modal pre').textContent=await(await fetch('/brief')).text();$('#modal').showModal()};
 document.querySelectorAll('#mode button').forEach(b=>b.onclick=()=>{mode=b.dataset.k;$('#mode .on').classList.remove('on');b.classList.add('on');render()});
 poll();setInterval(poll,1500);
