@@ -1,0 +1,38 @@
+# KiCad 模型竞技场
+
+在同一页面并排查看两个 Codex 模型的 KiCad 原理图、PCB、工具调用和独立检查结果。当前赛题是 TLC555 与 CD4017 五灯流水板。
+
+## 本机启动
+
+双击项目根目录的 **Start.cmd**，或在此目录运行以下命令。
+
+```powershell
+python -B arena.py
+```
+
+打开 [本机竞技场](http://127.0.0.1:17851/)，点击「同时开赛」才会访问模型服务、消耗模型额度。每次比赛单独写到本项目的 `Runs/` 下，Git 忽略该目录。比赛规则、评分和日志位置见 [使用说明](使用说明.md)。
+
+同一端口只运行一个实例。修改 Python 后，先在空闲时点击「关闭服务」，再从此目录启动。修改页面后刷新浏览器即可。
+
+## 运行环境
+
+已验证的主程序环境为 Windows、Python 3.12。若 Python 环境缺少依赖，在项目根目录执行 `python -m pip install -r requirements.txt`。另需以下本机工具和配置。
+
+- npm 安装的 Codex CLI，使用当前 Windows 用户的 `~/.codex/config.toml`、模型目录和已登录的本地模型代理。
+- 在 Codex 中配置名为 `kicad-mcp-pro` 的 stdio 服务，其环境变量 `KICAD_MCP_KICAD_CLI` 指向 KiCad 11 的 `kicad-cli.exe`。
+- 工程路径验证由 `%APPDATA%\uv\tools\kicad-mcp-pro\Scripts\python.exe` 运行，使用该环境中的 KiPy。
+
+模型凭据和全局配置保持在用户目录。不要将它们复制到仓库。
+
+## 后续开发
+
+| 修改内容 | 入口 |
+| --- | --- |
+| 页面、模型显示名、进度和图纸预览 | `index.html` |
+| 模型别名、工具白名单、定时、双路进程和本地 HTTP 接口 | `arena.py` |
+| 参赛提示和初始工程 | `brief.txt`、`Starter/` |
+| 引脚网络、器件规则、预览导出和 ERC/DRC | `judge.py` |
+| 后台 KiCad 版本与工程路径校验 | `verify.py` |
+| 离线网表回归测试 | `python -B test_judge.py` |
+
+更换模型时同步核对 `arena.py` 中的 `MODELS` 和 `index.html` 中的 `names`。修改赛题时同步更新器件及网络判定、初始工程、测试数据和页面计数。原理图及 PCB 文件主名当前为 `Chase`。修改时限时一并更新 `LIMIT` 和赛题说明。

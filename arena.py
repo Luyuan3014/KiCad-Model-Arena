@@ -1,0 +1,272 @@
+import os, sys, json, tomllib, subprocess, time, threading, shutil
+from pathlib import Path
+HOME = Path(__file__).resolve().parent
+CONF = tomllib.loads((Path.home()/'.codex/config.toml').read_text('utf-8-sig'))
+MCP = 'kicad-mcp-pro'
+CLI = Path(CONF['mcp_servers'][MCP]['env']['KICAD_MCP_KICAD_CLI'])
+CODEX = next((Path(os.environ['APPDATA'])/'npm/node_modules/@openai/codex').rglob('codex.exe'))
+MODELS = ['global:kimi-k3.2-flash','global:deepseek-v4.1-flash']
+TOOLS="""kicad_get_version kicad_get_project_info project_get_next_action lib_get_symbol_info lib_get_footprint_info
+lib_search_symbols lib_search_footprints sch_add_symbol sch_add_component sch_add_wire sch_add_power_symbol
+sch_add_no_connect sch_add_label sch_add_labels sch_add_missing_junctions sch_apply_plan sch_preview_plan
+sch_build_circuit sch_verify_plan sch_get_symbols sch_get_wires sch_get_pin_positions sch_get_bounding_boxes
+sch_get_connectivity_graph sch_get_circuit_ir sch_get_net_names sch_get_labels sch_trace_net sch_get_sheet_info
+sch_delete_wire sch_delete_symbol sch_delete_no_connect sch_delete_label sch_move_symbol sch_move_label
+sch_modify_property sch_update_properties sch_modify_label sch_route_wire_between_pins sch_render_png
+sch_visual_qa sch_autoplace_fields sch_fix_readability sch_set_title_block_info sch_check_power_flags
+sch_analyze_net_compilation schematic_connectivity_gate lib_assign_footprint run_erc run_drc export_sch_pdf
+export_netlist export_pcb_pdf pcb_sync_from_schematic pcb_get_board_summary pcb_get_footprints pcb_get_nets
+pcb_get_tracks pcb_get_ratsnest pcb_get_design_rules pcb_auto_place_by_schematic pcb_auto_place_force_directed
+pcb_place_decoupling_caps pcb_align_footprints pcb_visual_qa pcb_get_live_edit_state get_unconnected_nets
+route_plan_between_pads route_apply_candidate route_plan_one_through_via route_apply_one_through_via_candidate
+pcb_transfer_quality_gate validate_footprints_vs_schematic pcb_save pcb_move_footprint pcb_add_track pcb_add_track_segment pcb_route_trace pcb_add_tracks_bulk pcb_add_text pcb_add_via pcb_add_zone pcb_refill_zones pcb_get_zones pcb_get_vias""".split()
+def command(folder,model):
+    args=[CODEX,'exec','--json','--ephemeral','--skip-git-repo-check','--no-read-memories','--no-subagents',
+          '--web-search','disabled','-m',model,'--effort','high','-s','read-only','--color','never']
+    for feat in ['plugins','apps','mcp_connection_sharing','mcp_lazy_stdio_startup','shell_tool']:
+        args += ['--disable',feat]
+    for other in CONF['mcp_servers']:
+        if other!=MCP: args+=['-c',f'mcp_servers.{other}.enabled=false']
+    prefix=f'mcp_servers.{MCP}.'
+    args+=['-c',prefix+'enabled_tools='+json.dumps(TOOLS)]
+    for tool in TOOLS:
+        args+=['-c',prefix+'tools.'+tool+'.approval_mode="approve"']
+    sock='ipc://'+str(folder/'api.sock')
+    env={'KICAD_MCP_PROJECT_DIR':str(folder),'KICAD_MCP_WORKSPACE_ROOT':str(folder),
+         'KICAD_MCP_OUTPUT_DIR':str(folder/'output'),'KICAD_API_SOCKET':sock,'KICAD_MCP_KICAD_SOCKET_PATH':sock}
+    for key,value in env.items():
+        args+=['-c',prefix+'env.'+key+'='+json.dumps(value,ensure_ascii=False)]
+    catalog=json.loads((Path.home()/'.codex'/CONF['model_catalog_json']).read_text('utf-8-sig'))
+    catalog['models']=[dict(m,supports_search_tool=False) for m in catalog['models'] if m['slug']==model]
+    if len(catalog['models'])!=1:raise RuntimeError('Model alias missing: '+model)
+    target=folder.parent/(folder.name+'.catalog.json')
+    target.write_text(json.dumps(catalog),encoding='utf8')
+    args+=['-c','model_catalog_json='+json.dumps(str(target),ensure_ascii=False)]
+    return args+['-c',prefix+'required=true','-c',prefix+'cwd='+json.dumps(str(folder),ensure_ascii=False)]
+
+
+import re, webbrowser, psutil, traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from judge import audit,preview,netlist
+from datetime import datetime
+from urllib.parse import urlsplit
+
+LIMIT=45*60
+HIDE=subprocess.CREATE_NO_WINDOW
+KIPY=Path(os.environ['APPDATA'])/'uv/tools/kicad-mcp-pro/Scripts/python.exe'
+RUNS=HOME/'Runs'
+lock=threading.Lock()
+stop=threading.Event()
+run_dir=None
+def fresh():
+    return [dict(model=model,status='等待开赛',calls=0,events=[],seconds=0,sch=0,pcb=0) for model in MODELS]
+lanes=fresh()
+busy=False
+start_time=None
+
+def event(s,msg):
+    s['events']=([f"{s['seconds']//60:02}:{s['seconds']%60:02}  {msg}"]+s['events'])[:6]
+
+def kill(p):
+    if p and p.poll() is None:
+        try:
+            kids=psutil.Process(p.pid).children(recursive=True)
+            p.kill()
+            for k in kids:
+                try:k.kill()
+                except psutil.NoSuchProcess:pass
+        except (psutil.NoSuchProcess,ProcessLookupError):pass
+        p.wait(timeout=10)
+
+def render_loop(folder,review,s,done):
+    stamps={}
+    while True:
+        final=done.is_set()
+        for k in ['sch','pcb']:
+            try:
+                path=folder/('Chase.kicad_'+k)
+                stamp=path.stat().st_mtime_ns
+                if stamps.get(k)==stamp:continue
+                raw=path.read_text('utf-8')
+                if k=='sch':
+                    s['parts']=len(set(re.findall(r'\(property "Reference" "([UCJDR]\d+)"',raw)))
+                else:
+                    s['footprints']=len(re.findall(r'(?m)^\s*\(footprint\s+"',raw))
+                if preview(CLI,folder,review,k):
+                    s[k]=time.time_ns()//1000000
+                else:s[k]=0
+                if k=='sch' and not final and s.get('parts'):
+                    try:s['nets']=netlist(CLI,folder,review)['nets']
+                    except Exception:s['nets']=None
+                stamps[k]=stamp
+            except Exception as e:
+                if final:event(s,'预览失败 '+k+' '+type(e).__name__)
+        if final:return
+        done.wait(10)
+
+def consume(p,s,review):
+    with (review/'events.txt').open('w',encoding='utf-8') as log:
+        for line in p.stdout:
+            try:e=json.loads(line)
+            except ValueError:continue
+            t=e.get('type')
+            i=e.get('item',{})
+            if i.get('type')=='mcp_tool_call':
+                tool=i.get('tool','')
+                if t=='item.started':
+                    s['calls']+=1
+                    event(s,tool)
+                    s['status']='PCB 设计' if tool.startswith(('pcb_','route_')) else '原理图设计' if tool.startswith('sch_') else '检查中' if tool in ('run_erc','run_drc') else '执行中'
+                    print(s['seconds'],tool,file=log,flush=True)
+                elif i.get('error') or i.get('status')=='failed':
+                    event(s,tool+' 失败')
+            elif t=='item.completed' and i.get('type')=='agent_message':
+                msg=i.get('text','')
+                s['message']=msg[:450]
+                print(msg,file=log,flush=True)
+            elif t=='turn.completed':
+                s['usage']=e.get('usage',{})
+            elif t in ('error','turn.failed'):
+                msg=str(e.get('message') or (e.get('error') or {}).get('message','运行失败'))
+                event(s,'请求异常，详见本轮日志')
+                print(msg[:1000],file=log,flush=True)
+
+def bell():
+    global start_time
+    start_time=time.monotonic()
+
+def lane(index,barrier):
+    s=lanes[index]
+    folder=run_dir/('A' if index==0 else 'B')
+    review=run_dir/(folder.name+'-review')
+    proc=api=renderer=None
+    done=threading.Event()
+    try:
+        s['status']='连接独立工程'
+        review.mkdir()
+        shutil.copytree(HOME/'Starter',folder)
+        args=command(folder,s['model'])
+        api=subprocess.Popen([CLI,'api-server','--socket',folder/'api.sock',folder/'Chase.kicad_pcb'],
+                             cwd=folder,creationflags=HIDE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        for _ in range(80):
+            if api.poll() is not None or stop.is_set():raise RuntimeError('KiCad 后台未启动')
+            if str(folder/'api.sock') in os.listdir(r'\\.\pipe'):break
+            time.sleep(.2)
+        subprocess.run([KIPY,HOME/'verify.py',folder],cwd=folder,timeout=15,check=True,capture_output=True,creationflags=HIDE)
+        prompt=(HOME/'brief.txt').read_text('utf-8')+'\n本轮唯一工程目录为 '+str(folder)
+        s['status']='就绪'
+        barrier.wait(timeout=45)
+        if stop.is_set():
+            s['status']='已停止'
+            return
+        s['status']='模型启动中'
+        with (review/'codex.log').open('wb') as log:
+            proc=subprocess.Popen(args+['-'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log,cwd=folder,creationflags=HIDE)
+            proc.stdin.write(prompt.encode('utf-8'))
+            proc.stdin.close()
+        reader=threading.Thread(target=consume,args=(proc,s,review))
+        reader.start()
+        renderer=threading.Thread(target=render_loop,args=(folder,review,s,done))
+        renderer.start()
+        status='已交卷'
+        while proc.poll() is None:
+            s['seconds']=int(time.monotonic()-start_time)
+            if stop.is_set() or s['seconds']>=LIMIT or api.poll() is not None:
+                status='已停止' if stop.is_set() else '已超时' if s['seconds']>=LIMIT else '后台中断'
+                kill(proc)
+                break
+            time.sleep(.25)
+        reader.join(timeout=8)
+        if status=='已交卷' and (proc.returncode or not s['calls']):
+            status='调用异常'
+            event(s,'检查本轮 codex.log 与 events.txt')
+        s['status']='独立复核中'
+        done.set()
+        renderer.join()
+        try:audit(CLI,folder,review,s)
+        except Exception:
+            (review/'audit-error.txt').write_text(traceback.format_exc(),encoding='utf-8')
+            event(s,'复核未完成，详见 audit-error.txt')
+        s['status']=status
+    except Exception as e:
+        barrier.abort()
+        s['status']='已停止' if stop.is_set() else '启动或运行失败'
+        event(s,type(e).__name__+' · 查看 error.txt')
+        (run_dir/(folder.name+'-error.txt')).write_text(traceback.format_exc(),encoding='utf-8')
+    finally:
+        done.set()
+        kill(proc)
+        kill(api)
+        for file in [folder/'~Chase.kicad_pro.lck',folder.parent/(folder.name+'.catalog.json')]:
+            file.unlink(missing_ok=True)
+
+def race():
+    global busy
+    try:
+        barrier=threading.Barrier(2,action=bell)
+        workers=[threading.Thread(target=lane,args=(i,barrier)) for i in range(2)]
+        for w in workers:w.start()
+        for w in workers:w.join()
+        (run_dir/'results.json').write_text(json.dumps(lanes,ensure_ascii=False,indent=2),encoding='utf8')
+    finally:busy=False
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):pass
+    def reply(self,data,kind='text/plain',code=200):
+        if isinstance(data,str):data=data.encode('utf8')
+        self.send_response(code)
+        self.send_header('Content-Type',kind+('; charset=utf-8' if kind.startswith('text') else ''))
+        self.send_header('Cache-Control','no-store')
+        self.send_header('X-Frame-Options','DENY')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Content-Length',str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def valid(self):
+        return self.headers.get('Host')==self.server.address
+    def do_GET(self):
+        if not self.valid():return self.reply('Forbidden',code=403)
+        path=urlsplit(self.path).path
+        if path=='/':return self.reply((HOME/'index.html').read_bytes(),'text/html')
+        if path=='/brief':return self.reply((HOME/'brief.txt').read_bytes())
+        if path=='/state':
+            return self.reply(json.dumps(dict(busy=busy,lanes=lanes,run=run_dir.name if run_dir else '',limit=LIMIT)),
+                              'application/json')
+        m=re.fullmatch(r'/([AB])/(sch|pcb)\.png',path)
+        if run_dir and m:
+            f=run_dir/(m[1]+'-review')/(m[2]+'.png')
+            if f.exists():return self.reply(f.read_bytes(),'image/png')
+        self.reply('Not found',code=404)
+    def do_POST(self):
+        global lanes,busy,run_dir,start_time
+        if not self.valid() or self.headers.get('Origin')!='http://'+self.server.address or self.headers.get('X-Arena')!='1':
+            return self.reply('Forbidden',code=403)
+        with lock:
+            if self.path=='/start' and not busy:
+                run_dir=RUNS/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+                run_dir.mkdir(parents=True)
+                lanes=fresh()
+                start_time=None
+                stop.clear()
+                busy=True
+                threading.Thread(target=race).start()
+            elif self.path=='/stop' and busy:stop.set()
+            elif self.path=='/open' and run_dir:os.startfile(run_dir)
+            elif self.path=='/close' and not busy:threading.Thread(target=self.server.shutdown).start()
+            else:return self.reply('当前状态无法执行',code=409)
+        self.reply('OK')
+
+if __name__=='__main__':
+    address=('127.0.0.1',17851)
+    url='http://127.0.0.1:17851/'
+    try:server=ThreadingHTTPServer(address,Handler)
+    except OSError:
+        if '--silent' not in sys.argv:webbrowser.open(url)
+        sys.exit(0)
+    server.address=urlsplit(url).netloc
+    if '--silent' not in sys.argv:webbrowser.open(url)
+    print(url,flush=True)
+    try:server.serve_forever()
+    finally:
+        stop.set()
+        server.server_close()

@@ -1,0 +1,10 @@
+/Runs/
+/.test-*/
+__pycache__/
+*.py[cod]
+.venv/
+.env
+*.log
+*.kicad_prl
+*.lck
+*-backups/
