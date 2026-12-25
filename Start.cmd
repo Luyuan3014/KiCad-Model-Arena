@@ -1,4 +1,4 @@
 @echo off
 cd /d "%~dp0"
-python -B arena.py
+python -B src/arena.py
 if errorlevel 1 pause

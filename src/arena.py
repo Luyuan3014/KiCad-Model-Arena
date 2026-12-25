@@ -2,7 +2,8 @@ import os, sys, json, tomllib, subprocess, time, threading, shutil, re, math
 from html import escape
 from string import Template
 from pathlib import Path
-HOME = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT/'src'
 CONF = tomllib.loads((Path.home()/'.codex/config.toml').read_text('utf-8-sig'))
 MCP = 'kicad-mcp-pro'
 CLI = Path(CONF['mcp_servers'][MCP]['env']['KICAD_MCP_KICAD_CLI'])
@@ -73,8 +74,8 @@ from urllib.parse import urlsplit, unquote
 LIMIT=45*60
 HIDE=subprocess.CREATE_NO_WINDOW
 KIPY=Path(os.environ['APPDATA'])/'uv/tools/kicad-mcp-pro/Scripts/python.exe'
-RUNS=HOME/'Runs'
-PRICING_FILE=HOME/'pricing.json'
+RUNS=ROOT/'Runs'
+PRICING_FILE=ROOT/'pricing.json'
 lock=threading.Lock()
 stop=threading.Event()
 USAGE_KEYS=('input_tokens','cached_input_tokens','cache_write_input_tokens','output_tokens','reasoning_output_tokens')
@@ -316,7 +317,7 @@ def lane(index,barrier):
     try:
         s['status']='连接独立工程'
         review.mkdir()
-        shutil.copytree(HOME/'Starter',folder)
+        shutil.copytree(ROOT/'task'/'Starter',folder)
         args=command(folder,s['model'],s['effort'])
         api=subprocess.Popen([CLI,'api-server','--socket',folder/'api.sock',folder/'Chase.kicad_pcb'],
                              cwd=folder,creationflags=HIDE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -324,8 +325,8 @@ def lane(index,barrier):
             if api.poll() is not None or stop.is_set():raise RuntimeError('KiCad 后台未启动')
             if str(folder/'api.sock') in os.listdir(r'\\.\pipe'):break
             time.sleep(.2)
-        subprocess.run([KIPY,HOME/'verify.py',folder],cwd=folder,timeout=15,check=True,capture_output=True,creationflags=HIDE)
-        prompt=(HOME/'brief.txt').read_text('utf-8')+'\n本轮唯一工程目录为 '+str(folder)
+        subprocess.run([KIPY,SRC/'verify.py',folder],cwd=folder,timeout=15,check=True,capture_output=True,creationflags=HIDE)
+        prompt=(ROOT/'task'/'brief.txt').read_text('utf-8')+'\n本轮唯一工程目录为 '+str(folder)
         s['status']='就绪'
         barrier.wait(timeout=45)
         if stop.is_set():
@@ -547,7 +548,7 @@ def file_page(folder):
         groups[group].append(f'<a href="{name}" {action}>{name}</a>')
     listing=''.join(f'<section><h2>{label}</h2>'+(''.join(links) or '暂无文件')+'</section>'
                     for label,links in groups.items())
-    return Template((HOME/'files.html').read_text('utf8')).substitute(
+    return Template((ROOT/'web'/'files.html').read_text('utf8')).substitute(
         run=folder.name,folder=escape(str(folder)),listing=listing)
 
 class Handler(BaseHTTPRequestHandler):
@@ -568,8 +569,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.valid():return self.reply('Forbidden',code=403)
         path=urlsplit(self.path).path
-        if path=='/':return self.reply((HOME/'index.html').read_bytes(),'text/html')
-        if path=='/brief':return self.reply((HOME/'brief.txt').read_bytes())
+        if path=='/':return self.reply((ROOT/'web'/'index.html').read_bytes(),'text/html')
+        if path=='/brief':return self.reply((ROOT/'task'/'brief.txt').read_bytes())
         if path=='/state':
             pricing=load_pricing()
             return self.reply(json.dumps(dict(busy=busy,lanes=[state_lane(s,pricing) for s in lanes],models=OPTIONS,

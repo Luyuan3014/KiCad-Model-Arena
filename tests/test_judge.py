@@ -1,3 +1,7 @@
+import sys
+from pathlib import Path
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT/'src'))
 from judge import check,ET,VALUES
 root=ET.fromstring('<export><components/><nets/></export>')
 assert not check(root)['wiring']
@@ -150,6 +154,6 @@ with tempfile.TemporaryDirectory() as td:
     sc,det=score(folder,review,st)
     assert 0<=sc<=100 and len(det)==16
 
-blank_sc,blank_items=score(Path('Starter'),Path('.nonexistent-review'),{})
+blank_sc,blank_items=score(ROOT/'task'/'Starter',Path('.nonexistent-review'),{})
 assert blank_sc==0 and all(i['got']==0 for i in blank_items)
 print('SCORE PASS')
