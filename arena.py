@@ -100,6 +100,10 @@ def _valid_num(v):
     try:return math.isfinite(v) and 0<=v<=1e9
     except (OverflowError,ValueError):return False
 
+def _clean_num(v):
+    v=float(v)
+    return int(v) if v.is_integer() else v
+
 def _clean_rates(r,strict):
     if not isinstance(r,dict) or not _valid_num(r.get('input')) or not _valid_num(r.get('output')):
         if strict:raise ValueError('输入与输出单价须为 0 ~ 1e9 之间的数字')
@@ -168,10 +172,6 @@ def lane_cost(model,t,pricing):
     rin,rout=rates['input'],rates['output']
     rc=rates.get('cached',rin)
     return round(((t['input']-t['cached'])*rin+t['cached']*rc+t['output']*rout)/1e6,6)
-
-def _clean_num(v):
-    v=float(v)
-    return int(v) if v.is_integer() else v
 
 def groups_of(items):
     groups={g:[0,m] for g,m in GROUP_MAX.items()}
@@ -385,19 +385,158 @@ def race():
         workers=[threading.Thread(target=lane,args=(i,barrier)) for i in range(2)]
         for w in workers:w.start()
         for w in workers:w.join()
-        (run_dir/'results.json').write_text(json.dumps(lanes,ensure_ascii=False,indent=2),encoding='utf8')
+        tmp=run_dir/'results.json.tmp'
+        tmp.write_text(json.dumps(lanes,ensure_ascii=False,indent=2),encoding='utf8')
+        tmp.replace(run_dir/'results.json')
+        try:write_report(run_dir,lanes)
+        except Exception:(run_dir/'report-error.txt').write_text(traceback.format_exc(),encoding='utf-8')
     finally:busy=False
 
 def state_lane(s,pricing):
     t=token_info(s.get('usage'))
     return dict(s,tokens=t,cost=lane_cost(s.get('model'),t,pricing),groups=groups_of(s.get('score_detail')))
 
-FILES=['results.json','赛后评审.md']
+def history_lane(folder,side,s,pricing):
+    try:sc,det=ensure_score(folder,side,s)
+    except Exception:
+        sc=s.get('score') if isinstance(s.get('score'),(int,float)) else None
+        det=s.get('score_detail') if isinstance(s.get('score_detail'),list) else []
+    t=token_info(s.get('usage'))
+    return dict(model=s.get('model'),effort=s.get('effort','high'),status=s.get('status'),
+                score=sc,passed=bool(s.get('passed')),seconds=s.get('seconds') or 0,calls=s.get('calls') or 0,
+                nets=s.get('nets'),erc=s.get('erc'),drc=s.get('drc'),open=s.get('open'),parity=s.get('parity'),
+                tokens=t,cost=lane_cost(s.get('model'),t,pricing),groups=groups_of(det))
+
+def round_outcome(views):
+    sc=[v.get('score') for v in views]
+    valid=all(isinstance(x,(int,float)) and not isinstance(x,bool) for x in sc)
+    if not valid:winner=None
+    else:
+        rank=[(int(v['passed']),v['score']) for v in views]
+        winner='tie' if rank[0]==rank[1] else ('A' if rank[0]>rank[1] else 'B')
+    completed=all(v.get('status')=='已交卷' for v in views)
+    mirror=views[0]['model']==views[1]['model'] and views[0].get('effort')==views[1].get('effort')
+    counted=valid and completed and not mirror
+    if counted:note='正式对局，计入战绩'
+    elif mirror and completed and valid:note='同模型同档位对局，不计胜负'
+    elif not completed:note='存在未正常交卷一侧，不计战绩'
+    else:note='缺少有效评分，不计战绩'
+    return winner,counted,note,mirror
+
+def build_history():
+    pricing=load_pricing();rounds=[];agg={}
+    for f in sorted(RUNS.glob('*/results.json'),key=lambda p:p.parent.name,reverse=True):
+        folder=round_folder(f.parent.name)
+        if not folder or f.is_symlink():continue
+        try:
+            saved=json.loads(f.read_bytes())
+            if not (isinstance(saved,list) and len(saved)==2 and all(map(valid_result,saved))):continue
+        except (OSError,ValueError):continue
+        views=[history_lane(folder,side,s,pricing) for side,s in zip('AB',saved)]
+        if not (folder/'自动评审.md').is_file():
+            try:write_report(folder,saved)
+            except Exception:pass
+        winner,counted,note,mirror=round_outcome(views)
+        rounds.append(dict(run=folder.name,lanes=views,winner=winner,counted=counted,note=note,mirror=mirror,
+                           manual=(folder/'赛后评审.md').is_file()))
+        for i,v in enumerate(views):
+            key=(v['model'],v['effort'])
+            st=agg.setdefault(key,dict(model=v['model'],effort=v['effort'],rounds=0,passes=0,wins=0,losses=0,draws=0,
+                score_sum=0.0,score_n=0,best_score=None,in_sum=0,cached_sum=0,out_sum=0,metered=0,
+                cost_sum=0.0,cost_lanes=0,unpriced_lanes=0,unmetered_lanes=0))
+            st['rounds']+=1
+            if v['passed']:st['passes']+=1
+            if isinstance(v['score'],(int,float)):
+                st['score_sum']+=v['score'];st['score_n']+=1
+                st['best_score']=v['score'] if st['best_score'] is None else max(st['best_score'],v['score'])
+            t=v['tokens']
+            if t:
+                st['in_sum']+=t['input'];st['cached_sum']+=t['cached'];st['out_sum']+=t['output'];st['metered']+=1
+                if v['cost'] is not None:st['cost_sum']+=v['cost'];st['cost_lanes']+=1
+                else:st['unpriced_lanes']+=1
+            else:st['unmetered_lanes']+=1
+            if counted:
+                if winner==('A' if i==0 else 'B'):st['wins']+=1
+                elif winner=='tie':st['draws']+=1
+                else:st['losses']+=1
+    stats=[]
+    for st in agg.values():
+        games=st['wins']+st['losses']+st['draws'];m=st['metered']
+        stats.append(dict(model=st['model'],effort=st['effort'],name=OPTIONS.get(st['model'],{}).get('name') or st['model'],
+            rounds=st['rounds'],passes=st['passes'],wins=st['wins'],losses=st['losses'],draws=st['draws'],games=games,
+            win_rate=round(st['wins']/games,4) if games else None,pass_rate=round(st['passes']/st['rounds'],4) if st['rounds'] else None,
+            avg_score=round(st['score_sum']/st['score_n'],1) if st['score_n'] else None,
+            best_score=_clean_num(st['best_score']) if st['best_score'] is not None else None,
+            avg_input=round(st['in_sum']/m) if m else None,avg_output=round(st['out_sum']/m) if m else None,
+            avg_total=round((st['in_sum']+st['out_sum'])/m) if m else None,
+            cache_hit=round(st['cached_sum']/st['in_sum'],4) if st['in_sum'] else None,
+            total_cost=round(st['cost_sum'],4) if st['cost_lanes'] else None,
+            avg_cost=round(st['cost_sum']/st['cost_lanes'],4) if st['cost_lanes'] else None,
+            cost_lanes=st['cost_lanes'],unpriced_lanes=st['unpriced_lanes'],unmetered_lanes=st['unmetered_lanes']))
+    stats.sort(key=lambda s:(s['wins'],s['win_rate'] or 0,s['avg_score'] or 0,s['rounds']),reverse=True)
+    totals=dict(rounds=len(rounds),input=0,cached=0,output=0,cost=None,cost_lanes=0,unpriced_lanes=0,unmetered_lanes=0)
+    cost_sum=0.0
+    for r in rounds:
+        for v in r['lanes']:
+            t=v['tokens']
+            if t:
+                totals['input']+=t['input'];totals['cached']+=t['cached'];totals['output']+=t['output']
+                if v['cost'] is not None:cost_sum+=v['cost'];totals['cost_lanes']+=1
+                else:totals['unpriced_lanes']+=1
+            else:totals['unmetered_lanes']+=1
+    if totals['cost_lanes']:totals['cost']=round(cost_sum,4)
+    totals['cache_hit']=round(totals['cached']/totals['input'],4) if totals['input'] else None
+    return dict(rounds=rounds,stats=stats,totals=totals,pricing=pricing)
+
+def write_report(folder,lanes):
+    pricing=load_pricing();cur=pricing['currency']
+    views=[history_lane(folder,side,s,pricing) for side,s in zip('AB',lanes)]
+    winner,counted,note,mirror=round_outcome(views)
+    details=[]
+    for side,s in zip('AB',lanes):
+        try:details.append(ensure_score(folder,side,s)[1])
+        except Exception:details.append([])
+    md=lambda v:str(v).replace('|','/').replace('\n',' ')
+    fmt_cost=lambda c,has_t:(cur+f'{c:.4f}') if c is not None else ('未设单价' if has_t else '无数据')
+    wtext={'A':'A 组胜','B':'B 组胜','tie':'平局',None:'暂无胜负'}[winner]
+    lines=[f'# 自动评分报告 · {folder.name}','',
+           '> 本报告由固定规则自动生成；同目录的 `赛后评审.md`（如存在）为人工评审记录，不会被自动覆盖或改写。自动可读性/布局子项按阈值 4/0 计分，人工评审可给中间分，两套分数不同属正常。','',
+           f'- **参考胜方**：{wtext}'+('（计入正式战绩）' if counted else f'（不计入战绩：{note}）'),
+           '- **胜负规则**：先看 `passed` 硬门槛（BOM、接线、封装数、ERC/DRC、未布通、图板一致全过），再比 100 分制总分；两者皆同则平局。',
+           '- **战绩口径**：双方均「已交卷」且非「同模型 + 同思考强度」镜像对局才计入胜-负-平。',
+           '- **评分边界**：模型文字自报不参与判分。电路与器件核对网表，验证核对 kicad-cli 的 ERC/DRC/图板一致性，可读性与 PCB 布局项按源文件几何与丝印规则自动判定，属可复算代理指标，仍建议人工复核图纸。','',
+           '## 总览','',
+           '| 组 | 模型 | 档位 | 状态 | passed | 总分 | 电路/34 | 元件/10 | 原理图/20 | PCB/24 | 验证/12 | 用时(s) | MCP 调用 | 输入 Token | 缓存 Token | 输出 Token | 估算成本 |',
+           '|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
+    for side,v in zip('AB',views):
+        g=v['groups'];t=v['tokens']
+        row=[side,f"`{md(v['model'])}`",v['effort'],v['status'],'是' if v['passed'] else '否',v['score'],
+             g['电路连接'][0],g['元件与封装'][0],g['原理图可读性'][0],g['PCB'][0],g['验证'][0],
+             v['seconds'],v['calls'],f"{t['input']:,}" if t else '—',f"{t['cached']:,}" if t else '—',f"{t['output']:,}" if t else '—',
+             fmt_cost(v['cost'],bool(t))]
+        lines.append('| '+' | '.join(map(str,row))+' |')
+    lines+=['','## 分项得分明细','','| 分组 | 评分项 | 满分 | A 得分 | A 判定依据 | B 得分 | B 判定依据 |',
+            '|---|---|---:|---:|---|---:|---|']
+    da,db=details
+    for i in range(max(len(da),len(db))):
+        a=da[i] if i<len(da) else {};b=db[i] if i<len(db) else {}
+        ref=a or b
+        lines.append(f"| {md(ref.get('group',''))} | {md(ref.get('name',''))} | {ref.get('max','')} | {a.get('got','—')} | {md(a.get('note','—'))} | {b.get('got','—')} | {md(b.get('note','—'))} |")
+    lines+=['','## Token 与成本口径','',
+            '- `turn.completed` 累计上报 `input_tokens`（已含缓存输入）与 `output_tokens`（已含推理输出）；进程在回合结束前被停止时 CLI 不上报用量，显示为无数据而非 0。',
+            '- 估算公式：`((输入 - 缓存) × 输入单价 + 缓存 × 缓存单价 + 输出 × 输出单价) / 1,000,000`。缓存单价未填时按输入单价计。',
+            '- 成本按生成报告时的 `pricing.json` 单价估算，仅代表 Token 折算参考，不等同于本地代理或订阅账单；页面与 `/history` 会按最新单价重算历史成本。']
+    for side,v in zip('AB',views):
+        rates=pricing.get('models',{}).get(v['model']) or pricing.get('default')
+        lines.append(f"- {side} 组 `{v['model']}` 适用单价："+(f"输入 {rates['input']}、缓存 {rates.get('cached',rates['input'])}、输出 {rates['output']}（{cur}/1M Tokens）" if rates else '未配置'))
+    (folder/'自动评审.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
+
+FILES=['results.json','赛后评审.md','自动评审.md','report-error.txt']
 for side in 'AB':
     FILES.append(side+'-error.txt')
     FILES.extend(side+'/Chase.kicad_'+ext for ext in ('pro','sch','pcb'))
     FILES.extend(side+'-review/'+name for name in (
-        'sch.pdf','pcb.pdf','erc.json','drc.json','netlist.xml','events.txt','codex.log','audit-error.txt'))
+        'sch.pdf','pcb.pdf','erc.json','drc.json','netlist.xml','events.txt','codex.log','audit-error.txt','score-error.txt'))
 
 def file_page(folder):
     groups={'本轮汇总':[], 'A 组':[], 'B 组':[]}
@@ -436,6 +575,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(json.dumps(dict(busy=busy,lanes=[state_lane(s,pricing) for s in lanes],models=OPTIONS,
                                               pricing=pricing,run=run_dir.name if run_dir else '',limit=LIMIT),ensure_ascii=False),
                               'application/json')
+        if path=='/history':return self.reply(json.dumps(build_history(),ensure_ascii=False),'application/json')
         if path=='/pricing':return self.reply(json.dumps(load_pricing(),ensure_ascii=False),'application/json')
         m=re.fullmatch(r'/files/('+RUN_ID+r')/(.*)',path)
         if m and (folder:=round_folder(m[1])):

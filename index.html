@@ -20,26 +20,46 @@ select:focus-visible{outline:2px solid var(--accent)}
 .tokenbar b{color:#1c2d40;font-family:Consolas,monospace;font-weight:600}
 .linkbtn{border:0;background:none;padding:0;color:#1b5bbf;font:inherit;font-weight:600;text-decoration:underline;cursor:pointer}
 .warn{color:#b26a00}
-.dlg{width:min(94vw,980px)}.dlg .body{max-height:68vh;overflow:auto;margin-top:12px}
+.panel{background:#fff;border:1px solid #d6dfe9;border-radius:12px;margin:16px 0;padding:18px 20px}
+.panel h2{font-size:18px}
+.panel-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
 .hist-note{font-size:12px;margin:4px 0 12px;line-height:1.6}
+.totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:12px 0}
+.totals>div{background:#f7f9fc;border:1px solid #e6ecf3;border-radius:8px;padding:10px 12px}
+.totals strong{display:block;font:600 21px/1.3 Consolas,monospace;margin-top:2px}
+.totals small{display:block;margin-top:3px;font-size:11px}
+.table-wrap{overflow:auto;max-height:420px;border:1px solid #e6ecf3;border-radius:8px;margin-top:10px}
 table.data{border-collapse:collapse;width:100%;font-size:12px;text-align:left;white-space:nowrap}
 table.data th{position:sticky;top:0;background:#f1f5fa;color:#3c4f65;padding:9px 10px;border-bottom:1px solid #dce5ef;z-index:1}
 table.data td{padding:8px 10px;border-bottom:1px solid #edf1f6;vertical-align:top}
 table.data tr:last-child td{border-bottom:0}
 table.data td.wrap,table.data th.wrap{white-space:normal;min-width:200px}
-.price-grid input{width:112px;padding:5px 7px;border:1px solid #cbd6e2;border-radius:5px;font:13px Consolas,monospace}
-.cur-input{width:72px;padding:6px 8px;border:1px solid #cbd6e2;border-radius:6px;font:14px inherit}
 .pill{display:inline-block;border-radius:4px;padding:1px 6px;font-size:11px;font-weight:600}
 .pill.ok{background:#e4f6ef;color:#087356}.pill.no{background:#fdebe7;color:#ac3727}.pill.mut{background:#eef2f6;color:#627488}
+.dlg{width:min(94vw,980px)}.dlg .body{max-height:68vh;overflow:auto;margin-top:12px}
+.price-grid input{width:112px;padding:5px 7px;border:1px solid #cbd6e2;border-radius:5px;font:13px Consolas,monospace}
+.cur-input{width:72px;padding:6px 8px;border:1px solid #cbd6e2;border-radius:6px;font:14px inherit}
+.tbl-link{display:inline-block;padding:3px 8px;font-size:12px;border-radius:5px;margin:1px 4px 1px 0;color:#1b5194;white-space:nowrap}
+#noteFooter{padding:4px 0 4px}
+@media(max-width:840px){.scorebar,.tokenbar{padding:10px 12px}.panel{padding:14px 12px}}
 </style></head>
 <body>
 <header><div><svg width="30" height="30" viewBox="0 0 32 32" stroke="#54d9b4" stroke-width="2" fill="none"><rect x="2" y="2" width="28" height="28" rx="6"/><path d="M2 11h8l7 7h5M30 10h-9l-11 11v9"/><circle cx="23" cy="18" r="2" fill="#101f32"/><circle cx="10" cy="11" r="2" fill="#101f32"/></svg><b>KiCad 双模型竞技场</b><span>KiCad 11.0　/　MCP Pro 4.39</span><span class="push" id="link"><i class="green">●</i> 本机已连接</span><button id="close">关闭服务</button></div></header>
 <main><nav><div><h1>五灯流水板 <span style="color:#738399;font-weight:400;font-size:.72em">/ 双人同题赛</span></h1><p>TLC555 + CD4017　 ·　5 V　 ·　20 个器件　 ·　60 × 38 mm 双层板</p></div>
 <div class="actions"><div class="center"><small>剩余时间</small><div class="time" id="clock">45:00</div></div><button id="go" disabled>▶　同时开赛</button></div></nav>
 <div class="row"><div id="mode"><button class="on" data-k="sch">原理图</button><button data-k="pcb">PCB</button></div><span class="muted" style="font-size:12px">每 10 秒检查已保存的图纸，点击可放大</span>
-<button id="brief" class="mini push">查看赛题</button><button id="priceBtn" class="mini" type="button">Token 单价设置</button><a id="files" class="mini" target="_blank" rel="noopener" aria-disabled="true">本轮文件 ↗</a></div>
-<section></section>
-<footer><div id="note">点击开赛将同时调用两个模型，使用本机配置的模型额度。</div>验收采用独立导出的网表、ERC、DRC 和图板一致性报告。布局、走线、封装与图面质量需人工复核。</footer></main>
+<button id="brief" class="mini push">查看赛题</button><a id="files" class="mini" target="_blank" rel="noopener" aria-disabled="true">本轮文件 ↗</a></div>
+<section id="cards"></section>
+<footer id="noteFooter"><div id="note">点击开赛将同时调用两个模型，使用本机配置的模型额度。</div>验收采用独立导出的网表、ERC、DRC 和图板一致性报告。布局、走线、封装与图面质量需人工复核。</footer>
+<div class="panel" id="historyPanel">
+ <div class="panel-head"><h2>历史战绩与 Token 成本</h2><span class="push"></span><button id="priceBtn" class="mini" type="button">Token 单价设置</button><button id="histRefresh" class="mini" type="button">刷新战绩</button></div>
+ <p class="hist-note">战绩按「模型 + 思考强度」组合统计：passed 硬门槛优先、100 分总分其次；仅双方「已交卷」的非镜像对局计入胜-负-平（同模型同档位内战不计胜负）。成本 = 未缓存输入 × 输入单价 + 缓存输入 × 缓存单价 + 输出 × 输出单价，按当前单价实时折算，非代理账单。</p>
+ <div class="totals" id="histTotals"></div>
+ <div class="table-wrap" style="max-height:none"><table class="data" id="statsTable"></table></div>
+ <h2 style="font-size:16px;margin-top:18px">历史轮次</h2>
+ <div class="table-wrap"><table class="data" id="historyTable"></table></div>
+ <p class="hist-note" id="histFoot"></p>
+</div></main>
 <dialog id="modal"><div class="row"><h2>统一赛题</h2><button class="push" onclick="this.closest('dialog').close()">关闭</button></div><pre></pre></dialog>
 <dialog id="zoom"><button onclick="this.closest('dialog').close()">返回</button><img alt="图纸放大预览"></dialog>
 <dialog id="scoreModal" class="dlg"><div class="row"><h2 id="scoreTitle">自动评分明细</h2><button class="push" onclick="this.closest('dialog').close()">关闭</button></div><div class="body" id="scoreBody"></div></dialog>
@@ -54,7 +74,7 @@ let mode='sch',state,closed=false,pending=false,history=null;
 for(let i=0;i<2;i++){
  const card=document.createElement('article');
  card.innerHTML='<div class="top"><div class="badge">'+('AB'[i])+'</div><div><h2></h2><code></code></div><span class="push status"></span></div><div class="settings" hidden><label><span>参赛模型</span><select class="model"></select></label><label><span>思考强度</span><select class="effort"></select></label></div><div class="view"><div class="placeholder"><svg width="245" height="96" viewBox="0 0 245 96" fill="white" stroke="currentColor" stroke-width="1.7"><g opacity=".8"><rect x="15" y="6" width="215" height="82" rx="6"/><g fill="none" stroke-opacity=".42"><path d="M46 26v14l24 24h17M84 26v12l15 15M122 26v14l-6 6v14M160 26v12l-16 16M198 26v16l-17 17h-23"/><path d="M46 76h34l8-8M180 76h18v-8"/></g><rect x="87" y="49" width="71" height="23" rx="2"/><path d="M95 55h18m-18 6h10"/>'+[46,84,122,160,198].map((x,j)=>'<circle cx="'+x+'" cy="24" r="8" fill="'+(j===0?'currentColor':'white')+'"/><circle cx="'+x+'" cy="24" r="3" stroke-opacity=".42"/>').join('')+'</g></svg><span></span></div><img hidden alt="KiCad 图纸预览" tabindex="0" role="button"></div><div class="metrics"></div><div class="report"></div><div class="log"><div class="row"><b>工具动态</b><small class="push"></small></div><pre></pre><p></p></div>';
- $('section').append(card);cards.push(card);
+ $('#cards').append(card);cards.push(card);
  card.querySelector('.report').insertAdjacentHTML('afterend','<div class="scorebar"><div class="score-num"><strong></strong><small>/ 100</small></div><div class="row groups" style="gap:5px;flex-wrap:wrap"></div><button class="mini score-btn push" type="button">评分明细</button></div><div class="tokenbar"></div>');
  card.querySelector('.score-btn').onclick=()=>showScore(i);
  const model=card.querySelector('.model'), effort=card.querySelector('.effort');
@@ -78,10 +98,10 @@ let configuredRun;
 const minsec=t=>[Math.floor(t/60),t%60].map(n=>String(n).padStart(2,'0')).join(':');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const GSHORT={'电路连接':'电路','元件与封装':'元件','原理图可读性':'原理图','PCB':'PCB','验证':'验证'};
-const hasScore=s=>s.score!==null&&s.score!==undefined;
-const groupText=g=>Object.entries(g||{}).map(([k,v])=>k+' '+v[0]+'/'+v[1]).join('；');
 const fmtTok=n=>n===null||n===undefined?'—':n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e4?(n/1e3).toFixed(1)+'k':Number(n).toLocaleString();
 const pct=x=>x===null||x===undefined?'—':(x*100).toFixed(1)+'%';
+const hasScore=s=>s.score!==null&&s.score!==undefined;
+const groupText=g=>Object.entries(g||{}).map(([k,v])=>k+' '+v[0]+'/'+v[1]).join('；');
 const costHtml=(c,t,cur)=>c!==null&&c!==undefined?'<span title="按当前单价估算，非账单">'+esc(cur)+Number(c).toFixed(4)+'</span>':(t?'<button type="button" class="linkbtn price-open" title="尚未配置该模型的 Token 单价，点击设置">未设单价</button>':'<span class="muted">—</span>');
 function outcomeText(lanes){
  if(lanes.some(s=>s.status!=='已交卷'))return '本轮有任务未正常交卷，请检查状态与日志。';
@@ -127,15 +147,62 @@ function render(){
  q('.placeholder span').textContent=!run?'赛题示意 · 等待开赛':busy?'等待保存图纸':'暂无可显示的图纸';
  q('.metrics').innerHTML=[['原理图器件',s.parts??0,20],['匹配网络',s.nets??'—',17],['PCB 封装',s.footprints??0,20],['MCP 调用',s.calls]].map(([label,num,total])=>'<div><small>'+label+'</small><strong>'+num+(total?'<small> / '+total+'</small>':'')+'</strong></div>').join('');
  q('.report').innerHTML=[['ERC 错误',s.erc],['DRC 错误',s.drc],['未连接',s.open],['图板差异',s.parity],['警告',s.warns]].map(([key,v])=>'<span>'+key+' <b class="'+(v?'bad':'')+'">'+(v??'—')+'</b></span>').join('');
+ const cur=(state.pricing&&state.pricing.currency)||'¥',t=s.tokens;
  q('.score-num strong').textContent=hasScore(s)?s.score:(s.status==='独立复核中'?'…':'—');
  q('.groups').innerHTML=hasScore(s)?'<span class="pill '+(s.passed?'ok':'no')+'">'+(s.passed?'硬门槛通过':'未过硬门槛')+'</span>'+Object.entries(s.groups||{}).map(([k,v])=>'<span class="gchip" title="'+esc(k)+'">'+esc(GSHORT[k]||k)+' '+v[0]+'/'+v[1]+'</span>').join(''):'<span class="muted" style="font-size:12px">'+(run&&s.status==='独立复核中'?'正在独立复核与评分…':'赛后自动出分（满分 100）')+'</span>';
  q('.score-btn').disabled=!s.score_detail||!s.score_detail.length;
- const cur=(state.pricing&&state.pricing.currency)||'¥',t=s.tokens;
  q('.tokenbar').innerHTML=(t?'<span title="输入 '+t.input.toLocaleString()+'（含缓存 '+t.cached.toLocaleString()+'）">输入 <b>'+fmtTok(t.input)+'</b></span><span title="输出 '+t.output.toLocaleString()+'（含推理 '+t.reasoning.toLocaleString()+'）">输出 <b>'+fmtTok(t.output)+'</b></span><span title="缓存命中率 = 缓存输入 / 输入">缓存 <b>'+pct(t.cache_hit)+'</b></span>':'<span>'+(run?'Token：等待回合结束上报（进程提前终止则不上报）':'Token 与成本 · 赛后统计')+'</span>')+'<span class="push">估算成本 '+costHtml(s.cost,t,cur)+'</span>';
  q('.log small').textContent='用时 '+minsec(s.seconds);
  q('pre').textContent=s.events.length?s.events.join('\n'):'暂无工具调用';
  q('.log p').textContent=(s.passed===undefined?'':s.passed?'自动项通过，请复核图纸。\n':'自动项未通过。\n')+(s.message||'');
  });
+}
+async function poll(){if(closed)return;try{const r=await fetch('/state');const prevBusy=state?.busy;if(!r.ok)throw Error();state=await r.json();render();$('#link').textContent='● 本机已连接';if(prevBusy&&!state.busy)loadHistory()}catch{$('#link').textContent='服务未连接';$('#go').disabled=true}}
+async function action(path){pending=true;$('#go').disabled=true;try{const r=await fetch('/'+path,{method:'POST',headers:{'X-Arena':'1','Content-Type':'application/json'},body:path==='start'?JSON.stringify(choices()):undefined});if(!r.ok){alert(await r.text());return}if(path==='close'){closed=true;$('#link').textContent='服务已关闭';$('#note').textContent='服务已关闭，可关闭此页。';$('#close').disabled=true}}catch{alert('操作没有完成，请检查本地服务。')}finally{pending=false;await poll()}}
+$('#go').onclick=()=>{if(state.busy){if(confirm('停止两边的任务并保留已保存的工程？'))action('stop')}else action('start')};
+$('#close').onclick=()=>action('close');
+$('#brief').onclick=async()=>{$('#modal pre').textContent=await(await fetch('/brief')).text();$('#modal').showModal()};
+document.querySelectorAll('#mode button').forEach(b=>b.onclick=()=>{mode=b.dataset.k;$('#mode .on').classList.remove('on');b.classList.add('on');render()});
+async function loadHistory(){
+ if(closed)return;
+ try{const r=await fetch('/history');if(!r.ok)throw Error();history=await r.json();renderHistory()}catch{$('#histFoot').textContent='战绩加载失败，请确认本地服务正在运行。'}
+}
+function renderHistory(){
+ if(!history)return;
+ const cur=history.pricing?.currency||'¥',T=history.totals;
+ $('#histTotals').innerHTML=
+  '<div><span class="muted">累计输入 Token</span><strong title="'+T.input.toLocaleString()+'">'+fmtTok(T.input)+'</strong><small class="muted">其中缓存 '+fmtTok(T.cached)+'</small></div>'+
+  '<div><span class="muted">累计输出 Token</span><strong title="'+T.output.toLocaleString()+'">'+fmtTok(T.output)+'</strong><small class="muted">输入+输出 '+fmtTok(T.input+T.output)+'</small></div>'+
+  '<div><span class="muted">整体缓存命中率</span><strong>'+pct(T.cache_hit)+'</strong><small class="muted">缓存输入 / 总输入</small></div>'+
+  '<div><span class="muted">累计估算成本（'+esc(cur)+'）</span><strong>'+(T.cost===null?'未设单价':esc(cur)+T.cost.toFixed(4))+'</strong><small class="muted">'+[T.unpriced_lanes?T.unpriced_lanes+' 条未设单价':'',T.unmetered_lanes?T.unmetered_lanes+' 条无用量':''].filter(Boolean).join(' · ')||( '已覆盖全部 '+T.rounds+' 轮记录')+'</small></div>';
+ $('#statsTable').innerHTML='<thead><tr><th>模型 / 档位</th><th>胜-负-平</th><th>胜率</th><th>通过率</th><th>平均分</th><th>最高分</th><th>平均 Token</th><th>累计估算成本</th></tr></thead><tbody>'+
+  (history.stats.length?history.stats.map(s=>{
+   const avgTitle='平均输入 '+(s.avg_input??'—')+' / 平均输出 '+(s.avg_output??'—')+'\n缓存命中率 '+pct(s.cache_hit);
+   const costTitle='平均每次 '+(s.avg_cost===null?'—':cur+Number(s.avg_cost).toFixed(4))+'；已计价 '+s.cost_lanes+' 条、未设单价 '+s.unpriced_lanes+' 条、无用量 '+s.unmetered_lanes+' 条';
+   return '<tr><td class="wrap" style="min-width:180px"><b>'+esc(s.name)+'</b> <span class="pill mut">'+esc(s.effort)+'</span><br><code style="font-size:11px">'+esc(s.model)+'</code></td>'+
+    '<td title="按参赛席位统计：计入胜负 '+s.games+' 场（镜像内战与同侧未正常交卷不计），总出场席位 '+s.rounds+' 个"><b>'+s.wins+'-'+s.losses+'-'+s.draws+'</b><br><small class="muted">出场 '+s.rounds+' 次</small></td>'+
+    '<td>'+pct(s.win_rate)+'</td><td title="passed 轮数 / 参赛轮数">'+pct(s.pass_rate)+'</td><td><b>'+(s.avg_score??'—')+'</b></td><td>'+(s.best_score??'—')+'</td>'+
+    '<td title="'+esc(avgTitle)+'">'+(s.avg_total===null?'—':fmtTok(s.avg_total))+'</td><td title="'+esc(costTitle)+'">'+(s.total_cost===null?(s.unpriced_lanes?'<button type="button" class="linkbtn price-open">未设单价</button>':'—'):esc(cur)+s.total_cost.toFixed(4))+'</td></tr>';
+  }).join(''):'<tr><td colspan="8" class="muted">暂无已保存的比赛记录，开赛交卷后自动生成战绩。</td></tr>')+'</tbody>';
+ const tcell=(v,side)=>{
+  const t=v.tokens,txt=t?fmtTok(t.total):'—',tip=t?side+' 输入 '+t.input.toLocaleString()+' / 输出 '+t.output.toLocaleString():side+' 无 Token 上报';
+  return '<div>'+side+' <b title="'+tip+'">'+txt+'</b></div>';
+ };
+ const lcell=v=>{
+  const nm=state?.models?.[v.model]?.name||v.model;
+  return '<td class="wrap" style="min-width:190px" title="'+esc(groupText(v.groups))+'"><div><b>'+(hasScore(v)?v.score:'—')+'</b><span class="muted"> /100</span> '+(v.passed?'<span class="pill ok">硬门槛过</span>':'<span class="pill no">未过硬门槛</span>')+(v.status!=='已交卷'?' <span class="pill mut">'+esc(v.status)+'</span>':'')+'</div><div class="muted" style="font-size:11px;margin-top:3px">'+esc(nm)+' · '+esc(v.effort)+'</div></td>';
+ };
+ $('#historyTable').innerHTML='<thead><tr><th>轮次</th><th>A 组</th><th>B 组</th><th>结果</th><th>总 Token</th><th>估算成本</th><th>用时</th><th>文件</th></tr></thead><tbody>'+
+  (history.rounds.length?history.rounds.map(r=>{
+   const id=r.run,a=r.lanes[0],b=r.lanes[1];
+   const label=id.length>=15?id.slice(0,4)+'-'+id.slice(4,6)+'-'+id.slice(6,8)+' '+id.slice(9,11)+':'+id.slice(11,13)+':'+id.slice(13,15):id;
+   const wtxt=r.winner==='A'?'A 胜':r.winner==='B'?'B 胜':r.winner==='tie'?'平局':'—';
+   return '<tr><td title="'+esc(id)+'">'+esc(label)+'</td>'+lcell(a)+lcell(b)+
+    '<td title="'+esc(r.note)+'"><b>'+wtxt+'</b><br><span class="pill '+(r.counted?'ok':'mut')+'">'+(r.counted?'计入战绩':'不计战绩')+'</span></td>'+
+    '<td>'+tcell(a,'A')+tcell(b,'B')+'</td><td><div>A '+costHtml(a.cost,a.tokens,cur)+'</div><div>B '+costHtml(b.cost,b.tokens,cur)+'</div></td>'+
+    '<td>'+minsec(a.seconds)+' / '+minsec(b.seconds)+'</td><td style="white-space:nowrap"><a class="tbl-link" href="/files/'+esc(id)+'/" target="_blank" rel="noopener">文件</a><a class="tbl-link" title="自动规则评分报告（自动评审.md）" href="/files/'+esc(id)+'/'+encodeURIComponent('自动评审.md')+'" target="_blank" rel="noopener">自动</a>'+(r.manual?'<a class="tbl-link" title="人工评审记录（赛后评审.md）" href="/files/'+esc(id)+'/'+encodeURIComponent('赛后评审.md')+'" target="_blank" rel="noopener">人工</a>':'')+'</td></tr>';
+  }).join(''):'<tr><td colspan="8" class="muted">暂无历史轮次。运行一轮后 results.json 与赛后评审.md 会保存在 Runs 下。</td></tr>')+'</tbody>';
+ $('#histFoot').textContent='共收录 '+history.rounds.length+' 轮结果（新→旧）。悬停分数可查看五大类小计；「自动」查看逐项自动评分（自动评审.md），「人工」（如有）查看人工评审记录（赛后评审.md）。';
 }
 function showScore(i){
  const s=state?.lanes?.[i];if(!s)return;
@@ -180,17 +247,12 @@ async function savePrice(){
   const r=await fetch('/pricing',{method:'POST',headers:{'X-Arena':'1','Content-Type':'application/json'},body:JSON.stringify(body)});
   if(!r.ok){alert(await r.text());return}
   $('#priceModal').close();
-  await poll();
+  await poll();await loadHistory();
  }catch{alert('保存单价失败，请确认本地服务正在运行。')}finally{btn.disabled=false}
 }
 $('#priceBtn').onclick=openPrice;
+$('#histRefresh').onclick=loadHistory;
 $('#priceSave').onclick=savePrice;
 document.addEventListener('click',e=>{if(e.target.closest('.price-open'))openPrice()});
-async function poll(){if(closed)return;try{const r=await fetch('/state');if(!r.ok)throw Error();state=await r.json();render();$('#link').textContent='● 本机已连接'}catch{$('#link').textContent='服务未连接';$('#go').disabled=true}}
-async function action(path){pending=true;$('#go').disabled=true;try{const r=await fetch('/'+path,{method:'POST',headers:{'X-Arena':'1','Content-Type':'application/json'},body:path==='start'?JSON.stringify(choices()):undefined});if(!r.ok){alert(await r.text());return}if(path==='close'){closed=true;$('#link').textContent='服务已关闭';$('#note').textContent='服务已关闭，可关闭此页。';$('#close').disabled=true}}catch{alert('操作没有完成，请检查本地服务。')}finally{pending=false;await poll()}}
-$('#go').onclick=()=>{if(state.busy){if(confirm('停止两边的任务并保留已保存的工程？'))action('stop')}else action('start')};
-$('#close').onclick=()=>action('close');
-$('#brief').onclick=async()=>{$('#modal pre').textContent=await(await fetch('/brief')).text();$('#modal').showModal()};
-document.querySelectorAll('#mode button').forEach(b=>b.onclick=()=>{mode=b.dataset.k;$('#mode .on').classList.remove('on');b.classList.add('on');render()});
-poll();setInterval(poll,1500);
+poll();loadHistory();setInterval(poll,1500);
 </script></body></html>
