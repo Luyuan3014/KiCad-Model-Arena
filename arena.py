@@ -47,7 +47,7 @@ def command(folder,model):
 
 import re, webbrowser, psutil, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from judge import audit,preview,netlist
+from judge import audit,preview,netlist,score as score_design,GROUP_MAX
 from datetime import datetime
 from urllib.parse import urlsplit
 
@@ -59,10 +59,39 @@ lock=threading.Lock()
 stop=threading.Event()
 run_dir=None
 def fresh():
-    return [dict(model=model,status='等待开赛',calls=0,events=[],seconds=0,sch=0,pcb=0) for model in MODELS]
+    return [dict(model=model,status='等待开赛',calls=0,events=[],seconds=0,sch=0,pcb=0,score=None,score_detail=[]) for model in MODELS]
 lanes=fresh()
 busy=False
 start_time=None
+
+def _clean_num(v):
+    v=float(v)
+    return int(v) if v.is_integer() else v
+
+def groups_of(items):
+    groups={g:[0,m] for g,m in GROUP_MAX.items()}
+    for it in items or []:
+        g=it.get('group') if isinstance(it,dict) else None
+        if g in groups and isinstance(it.get('got'),(int,float)):groups[g][0]+=it['got']
+    return {g:[_clean_num(v[0]),v[1]] for g,v in groups.items()}
+
+score_cache={}
+def ensure_score(folder,side,s):
+    if isinstance(s.get('score'),(int,float)) and isinstance(s.get('score_detail'),list) and s['score_detail']:
+        return s['score'],s['score_detail']
+    review=folder/(side+'-review')
+    sig=[]
+    for f in (folder/side/'Chase.kicad_sch',folder/side/'Chase.kicad_pcb',review/'netlist.xml'):
+        try:sig.append(f.stat().st_mtime_ns)
+        except OSError:sig.append(0)
+    sig=tuple(sig+[s.get(k) for k in ('nets','erc','drc','open','parity')])
+    key=(str(folder),side)
+    hit=score_cache.get(key)
+    if hit and hit[0]==sig:return hit[1],hit[2]
+    sc,det=score_design(folder/side,review,s)
+    if len(score_cache)>1000:score_cache.clear()
+    score_cache[key]=(sig,sc,det)
+    return sc,det
 
 def event(s,msg):
     s['events']=([f"{s['seconds']//60:02}:{s['seconds']%60:02}  {msg}"]+s['events'])[:6]
@@ -197,6 +226,12 @@ def lane(index,barrier):
         done.set()
         kill(proc)
         kill(api)
+        s.setdefault('passed',False)
+        try:s['score'],s['score_detail']=score_design(folder,review,s)
+        except Exception:
+            review.mkdir(parents=True,exist_ok=True)
+            (review/'score-error.txt').write_text(traceback.format_exc(),encoding='utf-8')
+            event(s,'自动评分未完成，详见 score-error.txt')
         for file in [folder/'~Chase.kicad_pro.lck',folder.parent/(folder.name+'.catalog.json')]:
             file.unlink(missing_ok=True)
 
@@ -230,7 +265,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/':return self.reply((HOME/'index.html').read_bytes(),'text/html')
         if path=='/brief':return self.reply((HOME/'brief.txt').read_bytes())
         if path=='/state':
-            return self.reply(json.dumps(dict(busy=busy,lanes=lanes,run=run_dir.name if run_dir else '',limit=LIMIT)),
+            return self.reply(json.dumps(dict(busy=busy,lanes=[dict(s,groups=groups_of(s.get('score_detail'))) for s in lanes],run=run_dir.name if run_dir else '',limit=LIMIT)),
                               'application/json')
         m=re.fullmatch(r'/([AB])/(sch|pcb)\.png',path)
         if run_dir and m:

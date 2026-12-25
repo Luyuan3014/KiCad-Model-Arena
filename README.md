@@ -1,6 +1,6 @@
 # KiCad 模型竞技场
 
-在同一页面并排查看两个 Codex 模型的 KiCad 原理图、PCB、工具调用和独立检查结果。当前赛题是 TLC555 与 CD4017 五灯流水板。
+在同一页面并排查看两个 Codex 模型的 KiCad 原理图、PCB、工具调用和独立检查结果，内置 100 分制自动评分与 `passed` 硬门槛判定。当前赛题是 TLC555 与 CD4017 五灯流水板。
 
 ## 本机启动
 
@@ -31,8 +31,9 @@ python -B arena.py
 | 页面、模型显示名、进度和图纸预览 | `index.html` |
 | 模型别名、工具白名单、定时、双路进程和本地 HTTP 接口 | `arena.py` |
 | 参赛提示和初始工程 | `brief.txt`、`Starter/` |
-| 引脚网络、器件规则、预览导出和 ERC/DRC | `judge.py` |
+| 引脚网络、器件规则、预览导出、ERC/DRC 和 100 分制自动评分 | `judge.py` |
 | 后台 KiCad 版本与工程路径校验 | `verify.py` |
-| 离线网表回归测试 | `python -B test_judge.py` |
+| 离线网表判定与自动评分回归测试 | `python -B test_judge.py` |
+| 自动评分与本机接口测试（不调用模型） | `python -B test_arena.py` |
 
 更换模型时同步核对 `arena.py` 中的 `MODELS` 和 `index.html` 中的 `names`。修改赛题时同步更新器件及网络判定、初始工程、测试数据和页面计数。原理图及 PCB 文件主名当前为 `Chase`。修改时限时一并更新 `LIMIT` 和赛题说明。
