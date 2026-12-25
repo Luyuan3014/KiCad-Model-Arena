@@ -520,6 +520,42 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         for s in legacy_pair:s.pop('audit_status')
         st,h,r,_=isolated_outcome(next_rid(),legacy_pair)
         assert r['legacy'] is True and st['outcome']['reason']=='only_pass' and st['outcome']['winner']=='A' and st['outcome']['counted'] is True
+
+        # R3: in-progress rounds return null on /state.outcome without enumerating stage labels.
+        live_dir=Path(tmp)/'live-round'
+        saved_live=(arena.run_dir,arena.lanes,arena.busy)
+        try:
+            arena.run_dir=live_dir
+            for active_st in ('原理图设计','PCB 设计','执行中','检查中','自定义未列举阶段'):
+                arena.busy=True
+                arena.lanes=[lane_rec(mA,None,False,status=active_st,audit_status='pending'),lane_rec(mB,70,False)]
+                s=json.loads(request('/state')[1])
+                assert s['busy'] is True and s['outcome'] is None, (active_st,s['outcome'])
+                assert arena.round_outcome(arena.lanes) is None, active_st
+            # While busy, even two momentarily complete-looking lanes must not publish a verdict early.
+            arena.lanes=[lane_rec(mA,80,True),lane_rec(mB,70,False)]
+            assert json.loads(request('/state')[1])['outcome'] is None
+
+            arena.busy=False
+            s=json.loads(request('/state')[1])
+            assert s['outcome']['reason']=='only_pass' and s['outcome']['winner']=='A' and s['outcome']['counted'] is True
+            for end_st in ('已超时','已停止','调用异常','后台中断','启动或运行失败'):
+                arena.lanes=[lane_rec(mA,80,True,status=end_st,audit_status='failed'),lane_rec(mB,70,False)]
+                o=json.loads(request('/state')[1])['outcome']
+                assert o['reason']=='incomplete' and o['winner'] is None and o['counted'] is False and end_st in o['note'], (end_st,o)
+            arena.lanes=[lane_rec(mA,80,True,status='已交卷',audit_status='failed'),lane_rec(mB,70,False)]
+            o=json.loads(request('/state')[1])['outcome']
+            assert o['reason']=='unverified' and o['winner'] is None and o['counted'] is False
+        finally:
+            arena.run_dir,arena.lanes,arena.busy=saved_live
+
+        # A restored unfinished record is pending (never reported as a finished non-submission).
+        prog=lane_rec(mA,None,False,status='自定义未列举阶段',audit_status='pending')
+        with patch.object(arena,'score_design',return_value=(99,fake_detail)):
+            st,h,r,rep=isolated_outcome(next_rid(),[prog,lane_rec(mB,70,False)])
+        assert st['outcome'] is None
+        assert r['reason']=='pending' and r['winner'] is None and r['counted'] is False
+        assert 'reason=pending' in rep and '复核未结束，暂不判胜' in rep
     server.shutdown()
 
 print('PASS')

@@ -415,7 +415,7 @@ def race():
         except Exception:(run_dir/'report-error.txt').write_text(traceback.format_exc(),encoding='utf-8')
     finally:busy=False
 
-IN_PROGRESS_STATUS={'等待开赛','连接独立工程','就绪','模型启动中','独立复核中'}
+TERMINAL_STATUS={'已交卷','已超时','已停止','调用异常','后台中断','启动或运行失败'}
 EXCEPTION_STATUS={'调用异常','后台中断','启动或运行失败'}
 
 def _clean_score(v):
@@ -462,8 +462,7 @@ def round_outcome(views):
         return dict(outcome_version=OUTCOME_VERSION,reason=reason,winner=winner,leader=leader,
                     counted=counted,mirror=mirror,note=note)
     for v in views:
-        if v.get('status') in IN_PROGRESS_STATUS:return None
-        if v.get('audit_status')=='pending' and v.get('status')=='已交卷':return None
+        if v.get('status') not in TERMINAL_STATUS or v.get('audit_status')=='pending':return None
     not_sub=[f"{side} 组{v.get('status')}" for side,v in zip('AB',views) if v.get('status')!='已交卷']
     if not_sub:
         return make('incomplete',None,None,False,'、'.join(not_sub)+'，保留已有分项，不计正式胜负')
@@ -668,7 +667,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/state':
             pricing=load_pricing()
             views=[state_lane(s,pricing) for s in lanes]
-            return self.reply(json.dumps(dict(busy=busy,lanes=views,outcome=round_outcome(views) if run_dir else None,models=OPTIONS,
+            return self.reply(json.dumps(dict(busy=busy,lanes=views,outcome=round_outcome(views) if run_dir and not busy else None,models=OPTIONS,
                                               pricing=pricing,run=run_dir.name if run_dir else '',limit=LIMIT,task=TASK),ensure_ascii=False),
                               'application/json')
         if path=='/history':return self.reply(json.dumps(build_history(),ensure_ascii=False),'application/json')
