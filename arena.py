@@ -1,4 +1,4 @@
-import os, sys, json, tomllib, subprocess, time, threading, shutil, re
+import os, sys, json, tomllib, subprocess, time, threading, shutil, re, math
 from pathlib import Path
 HOME = Path(__file__).resolve().parent
 CONF = tomllib.loads((Path.home()/'.codex/config.toml').read_text('utf-8-sig'))
@@ -74,7 +74,6 @@ KIPY=Path(os.environ['APPDATA'])/'uv/tools/kicad-mcp-pro/Scripts/python.exe'
 RUNS=HOME/'Runs'
 lock=threading.Lock()
 stop=threading.Event()
-run_dir=None
 def fresh(choices=None):
     if choices is None:
         available=list(OPTIONS)
@@ -91,9 +90,6 @@ def fresh(choices=None):
         if effort not in OPTIONS[model]['efforts']:raise ValueError('所选模型不支持该思考强度')
         result.append(dict(model=model,effort=effort,status='等待开赛',calls=0,events=[],seconds=0,sch=0,pcb=0,score=None,score_detail=[]))
     return result
-lanes=fresh()
-busy=False
-start_time=None
 
 def _clean_num(v):
     v=float(v)
@@ -123,6 +119,37 @@ def ensure_score(folder,side,s):
     if len(score_cache)>1000:score_cache.clear()
     score_cache[key]=(sig,sc,det)
     return sc,det
+
+RUN_ID=r'\d{8}-\d{6}-\d{6}'
+def round_folder(name):
+    folder=RUNS/name
+    if re.fullmatch(RUN_ID,name) and folder.is_dir() and folder.resolve()==RUNS.resolve()/name:
+        return folder
+
+def valid_result(s):
+    counts=('calls','seconds','sch','pcb','parts','nets','footprints','erc','drc','open','parity','warns')
+    return (isinstance(s,dict) and isinstance(s.get('model'),str) and isinstance(s.get('status'),str)
+            and isinstance(s.get('events'),list) and {'calls','seconds','sch','pcb'}<=s.keys()
+            and all(s.get(k) is None or isinstance(s[k],int) for k in counts)
+            and (s.get('score') is None or (isinstance(s.get('score'),(int,float)) and math.isfinite(s['score']))))
+
+def latest():
+    for f in sorted(RUNS.glob('*/results.json'),key=lambda p:p.parent.name,reverse=True):
+        try:
+            if not round_folder(f.parent.name) or f.is_symlink():continue
+            saved=json.loads(f.read_bytes())
+            if isinstance(saved,list) and len(saved)==2 and all(map(valid_result,saved)):
+                for side,s in zip('AB',saved):
+                    s.setdefault('effort','high')  # Older rounds always used high.
+                    try:s['score'],s['score_detail']=ensure_score(f.parent,side,s)
+                    except Exception:pass
+                return f.parent,saved
+        except (OSError,ValueError):continue
+    return None,fresh()
+
+run_dir,lanes=latest()
+busy=False
+start_time=None
 
 def event(s,msg):
     s['events']=([f"{s['seconds']//60:02}:{s['seconds']%60:02}  {msg}"]+s['events'])[:6]
