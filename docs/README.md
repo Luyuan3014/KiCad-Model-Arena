@@ -1,6 +1,6 @@
 # KiCad 模型竞技场 · 开发进度与验收
 
-**当前阶段**　V2 工程评测。下一项是 [V2-01 统一胜负判定](V2开发方案.md#v2-01)。开发者先做这一个任务，再交给 Codex 复核。
+**当前阶段**　V2 工程评测。[V2-01 统一胜负判定](V2开发方案.md#v2-01) 已提交开发实现与回归测试，当前状态为“待验收”，下一项待 Codex 复核通过后再开始。
 
 | 入口 | 用途 |
 | --- | --- |
@@ -15,7 +15,7 @@
 | 编号 | 交付物 | 前置 | 状态 | 验收记录或下一步 |
 | --- | --- | --- | --- | --- |
 | BASE | 当前目录与旧版行为核对 | 无 | 已验收 | 见下方首次检查记录 |
-| [V2-01](V2开发方案.md#v2-01) | 主页面、历史、战绩、报告使用同一胜负规则 | BASE | 可开工 | 先加入双方未过关的失败测试 |
+| [V2-01](V2开发方案.md#v2-01) | 主页面、历史、战绩、报告使用同一胜负规则 | BASE | 待验收 | 开发者已交付（提交 `24f73a0`），见下方交付记录；待 Codex 复核 |
 | [V2-02](V2开发方案.md#v2-02) | 从现有报告生成 DRC 分类及可核验的问题清单 | V2-01 | 待开始 | 以 A 组 3 项、B 组 19 项核对 |
 | [V2-03](V2开发方案.md#v2-03) | 五灯板功能核对与评分第二版 | V2-02 | 待开始 | 先对照旧分试算，校准后切换 |
 | [V2-04](V2开发方案.md#v2-04) | 点击 DRC 问题定位到 PCB | V2-02 | 待开始 | 先核对图纸坐标，再做交互 |
@@ -53,3 +53,13 @@
 - 只读复算本机 `Runs/20261225-042358-381034/`。A 得 96 分，PCB 24/24，DRC 3 项错误。B 得 88 分，PCB 20/24，DRC 19 项错误。双方 `passed=false`，现行 `round_outcome()` 返回 A 胜且计入战绩。旧版测试还要求双未通过同分计平局，V2-01 将有意修订该断言。
 - 本地历史目录被 Git 忽略。后续回归必须有可随仓库运行的合成样例。现场这轮数据只作补充核对，不作为测试的唯一输入。
 - 下一步由开发者交付 V2-01。Codex 重点复核双未通过、双方通过同分、镜像对局及复核中断四种边界。
+
+### 2026-12-25 · V2-01 · 待验收
+
+| 记录项 | 填写内容 |
+| --- | --- |
+| 日期、任务、开发者 | 2026-12-25 · V2-01 统一胜负判定与统计口径 · 开发者（执行代理） |
+| 版本与范围 | 功能提交 `24f73a0`（`Unify round outcome rules and stats (V2-01)`）+ 本台账提交。涉及 `src/arena.py`、`web/index.html`、`tests/test_arena.py`、`使用说明.md`、`docs/README.md`。未开始 V2-02 或其他后续任务。 |
+| 证据 | 1) TDD 先测后改：未改代码前 `python -B tests/test_arena.py` 在新增断言处失败（`KeyError: 'outcome'`，退出码 1）；单独调用旧版 `build_history()` 输入双方 `已交卷`、`passed=False`、96/88 分，旧版返回 `winner='A'`, `counted=True`，统计 A 为 `1 胜 0 负 0 平`。修改后 `python -B tests/test_judge.py` 输出 `PASS` 与 `SCORE PASS`，`python -B tests/test_arena.py` 输出 `PASS`。2) 覆盖七种 `reason`（`incomplete`/`unverified`/`mirror`/`both_failed`/`only_pass`/`higher_score`/`draw`）、同分双失败 vs 同分双通过、同模型不同档位、A/B 互换、空历史、复核失败（`audit_status=failed`）、非法分数与缺失证据、`score_version` 不一致及版本分组、排序与样本量、面板刷新与重启恢复、模型选择与 Token/成本统计保持。3) 浏览器实测（Python Playwright Chromium 159，进程内临时 HTTP 服务）：1280px 桌面与 390px 窄屏下主页结论与 `/state.outcome.note` 一致，历史列表显示“按新版胜负规则复盘”与 `note`，轮询不重置已选模型，无 JS `pageerror`，页面无横向溢出；`node --check` 通过，`outcomeText()` 仅返回后端 `note`。4) 真实 `Runs/20261225-042358-381034/` 只读复盘：96/88 分，`reason=both_failed`、`winner=null`、`leader=A`、`counted=false`、`outcome_version=2`，复盘前后 `Runs/` 下全部文件 SHA-256 与 mtime 完全一致（变化列表为空）。合成测试中已有 `自动评审.md`、`赛后评审.md` 与 `results.json` 在多次读取 `/history` 后逐字节不变。 |
+| Codex 复核 | 待监督模型复核（开发者不自行标记“已验收”）。 |
+| 下一步 | 待监督模型按方案复核 V2-01 并决定是否转为“已验收”或“需返工”。开发者未验证事项：① 未跑真实付费双模型完整开赛（仅用 mock 进程测试 `lane()` 的 `audit_status` 流转，KiCad 后台与真实模型推理端到端未现场验证）；② 未人工打开桌面 GUI 浏览器（内置 browser host 不可用，已用 Playwright 无头 Chromium 代替验证 DOM）；③ V2-03 的评分第二版（`score_version=2`）尚未实现，本次仅预留按版本分组及同轮版本不一致判 `unverified`（默认 `score_version=1`、`task_version=1`）。验收通过前不开始 V2-02。 |
