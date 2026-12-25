@@ -31,6 +31,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         arena.score_cache.clear()
         arena.run_dir,arena.lanes=arena.latest()
         assert not arena.run_dir
+        assert json.loads(request('/state')[1])['outcome'] is None
         assert json.loads(request('/history')[1])['rounds']==[]
         model=next(iter(arena.OPTIONS))
         models=list(arena.OPTIONS)
@@ -41,8 +42,10 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     [choices[0],dict(model='../invalid',effort=levels[0])]]:
             assert request('/start',json.dumps(bad))[0]==400
         assert not runs.exists()
+        assert json.loads(request('/state')[1])['outcome'] is None
         assert request('/start',json.dumps(choices))[0]==200
         assert request('/start',json.dumps(choices))[0]==409
+        assert json.loads(request('/state')[1])['outcome'] is None
         arena.busy=False
         state=json.loads(request('/state')[1])
         folder=arena.run_dir
@@ -103,7 +106,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         # Legacy records without effort/score/usage still load and get a numeric score.
         legacy=copy.deepcopy(arena.lanes)
         for s in legacy:
-            for k in ('effort','score','score_detail','usage'):s.pop(k,None)
+            for k in ('effort','score','score_detail','usage','audit_status'):s.pop(k,None)
         (folder/'results.json').write_text(json.dumps(legacy,ensure_ascii=False),encoding='utf8')
         ldir,llanes=arena.latest()
         assert ldir==folder and all(s['effort']=='high' and isinstance(s['score'],(int,float)) for s in llanes)
@@ -124,13 +127,14 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         shutil.rmtree(runs);runs.mkdir()
         mA_eff='high'
         def mk(model,effort,status='已交卷',score=None,passed=False,usage=None):
-            d=dict(model=model,effort=effort,status=status,calls=5,events=[],seconds=60,sch=1,pcb=1,
-                   nets=16,footprints=20,erc=0,drc=0,open=0,parity=0,passed=passed,usage=usage or dict(u))
+            d=dict(model=model,effort=effort,status=status,calls=5,events=[],seconds=60,sch=1,pcb=1,audit_status='complete',
+                   nets=16,footprints=20,erc=0,drc=0 if passed else 3,open=0,parity=0,passed=passed,usage=usage or dict(u),
+                   score_detail=[dict(group='验证',name='ERC 无错误',got=4 if passed else 0,max=4,ok=passed,note='合成测试')])
             if score is not None:d['score']=score
             return d
         fixtures=[
             ('20261225-100000-000001',[mk(mA,'high',score=80,passed=True),mk(mB,'high',score=95,passed=False)],'A',True),
-            ('20261225-100000-000002',[mk(mA,'high',score=70),mk(mB,'high',score=70)],'tie',True),
+            ('20261225-100000-000002',[mk(mA,'high',score=70),mk(mB,'high',score=70)],None,False),
             ('20261225-100000-000003',[mk(mA,'high',score=60),mk(mA,'high',score=60)],'tie',False),
             ('20261225-100000-000004',[mk(mA,'low',score=88),mk(mB,'high',status='已超时',score=50)],None,False),
         ]
@@ -143,23 +147,37 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         r1_path=runs/'20261225-100000-000001'/'results.json'
         before=r1_path.read_bytes()
 
+        old_auto=(runs/'20261225-100000-000001'/'自动评审.md')
+        old_auto.write_bytes('旧口径自动报告原文'.encode('utf-8'))
+        old_auto_bytes=old_auto.read_bytes()
+        r2_before=(runs/'20261225-100000-000002'/'results.json').read_bytes()
+
         h=json.loads(request('/history')[1])
         assert len(h['rounds'])==4 and h['rounds'][0]['run']=='20261225-100000-000004'
         by_run={r['run']:r for r in h['rounds']}
-        assert by_run['20261225-100000-000001']['winner']=='A' and by_run['20261225-100000-000001']['counted'] is True
-        assert by_run['20261225-100000-000002']['winner']=='tie' and by_run['20261225-100000-000002']['counted'] is True
+        r1=by_run['20261225-100000-000001']
+        r2=by_run['20261225-100000-000002']
+        assert r1['winner']=='A' and r1['counted'] is True and r1['reason']=='only_pass' and r1['outcome_version']==2
+        assert r2['winner'] is None and r2['counted'] is False and r2['reason']=='both_failed'
         assert by_run['20261225-100000-000003']['counted'] is False and by_run['20261225-100000-000003']['mirror'] is True
-        assert by_run['20261225-100000-000004']['counted'] is False
+        assert by_run['20261225-100000-000003']['reason']=='mirror'
+        assert by_run['20261225-100000-000004']['counted'] is False and by_run['20261225-100000-000004']['reason']=='incomplete'
         assert all('score_detail' not in l and 'events' not in l for r in h['rounds'] for l in r['lanes'])
-        assert isinstance(by_run['20261225-100000-000004']['lanes'][0]['score'],(int,float))  # legacy score computed
+        assert isinstance(by_run['20261225-100000-000004']['lanes'][0]['score'],(int,float))
+        assert old_auto.read_bytes()==old_auto_bytes  # /history never overwrites an existing auto report
+        assert (runs/'20261225-100000-000002'/'results.json').read_bytes()==r2_before
+        r2_auto=(runs/'20261225-100000-000002'/'自动评审.md').read_text('utf-8')
+        assert r2['note'] in r2_auto and 'outcome_version' in r2_auto
 
         stats={(s['model'],s['effort']):s for s in h['stats']}
         a_high=stats[(mA,'high')]
-        assert (a_high['wins'],a_high['losses'],a_high['draws'],a_high['games'])==(1,0,1,2)
-        assert a_high['rounds']==4 and a_high['passes']==1  # R3 mirror occupies two seats
+        assert (a_high['wins'],a_high['losses'],a_high['draws'],a_high['games'])==(1,0,0,1)
+        assert a_high['rounds']==4 and a_high['passes']==1 and a_high['valid_lanes']==4 and a_high['pass_rate']==0.25
         b_high=stats[(mB,'high')]
-        assert (b_high['wins'],b_high['losses'],b_high['draws'],b_high['games'])==(0,1,1,2)
-        assert stats[(mA,'low')]['games']==0
+        assert (b_high['wins'],b_high['losses'],b_high['draws'],b_high['games'])==(0,1,0,1)
+        assert b_high['rounds']==3 and b_high['passes']==0 and b_high['valid_lanes']==2 and b_high['pass_rate']==0.0
+        assert b_high['timeouts']==1 and b_high['timeout_rate']==round(1/3,4) and b_high['win_rate']==0.0
+        assert stats[(mA,'low')]['games']==0 and stats[(mA,'low')]['win_rate'] is None
 
         # Cost depends on current pricing, never rewrites stored results.json.
         request('/pricing',json.dumps({'currency':'¥','models':{mA:{'input':2,'output':10}}},ensure_ascii=False))
@@ -181,4 +199,223 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         # After /history, global busy state is untouched and restart restores the newest valid round.
         assert arena.busy is False
     server.shutdown()
+# ---------------- V2-01 regression tests: unified outcome and stats ----------------
+
+def V(model,effort='high',status='已交卷',score=90,passed=False,audit_status='complete',**kw):
+    d=dict(model=model,effort=effort,status=status,score=score,passed=passed,
+           erc=0 if passed else 1,drc=0 if passed else 3,open=0,parity=0,audit_status=audit_status,
+           score_version=1,task_version=1)
+    d.update(kw)
+    return d
+
+# Null when not started or review still running.
+assert arena.round_outcome(None) is None
+assert arena.round_outcome([]) is None
+fresh_pair=arena.fresh([dict(model=mA,effort='high'),dict(model=mB,effort='high')])
+
+# Frontend outcomeText must render backend note only (no local weighted comparison).
+import re
+html=(ROOT/'web'/'index.html').read_text('utf-8')
+m=re.search(r'function outcomeText\([^)]*\)\{([^}]*)\}',html)
+assert m and '1e6' not in m.group(1) and '.note' in m.group(1) and 'score' not in m.group(1)
+
+assert arena.round_outcome(fresh_pair) is None
+for st in ('等待开赛','连接独立工程','就绪','模型启动中','独立复核中'):
+    assert arena.round_outcome([V(mA,status=st),V(mB)]) is None, st
+assert arena.round_outcome([V(mA,status='已交卷',audit_status='pending'),V(mB)]) is None
+
+# 7 rule table cases, both_failed symmetry, equal-score both_failed is NOT a draw.
+o=arena.round_outcome([V(mA,score=96,passed=False),V(mB,score=88,passed=False)])
+assert o==dict(outcome_version=2,reason='both_failed',winner=None,leader='A',counted=False,mirror=False,
+               note='双方未通过，A 组分项领先，不计正式胜负'), o
+o_swap=arena.round_outcome([V(mB,score=88,passed=False),V(mA,score=96,passed=False)])
+assert o_swap['winner'] is None and o_swap['leader']=='B' and o_swap['reason']=='both_failed' and not o_swap['counted']
+o_eq=arena.round_outcome([V(mA,score=70,passed=False),V(mB,score=70,passed=False)])
+assert o_eq['reason']=='both_failed' and o_eq['winner'] is None and o_eq['counted'] is False
+
+o=arena.round_outcome([V(mA,score=80,passed=True),V(mB,score=95,passed=False)])
+assert (o['reason'],o['winner'],o['counted'],o['leader'])==('only_pass','A',True,'A')
+o=arena.round_outcome([V(mA,score=95,passed=False),V(mB,score=80,passed=True)])
+assert (o['reason'],o['winner'],o['counted'])==('only_pass','B',True)
+o=arena.round_outcome([V(mA,score=92,passed=True),V(mB,score=87,passed=True)])
+assert (o['reason'],o['winner'],o['counted'])==('higher_score','A',True)
+o=arena.round_outcome([V(mA,score=87,passed=True),V(mB,score=92,passed=True)])
+assert (o['reason'],o['winner'],o['counted'])==('higher_score','B',True)
+o=arena.round_outcome([V(mA,score=91,passed=True),V(mB,score=91,passed=True)])
+assert (o['reason'],o['winner'],o['counted'])==('draw','tie',True)
+o=arena.round_outcome([V(mA,'high',score=60,passed=False),V(mA,'high',score=60,passed=False)])
+assert (o['reason'],o['winner'],o['counted'],o['mirror'])==('mirror',None,False,True)
+o=arena.round_outcome([V(mA,'high',score=90,passed=True),V(mA,'low',score=80,passed=True)])  # same model different effort is a normal contest
+assert o['mirror'] is False and o['counted'] is True
+
+for st in ('已超时','已停止','调用异常','后台中断','启动或运行失败'):
+    o1=arena.round_outcome([V(mA,status=st,score=99),V(mB,score=10,passed=False)])
+    o2=arena.round_outcome([V(mB,score=10,passed=False),V(mA,status=st,score=99)])
+    for o in (o1,o2):
+        assert o['reason']=='incomplete' and o['winner'] is None and o['counted'] is False and st in o['note'], o
+
+# Unverified cases: audit failure, bad score types/ranges, missing/bad evidence, score_version mismatch.
+for kw in [dict(audit_status='failed'),dict(score=float('nan')),dict(score=float('inf')),dict(score=True),
+           dict(score=-1),dict(score=101),dict(score=None),dict(passed=None),dict(passed=1),
+           dict(erc=None),dict(erc=-1),dict(erc=0.5),dict(erc=True),dict(drc=None),dict(open=None),dict(parity=None)]:
+    v=V(mA,score=96,passed=False);v.update(kw)
+    o=arena.round_outcome([v,V(mB,score=88,passed=False)])
+    assert o['reason']=='unverified' and o['winner'] is None and o['counted'] is False, (kw,o)
+
+# Legacy dicts without audit_status: inferred from evidence.
+legacy_a=V(mA,score=96,passed=False);legacy_a.pop('audit_status');legacy_a.pop('score_version');legacy_a.pop('task_version')
+legacy_b=V(mB,score=88,passed=False);legacy_b.pop('audit_status')
+o=arena.round_outcome([legacy_a,legacy_b])
+assert o['reason']=='both_failed' and o['leader']=='A' and o['outcome_version']==2
+assert arena.round_outcome([dict(legacy_a,erc=None),legacy_b])['reason']=='unverified'
+assert arena.round_outcome([V(mA,score=96,passed=True,score_version=2),V(mB,score=90,passed=True,score_version=1)])['reason']=='unverified'
+
+# Precedence: incomplete > unverified > mirror > both_failed.
+o=arena.round_outcome([V(mA,status='已超时'),V(mA,score=95,passed=True)])
+assert o['reason']=='incomplete' and o['mirror'] is True
+o=arena.round_outcome([V(mA,audit_status='failed'),V(mA)])
+assert o['reason']=='unverified' and o['mirror'] is True
+o=arena.round_outcome([V(mA,passed=False),V(mA,passed=False)])
+assert o['reason']=='mirror' and o['winner'] is None
+
+# lane() records audit_status: audit error on submitted lane must become failed (not a verified failure).
+class _FakePipe:
+    def __init__(self,poll_val):self._poll=poll_val;self.returncode=0;self.stdin=io.BytesIO();self.stdout=io.StringIO('')
+    def poll(self):return self._poll
+    def kill(self):pass
+
+def run_lane_case(audit_ok,score_ok=True):
+    with tempfile.TemporaryDirectory() as td:
+        base=Path(td)
+        s=dict(model=mA,effort='high',status='就绪',calls=0,events=[],seconds=10,sch=1,pcb=1,usage={},score=None,score_detail=[],audit_status='pending')
+        b=dict(model=mB,effort='high',status='已交卷',passed=False,score=70,erc=0,drc=2,open=0,parity=0,audit_status='complete')
+        made=[]
+        def fake_popen(*a,**k):
+            # First Popen in lane() is KiCad api-server, second is codex CLI.
+            p=_FakePipe(None if not made else 0);made.append(p);return p
+        def _audit(cli,folder,review,state):
+            if not audit_ok:raise RuntimeError('audit interrupted')
+            state.update(passed=True,erc=0,drc=0,open=0,parity=0,bom=True,wiring=True)
+        def _score(*a):
+            if not score_ok:raise RuntimeError('score broken')
+            return 96,[dict(group='验证',name='ERC',got=4,max=4,ok=True,note='ok')]
+        with patch.multiple(arena,run_dir=base,lanes=[s,b]), patch('shutil.copytree'), patch('subprocess.run'), \
+             patch('os.listdir',side_effect=lambda d:[str(base/'A'/'api.sock')]), patch.object(arena.subprocess,'Popen',side_effect=fake_popen), \
+             patch.object(arena,'render_loop',lambda *a:None), patch.object(arena,'consume',lambda p,st,r:st.update(calls=3)), \
+             patch.object(arena,'audit',_audit), patch.object(arena,'score_design',_score), patch.object(arena,'kill',lambda p:None):
+            arena.lane(0,SimpleNamespace(wait=lambda timeout=None:0,abort=lambda:None))
+        return s
+
+s=run_lane_case(False)
+assert s['status']=='已交卷' and s['audit_status']=='failed', s
+assert arena.round_outcome([s,V(mB,score=88,passed=False)])['reason']=='unverified'
+assert run_lane_case(True,False)['audit_status']=='failed'
+s=run_lane_case(True,True)
+assert s['status']=='已交卷' and s['audit_status']=='complete' and s['passed'] is True
+
+# End-to-end history / state / report / restart on a dedicated temp RUNS directory.
+with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1',0),arena.Handler) as server:
+    server.address='127.0.0.1:'+str(server.server_port)
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    runs2=Path(tmp)/'runs'
+    with patch.multiple(arena,RUNS=runs2,PRICING_FILE=Path(tmp)/'pricing.json',race=lambda:None,run_dir=None,lanes=[],busy=False):
+        u2=dict(u)
+        def lane_rec(model,score,passed=False,effort='high',**kw):
+            d=dict(model=model,effort=effort,status='已交卷',calls=5,events=[],seconds=120,sch=1,pcb=1,
+                   nets=17 if passed else 16,footprints=20,erc=0,drc=0 if passed else 3,open=0,parity=0,passed=passed,
+                   score=score,score_detail=[dict(group='验证',name='ERC',got=4,max=4,ok=True,note='ok')],
+                   usage=dict(u2),audit_status='complete')
+            d.update(kw)
+            return d
+        def put_round(rid,ls,manual=None,auto=None):
+            d=runs2/rid;d.mkdir(parents=True,exist_ok=True)
+            (d/'results.json').write_text(json.dumps(ls,ensure_ascii=False),encoding='utf8')
+            if manual is not None:(d/'赛后评审.md').write_text(manual,encoding='utf-8')
+            if auto is not None:(d/'自动评审.md').write_text(auto,encoding='utf-8')
+            return d
+
+        # One both_failed 96/88 round: 0-0-0, win_rate None, pass 0/1, leader A; files byte-identical.
+        rid='20261225-120000-000001'
+        folder=put_round(rid,[lane_rec(mA,96,False),lane_rec(mB,88,False)],manual='人工报告不动',auto='旧报告原文不动')
+        results_bytes=(folder/'results.json').read_bytes()
+        h=json.loads(request('/history')[1])
+        r=h['rounds'][0]
+        assert (r['winner'],r['counted'],r['reason'],r['leader'],r['outcome_version'])==(None,False,'both_failed','A',2)
+        assert r['note']=='双方未通过，A 组分项领先，不计正式胜负'
+        stats={(s['model'],s['effort']):s for s in h['stats']}
+        for m in (mA,mB):
+            st=stats[(m,'high')]
+            assert (st['wins'],st['losses'],st['draws'],st['games'])==(0,0,0,0) and st['win_rate'] is None
+            assert st['passes']==0 and st['valid_lanes']==1 and st['pass_rate']==0.0  # 0/1
+            assert st['median_score'] is None and st['median_seconds'] is None
+        assert h['totals']['input']==2*u2['input_tokens'] and h['totals']['rounds']==1
+        for _ in range(2):
+            request('/history');arena.latest()
+        assert (folder/'results.json').read_bytes()==results_bytes
+        assert (folder/'赛后评审.md').read_bytes()=='人工报告不动'.encode('utf-8')
+        assert (folder/'自动评审.md').read_bytes()=='旧报告原文不动'.encode('utf-8')
+
+        # Explicit report write uses the same note and leaves results/manual untouched.
+        saved=json.loads((folder/'results.json').read_text('utf-8'))
+        arena.write_report(folder,saved)
+        rep=(folder/'自动评审.md').read_text('utf-8')
+        assert r['note'] in rep and 'outcome_version' in rep and 'reason' in rep
+        assert (folder/'赛后评审.md').read_text('utf-8')=='人工报告不动' and (folder/'results.json').read_bytes()==results_bytes
+
+        # Restart restores the latest saved round and /state.outcome matches history.
+        arena.run_dir,arena.lanes=arena.latest()
+        assert arena.run_dir==folder
+        st=json.loads(request('/state')[1])
+        assert st['outcome']['reason']=='both_failed' and st['outcome']['leader']=='A' and st['outcome']['note']==r['note']
+        orig_lanes=arena.lanes
+        arena.lanes=[dict(orig_lanes[0],status='独立复核中',audit_status='pending'),orig_lanes[1]]
+        assert json.loads(request('/state')[1])['outcome'] is None  # panel refresh during review: no early verdict
+        arena.lanes=orig_lanes
+
+        # Grouping by score_version, version mismatch -> unverified, mirror in pass denominator not W-L-D.
+        put_round('20261225-120000-000002',[lane_rec(mA,90,True,score_version=2),lane_rec(mB,80,False)])
+        put_round('20261225-120000-000003',[lane_rec(mA,80,True,score_version=1),lane_rec(mA,70,True,score_version=2)])
+        put_round('20261225-120000-000004',[lane_rec(mA,88,True),lane_rec(mA,88,True)])
+        h=json.loads(request('/history')[1])
+        rmap={x['run']:x for x in h['rounds']}
+        assert rmap['20261225-120000-000002']['reason']=='unverified' and not rmap['20261225-120000-000002']['counted']
+        assert rmap['20261225-120000-000003']['reason']=='unverified'  # score_version mismatch precedes mirror
+        assert rmap['20261225-120000-000004']['reason']=='mirror'
+        groups=[(s['model'],s['effort'],s['score_version'],s['task_version']) for s in h['stats']]
+        assert (mA,'high',1,1) in groups and (mA,'high',2,1) in groups
+
+        # Sorting by pass_rate, then median passed score, then median passed seconds; None medians.
+        shutil.rmtree(runs2);runs2.mkdir()
+        put_round('20261225-130000-000001',[lane_rec('mA1',90,True,seconds=100),lane_rec('op1',10,False)])
+        put_round('20261225-130000-000002',[lane_rec('mA1',50,False),lane_rec('op2',10,False)])
+        put_round('20261225-130000-000003',[lane_rec('mB1',80,True,seconds=50),lane_rec('op3',10,False)])
+        put_round('20261225-130000-000004',[lane_rec('mB1',60,False),lane_rec('op4',10,False)])
+        put_round('20261225-130000-000005',[lane_rec('mC1',90,True,seconds=80),lane_rec('op5',10,False)])
+        put_round('20261225-130000-000006',[lane_rec('mC1',50,False),lane_rec('op6',10,False)])
+        put_round('20261225-130000-000007',[lane_rec('mD0',10,False),lane_rec('op7',10,False)])
+        h=json.loads(request('/history')[1])
+        chosen=[s for s in h['stats'] if s['model'] in ('mA1','mB1','mC1','mD0')]
+        assert [s['model'] for s in chosen]==['mC1','mA1','mB1','mD0'], [(s['model'],s['pass_rate'],s['median_score'],s['median_seconds']) for s in chosen]
+        assert all(s['pass_rate']==0.5 for s in chosen[:3])
+        assert chosen[0]['median_score']==90 and chosen[0]['median_seconds']==80
+        mz=next(s for s in h['stats'] if s['model']=='mD0')
+        assert mz['median_score'] is None and mz['median_seconds'] is None and mz['win_rate'] is None and mz['pass_rate']==0.0
+
+        # Legacy records without audit_status: valid fields keep score, missing evidence unverified.
+        legacy_ok=[lane_rec(mA,96,False),lane_rec(mB,88,False)]
+        for s in legacy_ok:
+            s.pop('audit_status',None);s.pop('score_version',None);s.pop('task_version',None)
+        put_round('20261225-130000-000008',legacy_ok)
+        legacy_bad=[lane_rec(mA,96,False),lane_rec(mB,88,False,erc=None)]
+        for s in legacy_bad:s.pop('audit_status')
+        put_round('20261225-130000-000009',legacy_bad)
+        legacy_bool=[lane_rec(mA,True,False),lane_rec(mB,88,False)]
+        put_round('20261225-130000-000010',legacy_bool)
+        h=json.loads(request('/history')[1])
+        rmap={x['run']:x for x in h['rounds']}
+        assert rmap['20261225-130000-000008']['reason']=='both_failed' and rmap['20261225-130000-000008']['leader']=='A'
+        assert rmap['20261225-130000-000009']['reason']=='unverified'
+        assert rmap['20261225-130000-000010']['reason']=='unverified'
+    server.shutdown()
+
 print('PASS')

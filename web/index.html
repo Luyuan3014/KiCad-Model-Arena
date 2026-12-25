@@ -53,7 +53,7 @@ table.data td.wrap,table.data th.wrap{white-space:normal;min-width:200px}
 <footer id="noteFooter"><div id="note">点击开赛将同时调用两个模型，使用本机配置的模型额度。</div>验收采用独立导出的网表、ERC、DRC 和图板一致性报告。布局、走线、封装与图面质量需人工复核。</footer>
 <div class="panel" id="historyPanel">
  <div class="panel-head"><h2>历史战绩与 Token 成本</h2><span class="push"></span><button id="priceBtn" class="mini" type="button">Token 单价设置</button><button id="histRefresh" class="mini" type="button">刷新战绩</button></div>
- <p class="hist-note">战绩按「模型 + 思考强度」组合统计：passed 硬门槛优先、100 分总分其次；仅双方「已交卷」的非镜像对局计入胜-负-平（同模型同档位内战不计胜负）。成本 = 未缓存输入 × 输入单价 + 缓存输入 × 缓存单价 + 输出 × 输出单价，按当前单价实时折算，非代理账单。</p>
+ <p class="hist-note">胜负统一由后端判定（outcome_version=2）：双方正常交卷且复核完整后，依次排除未交卷、复核不完整/版本不一致、同模型同档位镜像；双方均未通过只显示分项领先者，不计胜负；仅一方通过则通过方胜，双方均通过再比总分（同分平局）。胜率分母为正式胜-负-平之和，通过率分母为正常交卷且复核完整的席位（含双失败与镜像）；榜单按赛题版本、评分版本、模型和档位分组，按通过率、通过作品中位分、用时中位数排序。成本按当前单价实时折算，非代理账单。</p>
  <div class="totals" id="histTotals"></div>
  <div class="table-wrap" style="max-height:none"><table class="data" id="statsTable"></table></div>
  <h2 style="font-size:16px;margin-top:18px">历史轮次</h2>
@@ -103,15 +103,7 @@ const pct=x=>x===null||x===undefined?'—':(x*100).toFixed(1)+'%';
 const hasScore=s=>s.score!==null&&s.score!==undefined;
 const groupText=g=>Object.entries(g||{}).map(([k,v])=>k+' '+v[0]+'/'+v[1]).join('；');
 const costHtml=(c,t,cur)=>c!==null&&c!==undefined?'<span title="按当前单价估算，非账单">'+esc(cur)+Number(c).toFixed(4)+'</span>':(t?'<button type="button" class="linkbtn price-open" title="尚未配置该模型的 Token 单价，点击设置">未设单价</button>':'<span class="muted">—</span>');
-function outcomeText(lanes){
- if(lanes.some(s=>s.status!=='已交卷'))return '本轮有任务未正常交卷，请检查状态与日志。';
- const a=lanes[0],b=lanes[1];
- if(!hasScore(a)||!hasScore(b))return '自动评分未完成，请查看本轮文件与日志。';
- const ra=(a.passed?1e6:0)+a.score,rb=(b.passed?1e6:0)+b.score;
- const w=ra===rb?'双方战平':(ra>rb?'A 组胜':'B 组胜');
- const passTxt=a.passed&&b.passed?'双方均通过硬门槛':a.passed?'A 组通过硬门槛':b.passed?'B 组通过硬门槛':'双方均未通过硬门槛';
- return passTxt+'，'+w+'（A '+a.score+' 分 / B '+b.score+' 分）。';
-}
+function outcomeText(o){return o?o.note:'本轮尚未完成或复核未结束，暂不判胜。';}
 function render(){
  if(!state||closed)return;
  const {busy,lanes,run,limit,models}=state;
@@ -132,7 +124,7 @@ function render(){
  $('#go').classList.toggle('stop',busy);
  $('#clock').textContent=minsec(Math.max(0,limit-Math.max(...lanes.map(s=>s.seconds))));
  $('#note').textContent=run?'本轮 '+run+(busy?'　·　关闭标签页不会停止比赛。请勿在比赛中用编辑器打开本轮工程。':'　·　结果已保留。再次开赛将创建新目录。'):'点击开赛将同时调用两个模型，使用本机配置的模型额度。';
- if(run&&!busy)$('#note').textContent=outcomeText(lanes)+'　'+$('#note').textContent;
+ if(run&&!busy)$('#note').textContent=outcomeText(state.outcome)+'　'+$('#note').textContent;
  lanes.forEach((s,i)=>{
  const q=sel=>cards[i].querySelector(sel);
  q('.settings').hidden=busy;
@@ -175,15 +167,21 @@ function renderHistory(){
   '<div><span class="muted">累计输出 Token</span><strong title="'+T.output.toLocaleString()+'">'+fmtTok(T.output)+'</strong><small class="muted">输入+输出 '+fmtTok(T.input+T.output)+'</small></div>'+
   '<div><span class="muted">整体缓存命中率</span><strong>'+pct(T.cache_hit)+'</strong><small class="muted">缓存输入 / 总输入</small></div>'+
   '<div><span class="muted">累计估算成本（'+esc(cur)+'）</span><strong>'+(T.cost===null?'未设单价':esc(cur)+T.cost.toFixed(4))+'</strong><small class="muted">'+[T.unpriced_lanes?T.unpriced_lanes+' 条未设单价':'',T.unmetered_lanes?T.unmetered_lanes+' 条无用量':''].filter(Boolean).join(' · ')||( '已覆盖全部 '+T.rounds+' 轮记录')+'</small></div>';
- $('#statsTable').innerHTML='<thead><tr><th>模型 / 档位</th><th>胜-负-平</th><th>胜率</th><th>通过率</th><th>平均分</th><th>最高分</th><th>平均 Token</th><th>累计估算成本</th></tr></thead><tbody>'+
+ $('#statsTable').innerHTML='<thead><tr><th>模型 / 档位</th><th>胜-负-平</th><th>胜率</th><th>通过率</th><th>通过作品中位分</th><th>用时中位数</th><th>超时 / 异常率</th><th>平均 Token</th><th>累计估算成本</th></tr></thead><tbody>'+
   (history.stats.length?history.stats.map(s=>{
    const avgTitle='平均输入 '+(s.avg_input??'—')+' / 平均输出 '+(s.avg_output??'—')+'\n缓存命中率 '+pct(s.cache_hit);
    const costTitle='平均每次 '+(s.avg_cost===null?'—':cur+Number(s.avg_cost).toFixed(4))+'；已计价 '+s.cost_lanes+' 条、未设单价 '+s.unpriced_lanes+' 条、无用量 '+s.unmetered_lanes+' 条';
+   const medTitle='通过作品样本 '+s.passes+' 个；出场席位平均分 '+(s.avg_score??'—')+'、最高分 '+(s.best_score??'—')+'。同版本（赛题 v'+s.task_version+' / 评分 v'+s.score_version+'）内比较。';
+   const rateTitle='超时 '+s.timeouts+' 席、异常 '+s.errors+' 席，分母均为出场席位 '+s.rounds+' 个';
    return '<tr><td class="wrap" style="min-width:180px"><b>'+esc(s.name)+'</b> <span class="pill mut">'+esc(s.effort)+'</span><br><code style="font-size:11px">'+esc(s.model)+'</code></td>'+
-    '<td title="按参赛席位统计：计入胜负 '+s.games+' 场（镜像内战与同侧未正常交卷不计），总出场席位 '+s.rounds+' 个"><b>'+s.wins+'-'+s.losses+'-'+s.draws+'</b><br><small class="muted">出场 '+s.rounds+' 次</small></td>'+
-    '<td>'+pct(s.win_rate)+'</td><td title="passed 轮数 / 参赛轮数">'+pct(s.pass_rate)+'</td><td><b>'+(s.avg_score??'—')+'</b></td><td>'+(s.best_score??'—')+'</td>'+
+    '<td title="正式对局（计入胜负）'+s.games+' 场；总出场席位 '+s.rounds+' 个；有效工程席位（正常交卷且复核完整）'+s.valid_lanes+' 个"><b>'+s.wins+'-'+s.losses+'-'+s.draws+'</b><br><small class="muted">出场 '+s.rounds+' · 有效 '+s.valid_lanes+'</small></td>'+
+    '<td title="胜场 / 正式胜-负-平之和（共 '+s.games+' 场）；无正式对局显示 —">'+pct(s.win_rate)+'</td>'+
+    '<td title="通过席位 / 有效工程席位（含双失败与镜像）；分母为零显示 —"><b>'+pct(s.pass_rate)+'</b><br><small class="muted">'+s.passes+'/'+s.valid_lanes+'</small></td>'+
+    '<td title="'+esc(medTitle)+'">'+(s.median_score===null||s.median_score===undefined?'—':'<b>'+s.median_score+'</b> <small class="muted">(n='+s.passes+')</small>')+'</td>'+
+    '<td title="'+esc(medTitle)+'">'+(s.median_seconds===null||s.median_seconds===undefined?'—':minsec(s.median_seconds)+(s.passes?'<br><small class="muted">(n='+s.passes+')</small>':''))+'</td>'+
+    '<td title="'+esc(rateTitle)+'">'+pct(s.timeout_rate)+'<br><small class="muted">异常 '+pct(s.error_rate)+'</small></td>'+
     '<td title="'+esc(avgTitle)+'">'+(s.avg_total===null?'—':fmtTok(s.avg_total))+'</td><td title="'+esc(costTitle)+'">'+(s.total_cost===null?(s.unpriced_lanes?'<button type="button" class="linkbtn price-open">未设单价</button>':'—'):esc(cur)+s.total_cost.toFixed(4))+'</td></tr>';
-  }).join(''):'<tr><td colspan="8" class="muted">暂无已保存的比赛记录，开赛交卷后自动生成战绩。</td></tr>')+'</tbody>';
+  }).join(''):'<tr><td colspan="9" class="muted">暂无已保存的比赛记录，开赛交卷后自动生成战绩。</td></tr>')+'</tbody>';
  const tcell=(v,side)=>{
   const t=v.tokens,txt=t?fmtTok(t.total):'—',tip=t?side+' 输入 '+t.input.toLocaleString()+' / 输出 '+t.output.toLocaleString():side+' 无 Token 上报';
   return '<div>'+side+' <b title="'+tip+'">'+txt+'</b></div>';
@@ -198,7 +196,7 @@ function renderHistory(){
    const label=id.length>=15?id.slice(0,4)+'-'+id.slice(4,6)+'-'+id.slice(6,8)+' '+id.slice(9,11)+':'+id.slice(11,13)+':'+id.slice(13,15):id;
    const wtxt=r.winner==='A'?'A 胜':r.winner==='B'?'B 胜':r.winner==='tie'?'平局':'—';
    return '<tr><td title="'+esc(id)+'">'+esc(label)+'</td>'+lcell(a)+lcell(b)+
-    '<td title="'+esc(r.note)+'"><b>'+wtxt+'</b><br><span class="pill '+(r.counted?'ok':'mut')+'">'+(r.counted?'计入战绩':'不计战绩')+'</span></td>'+
+    '<td class="wrap" style="min-width:190px" title="'+esc(r.note)+'"><b>'+wtxt+'</b> <span class="pill '+(r.counted?'ok':'mut')+'">'+(r.counted?'计入战绩':'不计战绩')+'</span><div class="muted" style="font-size:11px;margin-top:3px">'+esc(r.note)+'</div>'+(r.legacy?'<div class="muted" style="font-size:11px;margin-top:2px">按新版胜负规则复盘</div>':'')+'</td>'+
     '<td>'+tcell(a,'A')+tcell(b,'B')+'</td><td><div>A '+costHtml(a.cost,a.tokens,cur)+'</div><div>B '+costHtml(b.cost,b.tokens,cur)+'</div></td>'+
     '<td>'+minsec(a.seconds)+' / '+minsec(b.seconds)+'</td><td style="white-space:nowrap"><a class="tbl-link" href="/files/'+esc(id)+'/" target="_blank" rel="noopener">文件</a><a class="tbl-link" title="自动规则评分报告（自动评审.md）" href="/files/'+esc(id)+'/'+encodeURIComponent('自动评审.md')+'" target="_blank" rel="noopener">自动</a>'+(r.manual?'<a class="tbl-link" title="人工评审记录（赛后评审.md）" href="/files/'+esc(id)+'/'+encodeURIComponent('赛后评审.md')+'" target="_blank" rel="noopener">人工</a>':'')+'</td></tr>';
   }).join(''):'<tr><td colspan="8" class="muted">暂无历史轮次。运行一轮后 results.json 与赛后评审.md 会保存在 Runs 下。</td></tr>')+'</tbody>';
@@ -208,7 +206,7 @@ function showScore(i){
  const s=state?.lanes?.[i];if(!s)return;
  $('#scoreTitle').textContent=('AB'[i])+' 组自动评分明细 · 总分 '+(s.score??'—')+' / 100';
  const rows=(s.score_detail||[]).map(it=>'<tr><td>'+esc(it.group)+'</td><td>'+esc(it.name)+'</td><td><b class="'+(it.got>=it.max?'good':it.got>0?'warn':'bad')+'">'+it.got+'</b></td><td>'+it.max+'</td><td class="wrap">'+esc(it.note)+'</td></tr>').join('');
- $('#scoreBody').innerHTML='<p class="hist-note"><b>'+esc(state.models?.[s.model]?.name||s.model)+'</b> · '+esc(s.effort)+' · '+esc(s.status)+'　|　硬门槛 passed：'+(s.passed?'通过':'未通过')+'<br>分组小计：'+esc(groupText(s.groups))+'<br>胜负先看 passed 硬门槛，再比总分。可读性/布局分项是按源文件几何与标注包围盒自动判定的代理指标。</p>'+
+ $('#scoreBody').innerHTML='<p class="hist-note"><b>'+esc(state.models?.[s.model]?.name||s.model)+'</b> · '+esc(s.effort)+' · '+esc(s.status)+'　|　硬门槛 passed：'+(s.passed?'通过':'未通过')+'<br>分组小计：'+esc(groupText(s.groups))+'<br>胜负按统一规则（双方通过才比总分；仅一方通过则通过方胜；双方均未通过不计正式胜负）。可读性/布局分项是按源文件几何与标注包围盒自动判定的代理指标。</p>'+
   '<table class="data"><thead><tr><th>分组</th><th>评分项</th><th>得分</th><th>满分</th><th class="wrap">判定依据（实测值与阈值）</th></tr></thead><tbody>'+(rows||'<tr><td colspan="5" class="muted">尚未生成分项明细。</td></tr>')+'</tbody></table>';
  if(!$('#scoreModal').open)$('#scoreModal').showModal();
 }

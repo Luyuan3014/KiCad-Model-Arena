@@ -1,4 +1,4 @@
-import os, sys, json, tomllib, subprocess, time, threading, shutil, re, math
+import os, sys, json, tomllib, subprocess, time, threading, shutil, re, math, statistics
 from html import escape
 from string import Template
 from pathlib import Path
@@ -93,7 +93,7 @@ def fresh(choices=None):
         model,effort=choice.get('model'),choice.get('effort')
         if not isinstance(model,str) or model not in OPTIONS:raise ValueError('请选择本机可用的模型')
         if effort not in OPTIONS[model]['efforts']:raise ValueError('所选模型不支持该思考强度')
-        result.append(dict(model=model,effort=effort,status='等待开赛',calls=0,events=[],seconds=0,sch=0,pcb=0,usage={},score=None,score_detail=[]))
+        result.append(dict(model=model,effort=effort,status='等待开赛',calls=0,events=[],seconds=0,sch=0,pcb=0,usage={},score=None,score_detail=[],audit_status='pending'))
     return result
 
 def _valid_num(v):
@@ -314,6 +314,7 @@ def lane(index,barrier):
     review=run_dir/(folder.name+'-review')
     proc=api=renderer=None
     done=threading.Event()
+    audit_ok=False
     try:
         s['status']='连接独立工程'
         review.mkdir()
@@ -356,7 +357,9 @@ def lane(index,barrier):
         s['status']='独立复核中'
         done.set()
         renderer.join()
-        try:audit(CLI,folder,review,s)
+        try:
+            audit(CLI,folder,review,s)
+            audit_ok=True
         except Exception:
             (review/'audit-error.txt').write_text(traceback.format_exc(),encoding='utf-8')
             event(s,'复核未完成，详见 audit-error.txt')
@@ -371,11 +374,15 @@ def lane(index,barrier):
         kill(proc)
         kill(api)
         s.setdefault('passed',False)
-        try:s['score'],s['score_detail']=score_design(folder,review,s)
+        score_ok=False
+        try:
+            s['score'],s['score_detail']=score_design(folder,review,s)
+            score_ok=True
         except Exception:
             review.mkdir(parents=True,exist_ok=True)
             (review/'score-error.txt').write_text(traceback.format_exc(),encoding='utf-8')
             event(s,'自动评分未完成，详见 score-error.txt')
+        s['audit_status']='complete' if audit_ok and score_ok else 'failed'
         for file in [folder/'~Chase.kicad_pro.lck',folder.parent/(folder.name+'.catalog.json')]:
             file.unlink(missing_ok=True)
 
@@ -393,9 +400,30 @@ def race():
         except Exception:(run_dir/'report-error.txt').write_text(traceback.format_exc(),encoding='utf-8')
     finally:busy=False
 
+IN_PROGRESS_STATUS={'等待开赛','连接独立工程','就绪','模型启动中','独立复核中'}
+EXCEPTION_STATUS={'调用异常','后台中断','启动或运行失败'}
+
+def _valid_score(v):
+    return isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and 0<=v<=100
+
+def _clean_score(v):
+    return v if _valid_score(v) else None
+
+def _evidence_valid(s,score):
+    return (isinstance(s.get('passed'),bool)
+            and all(type(s.get(k)) is int and s[k]>=0 for k in ('erc','drc','open','parity'))
+            and _valid_score(score))
+
+def _audit_status(s,score):
+    st=s.get('audit_status')
+    if st in ('pending','failed'):return st
+    return 'complete' if _evidence_valid(s,score) else 'failed'
+
 def state_lane(s,pricing):
     t=token_info(s.get('usage'))
-    return dict(s,tokens=t,cost=lane_cost(s.get('model'),t,pricing),groups=groups_of(s.get('score_detail')))
+    return dict(s,score=_clean_score(s.get('score')),audit_status=_audit_status(s,s.get('score')),tokens=t,
+                cost=lane_cost(s.get('model'),t,pricing),groups=groups_of(s.get('score_detail')),
+                score_version=s.get('score_version',1),task_version=s.get('task_version',1))
 
 def history_lane(folder,side,s,pricing):
     try:sc,det=ensure_score(folder,side,s)
@@ -403,26 +431,46 @@ def history_lane(folder,side,s,pricing):
         sc=s.get('score') if isinstance(s.get('score'),(int,float)) else None
         det=s.get('score_detail') if isinstance(s.get('score_detail'),list) else []
     t=token_info(s.get('usage'))
-    return dict(model=s.get('model'),effort=s.get('effort','high'),status=s.get('status'),
-                score=sc,passed=bool(s.get('passed')),seconds=s.get('seconds') or 0,calls=s.get('calls') or 0,
+    return dict(model=s.get('model'),effort=s.get('effort','high'),status=s.get('status'),task_id=s.get('task_id'),
+                task_version=s.get('task_version',1),score_version=s.get('score_version',1),
+                score=_clean_score(sc),passed=s.get('passed'),audit_status=_audit_status(s,sc),
+                seconds=s.get('seconds') or 0,calls=s.get('calls') or 0,
                 nets=s.get('nets'),erc=s.get('erc'),drc=s.get('drc'),open=s.get('open'),parity=s.get('parity'),
                 tokens=t,cost=lane_cost(s.get('model'),t,pricing),groups=groups_of(det))
 
+OUTCOME_VERSION=2
+
 def round_outcome(views):
-    sc=[v.get('score') for v in views]
-    valid=all(isinstance(x,(int,float)) and not isinstance(x,bool) for x in sc)
-    if not valid:winner=None
-    else:
-        rank=[(int(v['passed']),v['score']) for v in views]
-        winner='tie' if rank[0]==rank[1] else ('A' if rank[0]>rank[1] else 'B')
-    completed=all(v.get('status')=='已交卷' for v in views)
-    mirror=views[0]['model']==views[1]['model'] and views[0].get('effort')==views[1].get('effort')
-    counted=valid and completed and not mirror
-    if counted:note='正式对局，计入战绩'
-    elif mirror and completed and valid:note='同模型同档位对局，不计胜负'
-    elif not completed:note='存在未正常交卷一侧，不计战绩'
-    else:note='缺少有效评分，不计战绩'
-    return winner,counted,note,mirror
+    if not views or len(views)!=2:return None
+    a,b=views
+    mirror=a.get('model')==b.get('model') and a.get('effort')==b.get('effort')
+    def make(reason,winner,leader,counted,note):
+        return dict(outcome_version=OUTCOME_VERSION,reason=reason,winner=winner,leader=leader,
+                    counted=counted,mirror=mirror,note=note)
+    for v in views:
+        if v.get('status') in IN_PROGRESS_STATUS:return None
+        if v.get('audit_status')=='pending' and v.get('status')=='已交卷':return None
+    not_sub=[f"{side} 组{v.get('status')}" for side,v in zip('AB',views) if v.get('status')!='已交卷']
+    if not_sub:
+        return make('incomplete',None,None,False,'、'.join(not_sub)+'，保留已有分项，不计正式胜负')
+    invalid=[side for side,v in zip('AB',views) if v.get('audit_status')=='failed' or v.get('audit_status')=='pending' or not _evidence_valid(v,v.get('score'))]
+    sv_mismatch=a.get('score_version',1)!=b.get('score_version',1)
+    if invalid or sv_mismatch:
+        detail='两侧评分版本不一致' if sv_mismatch else f"{invalid[0]} 组复核证据缺失或分数无效"
+        return make('unverified',None,None,False,f'复核不完整，无法判胜（{detail}），不计正式胜负')
+    if mirror:return make('mirror',None,None,False,'镜像测试，仅作对照，不计正式胜负')
+    sa,sb=a['score'],b['score']
+    if not a['passed'] and not b['passed']:
+        if sa>sb:return make('both_failed',None,'A',False,'双方未通过，A 组分项领先，不计正式胜负')
+        if sb>sa:return make('both_failed',None,'B',False,'双方未通过，B 组分项领先，不计正式胜负')
+        return make('both_failed',None,None,False,f'双方未通过且同分（{_clean_num(sa)} 分），不计正式胜负')
+    if a['passed']!=b['passed']:
+        w='A' if a['passed'] else 'B'
+        return make('only_pass',w,w,True,f'{w} 组通过硬门槛，通过方胜（另一方未通过），计入正式战绩')
+    if sa!=sb:
+        w='A' if sa>sb else 'B'
+        return make('higher_score',w,w,True,f'双方通过，{w} 组质量分更高（{sa} 比 {sb} 分），计入正式战绩')
+    return make('draw','tie',None,True,f'双方通过且同分（{_clean_num(sa)} 分），正式平局，计入战绩')
 
 def build_history():
     pricing=load_pricing();rounds=[];agg={}
@@ -437,16 +485,32 @@ def build_history():
         if not (folder/'自动评审.md').is_file():
             try:write_report(folder,saved)
             except Exception:pass
-        winner,counted,note,mirror=round_outcome(views)
-        rounds.append(dict(run=folder.name,lanes=views,winner=winner,counted=counted,note=note,mirror=mirror,
-                           manual=(folder/'赛后评审.md').is_file()))
+        outcome=round_outcome(views)
+        if outcome is None:
+            mirror=views[0]['model']==views[1]['model'] and views[0].get('effort')==views[1].get('effort')
+            outcome=dict(outcome_version=OUTCOME_VERSION,reason='pending',winner=None,leader=None,counted=False,
+                         mirror=mirror,note='复核未结束，暂不判胜')
+        rounds.append(dict(run=folder.name,lanes=views,**outcome,
+                           manual=(folder/'赛后评审.md').is_file(),
+                           legacy=any('audit_status' not in s for s in saved)))
         for i,v in enumerate(views):
-            key=(v['model'],v['effort'])
-            st=agg.setdefault(key,dict(model=v['model'],effort=v['effort'],rounds=0,passes=0,wins=0,losses=0,draws=0,
-                score_sum=0.0,score_n=0,best_score=None,in_sum=0,cached_sum=0,out_sum=0,metered=0,
+            key=(v.get('task_id'),v['task_version'],v['score_version'],v['model'],v['effort'])
+            st=agg.setdefault(key,dict(model=v['model'],effort=v['effort'],task_id=v.get('task_id'),
+                task_version=v['task_version'],score_version=v['score_version'],
+                rounds=0,valid_lanes=0,passes=0,wins=0,losses=0,draws=0,timeouts=0,errors=0,
+                pass_scores=[],pass_seconds=[],score_sum=0.0,score_n=0,best_score=None,
+                in_sum=0,cached_sum=0,out_sum=0,metered=0,
                 cost_sum=0.0,cost_lanes=0,unpriced_lanes=0,unmetered_lanes=0))
             st['rounds']+=1
-            if v['passed']:st['passes']+=1
+            verified_sub=v['status']=='已交卷' and v.get('audit_status')=='complete'
+            if verified_sub:
+                st['valid_lanes']+=1
+                if v['passed'] is True:
+                    st['passes']+=1
+                    st['pass_scores'].append(v['score'])
+                    st['pass_seconds'].append(v.get('seconds') or 0)
+            if v['status']=='已超时':st['timeouts']+=1
+            if v['status'] in EXCEPTION_STATUS:st['errors']+=1
             if isinstance(v['score'],(int,float)):
                 st['score_sum']+=v['score'];st['score_n']+=1
                 st['best_score']=v['score'] if st['best_score'] is None else max(st['best_score'],v['score'])
@@ -456,16 +520,21 @@ def build_history():
                 if v['cost'] is not None:st['cost_sum']+=v['cost'];st['cost_lanes']+=1
                 else:st['unpriced_lanes']+=1
             else:st['unmetered_lanes']+=1
-            if counted:
-                if winner==('A' if i==0 else 'B'):st['wins']+=1
-                elif winner=='tie':st['draws']+=1
+            if outcome['counted']:
+                if outcome['winner']==('A' if i==0 else 'B'):st['wins']+=1
+                elif outcome['winner']=='tie':st['draws']+=1
                 else:st['losses']+=1
     stats=[]
     for st in agg.values():
-        games=st['wins']+st['losses']+st['draws'];m=st['metered']
+        games=st['wins']+st['losses']+st['draws'];m=st['metered'];vl=st['valid_lanes']
         stats.append(dict(model=st['model'],effort=st['effort'],name=OPTIONS.get(st['model'],{}).get('name') or st['model'],
-            rounds=st['rounds'],passes=st['passes'],wins=st['wins'],losses=st['losses'],draws=st['draws'],games=games,
-            win_rate=round(st['wins']/games,4) if games else None,pass_rate=round(st['passes']/st['rounds'],4) if st['rounds'] else None,
+            task_id=st['task_id'],task_version=st['task_version'],score_version=st['score_version'],
+            rounds=st['rounds'],valid_lanes=vl,passes=st['passes'],wins=st['wins'],losses=st['losses'],draws=st['draws'],games=games,
+            timeouts=st['timeouts'],timeout_rate=round(st['timeouts']/st['rounds'],4) if st['rounds'] else None,
+            errors=st['errors'],error_rate=round(st['errors']/st['rounds'],4) if st['rounds'] else None,
+            win_rate=round(st['wins']/games,4) if games else None,pass_rate=round(st['passes']/vl,4) if vl else None,
+            median_score=_clean_num(statistics.median(st['pass_scores'])) if st['pass_scores'] else None,
+            median_seconds=_clean_num(statistics.median(st['pass_seconds'])) if st['pass_seconds'] else None,
             avg_score=round(st['score_sum']/st['score_n'],1) if st['score_n'] else None,
             best_score=_clean_num(st['best_score']) if st['best_score'] is not None else None,
             avg_input=round(st['in_sum']/m) if m else None,avg_output=round(st['out_sum']/m) if m else None,
@@ -474,7 +543,12 @@ def build_history():
             total_cost=round(st['cost_sum'],4) if st['cost_lanes'] else None,
             avg_cost=round(st['cost_sum']/st['cost_lanes'],4) if st['cost_lanes'] else None,
             cost_lanes=st['cost_lanes'],unpriced_lanes=st['unpriced_lanes'],unmetered_lanes=st['unmetered_lanes']))
-    stats.sort(key=lambda s:(s['wins'],s['win_rate'] or 0,s['avg_score'] or 0,s['rounds']),reverse=True)
+    def sort_key(s):
+        pr=s['pass_rate'] if s['pass_rate'] is not None else -1
+        ms=s['median_score'] if s['median_score'] is not None else -1
+        mt=-s['median_seconds'] if s['median_seconds'] is not None else -float('inf')
+        return (pr,ms,mt)
+    stats.sort(key=sort_key,reverse=True)
     totals=dict(rounds=len(rounds),input=0,cached=0,output=0,cost=None,cost_lanes=0,unpriced_lanes=0,unmetered_lanes=0)
     cost_sum=0.0
     for r in rounds:
@@ -492,19 +566,24 @@ def build_history():
 def write_report(folder,lanes):
     pricing=load_pricing();cur=pricing['currency']
     views=[history_lane(folder,side,s,pricing) for side,s in zip('AB',lanes)]
-    winner,counted,note,mirror=round_outcome(views)
+    outcome=round_outcome(views)
+    if outcome is None:
+        mirror=views[0]['model']==views[1]['model'] and views[0].get('effort')==views[1].get('effort')
+        outcome=dict(outcome_version=OUTCOME_VERSION,reason='pending',winner=None,leader=None,counted=False,
+                     mirror=mirror,note='复核未结束，暂不判胜')
     details=[]
     for side,s in zip('AB',lanes):
         try:details.append(ensure_score(folder,side,s)[1])
         except Exception:details.append([])
     md=lambda v:str(v).replace('|','/').replace('\n',' ')
     fmt_cost=lambda c,has_t:(cur+f'{c:.4f}') if c is not None else ('未设单价' if has_t else '无数据')
-    wtext={'A':'A 组胜','B':'B 组胜','tie':'平局',None:'暂无胜负'}[winner]
+    wtext={'A':'A 组胜','B':'B 组胜','tie':'平局',None:'无正式胜方'}[outcome['winner']]
     lines=[f'# 自动评分报告 · {folder.name}','',
            '> 本报告由固定规则自动生成；同目录的 `赛后评审.md`（如存在）为人工评审记录，不会被自动覆盖或改写。自动可读性/布局子项按阈值 4/0 计分，人工评审可给中间分，两套分数不同属正常。','',
-           f'- **参考胜方**：{wtext}'+('（计入正式战绩）' if counted else f'（不计入战绩：{note}）'),
-           '- **胜负规则**：先看 `passed` 硬门槛（BOM、接线、封装数、ERC/DRC、未布通、图板一致全过），再比 100 分制总分；两者皆同则平局。',
-           '- **战绩口径**：双方均「已交卷」且非「同模型 + 同思考强度」镜像对局才计入胜-负-平。',
+           f'- **胜负结论**：{outcome["note"]}',
+           f'- **判定标识**：outcome_version={outcome["outcome_version"]}，reason={outcome["reason"]}，正式胜方 {wtext}'+('（计入正式战绩）' if outcome['counted'] else '（不计入正式战绩）'),
+           '- **胜负规则**：仅两侧正常交卷且独立复核完整（`audit_status=complete`）才判胜；依次排除未正常交卷、复核证据无效或评分版本不一致、同模型同档位镜像对局；双方均未通过只标分项领先者（`leader`），不产生正式胜方；仅一方通过则通过方胜；双方均通过再比总分，同分为正式平局。',
+           '- **战绩口径**：`only_pass`、`higher_score`、`draw` 计入胜-负-平；通过率分母为正常交卷且复核完整的席位（含双失败与镜像），胜率分母为胜-负-平之和。',
            '- **评分边界**：模型文字自报不参与判分。电路与器件核对网表，验证核对 kicad-cli 的 ERC/DRC/图板一致性，可读性与 PCB 布局项按源文件几何与丝印规则自动判定，属可复算代理指标，仍建议人工复核图纸。','',
            '## 总览','',
            '| 组 | 模型 | 档位 | 状态 | passed | 总分 | 电路/34 | 元件/10 | 原理图/20 | PCB/24 | 验证/12 | 用时(s) | MCP 调用 | 输入 Token | 缓存 Token | 输出 Token | 估算成本 |',
@@ -573,7 +652,8 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/brief':return self.reply((ROOT/'task'/'brief.txt').read_bytes())
         if path=='/state':
             pricing=load_pricing()
-            return self.reply(json.dumps(dict(busy=busy,lanes=[state_lane(s,pricing) for s in lanes],models=OPTIONS,
+            views=[state_lane(s,pricing) for s in lanes]
+            return self.reply(json.dumps(dict(busy=busy,lanes=views,outcome=round_outcome(views) if run_dir else None,models=OPTIONS,
                                               pricing=pricing,run=run_dir.name if run_dir else '',limit=LIMIT),ensure_ascii=False),
                               'application/json')
         if path=='/history':return self.reply(json.dumps(build_history(),ensure_ascii=False),'application/json')
