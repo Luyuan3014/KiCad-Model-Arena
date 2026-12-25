@@ -1,6 +1,6 @@
 # KiCad 模型竞技场 · 开发进度与验收
 
-**当前阶段**　V2 工程评测。[V2-01 统一胜负判定](V2开发方案.md#v2-01) 首次验收需返工。开发者先按本页末尾的复测清单修正历史成绩校验和比赛中状态，再提交复验。
+**当前阶段**　V2 工程评测。[V2-01 统一胜负判定](V2开发方案.md#v2-01) 返工完成，待独立复验。
 
 | 入口 | 用途 |
 | --- | --- |
@@ -15,7 +15,7 @@
 | 编号 | 交付物 | 前置 | 状态 | 验收记录或下一步 |
 | --- | --- | --- | --- | --- |
 | BASE | 当前目录与旧版行为核对 | 无 | 已验收 | 见下方首次检查记录 |
-| [V2-01](V2开发方案.md#v2-01) | 主页面、历史、战绩、报告使用同一胜负规则 | BASE | 需返工 | `24f73a0` 七类常规场景通过。异常记录可能计胜，比赛中接口提前给出结论 |
+| [V2-01](V2开发方案.md#v2-01) | 主页面、历史、战绩、报告使用同一胜负规则 | BASE | 待验收 | R1–R3 返工提交 `d37e43f`、`23efbb4`、`9dd8fe7`，含读盘回归与复核失败界面检查；待 Codex 复验 |
 | [V2-02](V2开发方案.md#v2-02) | 从现有报告生成 DRC 分类及可核验的问题清单 | V2-01 | 待开始 | 以 A 组 3 项、B 组 19 项核对 |
 | [V2-03](V2开发方案.md#v2-03) | 五灯板功能核对与评分第二版 | V2-02 | 待开始 | 先对照旧分试算，校准后切换 |
 | [V2-04](V2开发方案.md#v2-04) | 点击 DRC 问题定位到 PCB | V2-02 | 待开始 | 先核对图纸坐标，再做交互 |
@@ -87,3 +87,13 @@
 **交付要求**　R1、R2 覆盖证据有效性，R3 覆盖进行中状态。按功能分别提交修正及回归测试，保留已有七类用例。补充复核失败的界面检查，避免把“复核缺失”显示成已证实的工程失败。提交后列出新提交号、复测命令和结果，交由 Codex 独立复验。
 
 **界面调整单独核对**　平台名称统一为“KiCad 模型竞技场”。题名和摘要由 `task/task.json` 提供，经 `/state.task` 只返回 `title` 和 `summary`。Chromium 在 1440、1024、390、350 像素下验证标题、题面弹窗、历史数据与文件页返回链接，切换测试题目后轮询不重置模型。此次未实现多席位或题库选择，未发起真实付费比赛。
+
+### 2026-12-25 · V2-01 返工 · 待验收
+
+| 记录项 | 填写内容 |
+| --- | --- |
+| 日期、任务、开发者 | 2026-12-25 · V2-01 返工（R1–R3 与复核失败界面检查） · Codex 开发者 |
+| 版本与范围 | 基于监督模型 `5c7eb1d`（保留 `7f4ad47` 平台名称与赛题标题/摘要改动），按功能分三批提交：R1 `d37e43f`、R2 `23efbb4`、R3 `9dd8fe7`；本条台账记录随文档单独提交。涉及 `src/arena.py`、`tests/test_arena.py`、`web/index.html`（仅 R2 复核状态展示）、`使用说明.md`、`docs/README.md`。`task/task.json`、`task/brief.txt` 未改。 |
+| 证据 | **测试先行（修改实现前均已失败）**：R1 回归在 `True` 用例报 `AssertionError: (True, 'invalid explicit score was recomputed', 1)`；R2 未知 `audit_status` 断言失败；R3 在 `原理图设计` 报 `AssertionError: ('原理图设计', {'reason': 'incomplete', ...})`。<br>**离线测试与语法检查**：修复后运行 `python -B tests/test_arena.py` 输出 `PASS`（原七类结论、A/B 对调、镜像、复盘保护等用例全部保留）；`python -B tests/test_judge.py` 输出 `PASS` 和 `SCORE PASS`；抽取 `web/index.html` 内联脚本执行 `node --check` 退出码 0。<br>**R1（`d37e43f`）**：复用 `lane_rec()`、`put_round()`，每个变体清空独立临时 `runs2` 后写入，调用 `arena.latest()` 恢复席位，再查 `/state`、`/history` 并调用 `write_report()`。对照 A 80 通过 / B 70 未通过为 `only_pass`（双方 `valid_lanes=1`）。A `score_detail=[]` 且 `score=True/101/-1` 时，`score_design` 调用次数为 0，两接口均 `unverified`、`winner=null`、`counted=false`，A 席 `score=null`、`valid_lanes=0`、`passes=0`、`games=0`、`win_rate/pass_rate/median_score=null`，B 席 `valid_lanes=1` 且 `games=0`；报告含 `reason=unverified` 与同一 `note`、无“A 组胜”。合法 `80` 缺明细保持 `80` 且不补算，判 `only_pass`；真正缺 `score` 字段的旧记录调用补算并采用补算结果。各用例 `results.json` 读取前后字节完全一致。<br>**R2（`23efbb4`）**：`audit_status` 仅字段缺失时按证据推断；显式 `interrupted`、`unknown_state`、`null`、`123` 及 `complete` 但证据无效均不返回 `complete`。磁盘恢复后 `/state`、`/history`、新报告与统计一致判 `unverified`、不计胜负和有效席位（双方 `games=0`，A `valid_lanes=0`，B `valid_lanes=1`），`legacy=false`，报告 `passed` 格为“未确认”。缺字段且证据合法的旧记录仍推断通过并标 `legacy=true`。Chromium 实测（Python Playwright，临时 HTTP 服务与临时目录）：`failed` 与 `interrupted` 下 A 卡片显示“复核不完整”、无“未过硬门槛/硬门槛通过”，日志提示“硬门槛结论未确认”，历史行 A 显示“复核不完整”且结果“不计战绩”，评分明细弹窗显示“硬门槛 passed：未确认（复核不完整）”，`#note` 显示复核不完整；对照 B 卡片仍正常显示“未过硬门槛”和“自动项未通过。”；1440/390px 无横向溢出、零 `pageerror`。<br>**R3（`9dd8fe7`）**：`busy=True` 时，“原理图设计”“PCB 设计”“执行中”“检查中”、未列举的“自定义未列举阶段”及两席短暂同时看似完成的场景，`/state.outcome` 与 `round_outcome()` 均返回 `null`。`busy=False` 后正常交卷返回 `only_pass`（A 胜、计入战绩）；`已超时/已停止/调用异常/后台中断/启动或运行失败`（含 `audit_status=failed`）均返回 `incomplete` 且 `note` 保留具体原因；`已交卷` 但复核失败返回 `unverified`。恢复未完成的落盘记录时 `/state.outcome=null`，历史与报告 `reason=pending`、`counted=false`。Chromium 实测 `busy=True` 四种进行中状态下 `/state.outcome` 为 `null` 且 `#note` 无胜负结论；切到 `busy=False` 后 `#note` 分别正确显示“复核不完整，无法判胜”（复核失败）、“A 组已超时”（超时）与“A 组通过硬门槛，通过方胜”（正常交卷），零 `pageerror`。<br>**正式数据与配置保护**：返工前快照与本批次全部测试结束后对比，仓库 `Runs/` 下 59 个文件的 SHA-256 与 `mtime_ns` 完全一致（新增/删除/修改均为 0）。只读复算 `Runs/20261225-042358-381034/` 得 96 / 88、`both_failed`、`winner=null`、`leader=A`、`counted=false`，未调用写报告。`git diff 7f4ad47 HEAD -- task/task.json` 为空；主页 `<title>`/标题、`files.html` 返回链接、`README.md`、`使用说明.md` 均为“KiCad 模型竞技场”；`arena.TASK` 与 `task/task.json` 的 `title`/`summary` 一致且只含这两个键。 |
+| Codex 复核 | 待监督模型（Codex 验收人）按首验复测清单独立复验；开发者不自行标记“已验收”。 |
+| 下一步 | 交 Codex 独立复验 V2-01。V2-02 保持“待开始”，本次未开发。未现场发起付费双模型完整比赛（本轮均为离线合成数据、mock 与无头 Chromium 验证，不调用模型、不消耗 Token）；KiCad 后台与真实模型端到端链路留待验收人按需核对。 |
