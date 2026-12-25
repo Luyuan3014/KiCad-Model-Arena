@@ -74,8 +74,10 @@ LIMIT=45*60
 HIDE=subprocess.CREATE_NO_WINDOW
 KIPY=Path(os.environ['APPDATA'])/'uv/tools/kicad-mcp-pro/Scripts/python.exe'
 RUNS=HOME/'Runs'
+PRICING_FILE=HOME/'pricing.json'
 lock=threading.Lock()
 stop=threading.Event()
+USAGE_KEYS=('input_tokens','cached_input_tokens','cache_write_input_tokens','output_tokens','reasoning_output_tokens')
 def fresh(choices=None):
     if choices is None:
         available=list(OPTIONS)
@@ -90,8 +92,82 @@ def fresh(choices=None):
         model,effort=choice.get('model'),choice.get('effort')
         if not isinstance(model,str) or model not in OPTIONS:raise ValueError('请选择本机可用的模型')
         if effort not in OPTIONS[model]['efforts']:raise ValueError('所选模型不支持该思考强度')
-        result.append(dict(model=model,effort=effort,status='等待开赛',calls=0,events=[],seconds=0,sch=0,pcb=0,score=None,score_detail=[]))
+        result.append(dict(model=model,effort=effort,status='等待开赛',calls=0,events=[],seconds=0,sch=0,pcb=0,usage={},score=None,score_detail=[]))
     return result
+
+def _valid_num(v):
+    if isinstance(v,bool) or not isinstance(v,(int,float)):return False
+    try:return math.isfinite(v) and 0<=v<=1e9
+    except (OverflowError,ValueError):return False
+
+def _clean_rates(r,strict):
+    if not isinstance(r,dict) or not _valid_num(r.get('input')) or not _valid_num(r.get('output')):
+        if strict:raise ValueError('输入与输出单价须为 0 ~ 1e9 之间的数字')
+        return None
+    out={'input':_clean_num(r['input']),'output':_clean_num(r['output'])}
+    cached=r.get('cached')
+    if cached is not None and cached!='':
+        if not _valid_num(cached):
+            if strict:raise ValueError('缓存单价须为不小于 0 的数字')
+            return None
+        out['cached']=_clean_num(cached)
+    return out
+
+def clean_pricing(data,strict=False):
+    if not isinstance(data,dict):
+        if strict:raise ValueError('单价配置须为 JSON 对象')
+        data={}
+    cur=data.get('currency','¥')
+    if not isinstance(cur,str) or not 1<=len(cur.strip())<=6 or any(ord(c)<32 for c in cur) or any(c in cur for c in '<>&"\''):
+        if strict:raise ValueError('货币符号须为 1~6 个可见字符')
+        cur='¥'
+    raw=data.get('models') or {}
+    if not isinstance(raw,dict) or len(raw)>200:
+        if strict:raise ValueError('模型单价表格式错误或超过 200 项')
+        raw={}
+    models={}
+    for key,val in raw.items():
+        if not isinstance(key,str) or not 1<=len(key)<=200:
+            if strict:raise ValueError('模型标识无效')
+            continue
+        rates=_clean_rates(val,strict)
+        if rates:models[key]=rates
+    result={'currency':cur.strip(),'models':models}
+    default=_clean_rates(data.get('default'),strict) if data.get('default') is not None else None
+    if default:result['default']=default
+    return result
+
+def load_pricing():
+    try:return clean_pricing(json.loads(PRICING_FILE.read_text('utf-8')),strict=False)
+    except (OSError,ValueError):return {'currency':'¥','models':{}}
+
+def save_pricing(data):
+    clean=clean_pricing(data,strict=True)
+    tmp=PRICING_FILE.with_name(PRICING_FILE.name+'.tmp')
+    tmp.write_text(json.dumps(clean,ensure_ascii=False,indent=2),encoding='utf-8')
+    tmp.replace(PRICING_FILE)
+    return clean
+
+def token_info(u):
+    if not isinstance(u,dict):return None
+    try:
+        inp,out=int(u.get('input_tokens') or 0),int(u.get('output_tokens') or 0)
+        cached_raw=int(u.get('cached_input_tokens') or 0)
+        reasoning_raw=int(u.get('reasoning_output_tokens') or 0)
+    except (TypeError,ValueError,OverflowError):return None
+    if inp<=0 and out<=0:return None
+    cached=min(inp,max(0,cached_raw))
+    return dict(input=inp,cached=cached,output=max(0,out),total=inp+max(0,out),
+                reasoning=max(0,reasoning_raw),
+                cache_hit=round(cached/inp,4) if inp>0 else None)
+
+def lane_cost(model,t,pricing):
+    if not t:return None
+    rates=pricing.get('models',{}).get(model) or pricing.get('default')
+    if not rates:return None
+    rin,rout=rates['input'],rates['output']
+    rc=rates.get('cached',rin)
+    return round(((t['input']-t['cached'])*rin+t['cached']*rc+t['output']*rout)/1e6,6)
 
 def _clean_num(v):
     v=float(v)
@@ -133,7 +209,8 @@ def valid_result(s):
     return (isinstance(s,dict) and isinstance(s.get('model'),str) and isinstance(s.get('status'),str)
             and isinstance(s.get('events'),list) and {'calls','seconds','sch','pcb'}<=s.keys()
             and all(s.get(k) is None or isinstance(s[k],int) for k in counts)
-            and (s.get('score') is None or (isinstance(s.get('score'),(int,float)) and math.isfinite(s['score']))))
+            and (s.get('score') is None or (isinstance(s.get('score'),(int,float)) and math.isfinite(s['score'])))
+            and isinstance(s.get('usage',{}),dict))
 
 def latest():
     for f in sorted(RUNS.glob('*/results.json'),key=lambda p:p.parent.name,reverse=True):
@@ -143,6 +220,7 @@ def latest():
             if isinstance(saved,list) and len(saved)==2 and all(map(valid_result,saved)):
                 for side,s in zip('AB',saved):
                     s.setdefault('effort','high')  # Older rounds always used high.
+                    s.setdefault('usage',{})
                     try:s['score'],s['score_detail']=ensure_score(f.parent,side,s)
                     except Exception:pass
                 return f.parent,saved
@@ -214,7 +292,12 @@ def consume(p,s,review):
                 s['message']=msg[:450]
                 print(msg,file=log,flush=True)
             elif t=='turn.completed':
-                s['usage']=e.get('usage',{})
+                u=e.get('usage') or {}
+                if isinstance(u,dict):
+                    cur=s.setdefault('usage',{})
+                    for k in USAGE_KEYS:
+                        v=u.get(k) or 0
+                        if isinstance(v,(int,float)):cur[k]=cur.get(k,0)+int(v)
             elif t in ('error','turn.failed'):
                 msg=str(e.get('message') or (e.get('error') or {}).get('message','运行失败'))
                 event(s,'请求异常，详见本轮日志')
@@ -305,6 +388,10 @@ def race():
         (run_dir/'results.json').write_text(json.dumps(lanes,ensure_ascii=False,indent=2),encoding='utf8')
     finally:busy=False
 
+def state_lane(s,pricing):
+    t=token_info(s.get('usage'))
+    return dict(s,tokens=t,cost=lane_cost(s.get('model'),t,pricing),groups=groups_of(s.get('score_detail')))
+
 FILES=['results.json','赛后评审.md']
 for side in 'AB':
     FILES.append(side+'-error.txt')
@@ -345,8 +432,11 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/':return self.reply((HOME/'index.html').read_bytes(),'text/html')
         if path=='/brief':return self.reply((HOME/'brief.txt').read_bytes())
         if path=='/state':
-            return self.reply(json.dumps(dict(busy=busy,lanes=[dict(s,groups=groups_of(s.get('score_detail'))) for s in lanes],models=OPTIONS,run=run_dir.name if run_dir else '',limit=LIMIT),ensure_ascii=False),
+            pricing=load_pricing()
+            return self.reply(json.dumps(dict(busy=busy,lanes=[state_lane(s,pricing) for s in lanes],models=OPTIONS,
+                                              pricing=pricing,run=run_dir.name if run_dir else '',limit=LIMIT),ensure_ascii=False),
                               'application/json')
+        if path=='/pricing':return self.reply(json.dumps(load_pricing(),ensure_ascii=False),'application/json')
         m=re.fullmatch(r'/files/('+RUN_ID+r')/(.*)',path)
         if m and (folder:=round_folder(m[1])):
             if not m[2]:return self.reply(file_page(folder),'text/html')
@@ -383,6 +473,14 @@ class Handler(BaseHTTPRequestHandler):
                 stop.clear()
                 busy=True
                 threading.Thread(target=race).start()
+            elif self.path=='/pricing':
+                try:
+                    size=int(self.headers.get('Content-Length','0'))
+                    if not 0<size<=65536:raise ValueError('单价配置大小无效')
+                    saved_pricing=save_pricing(json.loads(self.rfile.read(size)))
+                except (ValueError,TypeError) as e:return self.reply('单价设置无效：'+str(e),code=400)
+                except OSError:return self.reply('保存单价文件失败',code=500)
+                return self.reply(json.dumps(saved_pricing,ensure_ascii=False),'application/json')
             elif self.path=='/stop' and busy:stop.set()
             elif self.path=='/open' or self.path.startswith('/open/'):
                 folder=run_dir if self.path=='/open' else round_folder(self.path[6:])
