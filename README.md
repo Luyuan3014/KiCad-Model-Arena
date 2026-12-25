@@ -30,7 +30,7 @@ python -B src/arena.py
 ├─ Start.cmd            # 一键启动入口（根目录双击）
 ├─ src/                 # 后端与裁判：arena.py（服务/赛程）、judge.py（评分）、verify.py（路径校验）
 ├─ web/                 # 前端页面：index.html、files.html
-├─ task/                # 赛题定义：brief.txt、Starter/ 初始 KiCad 工程
+├─ task/                # 赛题显示信息 task.json、题面 brief.txt、初始工程 Starter/
 ├─ tests/               # 离线测试：test_arena.py、test_judge.py
 ├─ Runs/                # 比赛输出目录（本地生成，Git 忽略）
 └─ pricing.json         # 本机 Token 单价配置（本地生成，Git 忽略）
@@ -43,6 +43,7 @@ python -B src/arena.py
 | 模型设置、进度和图纸预览 | `web/index.html` |
 | 本轮文件页 | `web/files.html` |
 | 模型目录、文件与工具白名单、定时、双路进程、Token 统计、历史战绩、单价配置与本地 HTTP 接口 | `src/arena.py` |
+| 赛题名称与摘要（重启服务后生效） | `task/task.json` |
 | 参赛提示和初始工程 | `task/brief.txt`、`task/Starter/` |
 | 引脚网络、器件规则、预览导出、ERC/DRC 和 100 分制自动评分 | `src/judge.py` |
 | 后台 KiCad 版本与工程路径校验 | `src/verify.py` |

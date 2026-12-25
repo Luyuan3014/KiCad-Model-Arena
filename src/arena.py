@@ -72,6 +72,17 @@ from datetime import datetime
 from urllib.parse import urlsplit, unquote
 
 LIMIT=45*60
+def task_display():
+    try:
+        data=json.loads((ROOT/'task'/'task.json').read_text(encoding='utf-8'))
+        if isinstance(data,dict) and all(isinstance(data.get(k),str) for k in ('title','summary')):
+            return dict(title=data['title'],summary=data['summary'])
+    except (OSError,ValueError):
+        pass
+    print('无法加载 task/task.json，页面仅显示赛题入口。',file=sys.stderr)
+    return None
+
+TASK=task_display()
 HIDE=subprocess.CREATE_NO_WINDOW
 KIPY=Path(os.environ['APPDATA'])/'uv/tools/kicad-mcp-pro/Scripts/python.exe'
 RUNS=ROOT/'Runs'
@@ -654,7 +665,7 @@ class Handler(BaseHTTPRequestHandler):
             pricing=load_pricing()
             views=[state_lane(s,pricing) for s in lanes]
             return self.reply(json.dumps(dict(busy=busy,lanes=views,outcome=round_outcome(views) if run_dir else None,models=OPTIONS,
-                                              pricing=pricing,run=run_dir.name if run_dir else '',limit=LIMIT),ensure_ascii=False),
+                                              pricing=pricing,run=run_dir.name if run_dir else '',limit=LIMIT,task=TASK),ensure_ascii=False),
                               'application/json')
         if path=='/history':return self.reply(json.dumps(build_history(),ensure_ascii=False),'application/json')
         if path=='/pricing':return self.reply(json.dumps(load_pricing(),ensure_ascii=False),'application/json')

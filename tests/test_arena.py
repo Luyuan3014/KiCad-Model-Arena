@@ -42,6 +42,14 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     [choices[0],dict(model='../invalid',effort=levels[0])]]:
             assert request('/start',json.dumps(bad))[0]==400
         assert not runs.exists()
+        assert json.loads(request('/state')[1])['task']==arena.TASK and arena.TASK['title']
+        with patch.object(arena,'ROOT',Path(tmp)):
+            spec=Path(tmp)/'task'/'task.json'
+            spec.parent.mkdir()
+            spec.write_text(json.dumps(dict(title='测试题',summary='题目摘要',private='hidden')),encoding='utf-8')
+            assert arena.task_display()==dict(title='测试题',summary='题目摘要')
+            spec.write_text('{}',encoding='utf-8')
+            with patch('sys.stderr',io.StringIO()):assert arena.task_display() is None
         assert json.loads(request('/state')[1])['outcome'] is None
         assert request('/start',json.dumps(choices))[0]==200
         assert request('/start',json.dumps(choices))[0]==409

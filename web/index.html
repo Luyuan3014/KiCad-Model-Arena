@@ -1,8 +1,12 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>KiCad 双模型竞技场</title><link rel="icon" href="data:,">
+<title>KiCad 模型竞技场</title><link rel="icon" href="data:,">
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f1f4f7;color:#142336;font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif}main,header>div{width:min(1420px,94%);margin:auto}header{background:#101f32;color:#fff}header>div,nav,.row,.actions,.top{display:flex;align-items:center;gap:14px}header>div{height:60px}header b{letter-spacing:1.3px;font-size:16px}header span{font-size:12px;color:#abbdd0}header button{background:none;border:0;color:#cdd6df}svg{vertical-align:middle}button,a{font:inherit;cursor:pointer;text-decoration:none;color:inherit;border:1px solid #ced7e0;background:#fff;padding:7px 14px;border-radius:7px;font-weight:600}button:hover,a:hover{filter:brightness(.95)}button:disabled{opacity:.48;cursor:default}.push{margin-left:auto}.green{color:#3fd9ac}nav{padding:22px 0;justify-content:space-between;flex-wrap:wrap}h1,h2,p{margin:0}h1{font-size:clamp(21px,2vw,29px);letter-spacing:.3px}p,small,.muted{color:#627488}p{margin-top:5px;font-size:13px}#go{background:#106453;border-color:#106453;color:white;min-width:146px;font-size:16px;padding:12px 20px}#go.stop{background:#ad3827;border-color:#ad3827}.actions{gap:16px}.time{font:600 35px/1.1 Consolas,monospace;letter-spacing:-1px}.center{text-align:center}#mode{display:flex;gap:2px;background:#dfe5eb;border-radius:7px;padding:3px}#mode button{padding:5px 17px;border:none;color:#566479;background:transparent;font-size:13px}#mode button.on{background:#fff;color:#15263e;box-shadow:0 1px 3px #25436418}section{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin:14px 0}article{--accent:#285acc;--tint:#e9f0ff;border:1px solid #d6dfe9;border-top:3px solid var(--accent);border-radius:12px;background:white;overflow:hidden;min-width:0;box-shadow:0 3px 7px #0c243706}article+article{--accent:#b74819;--tint:#ffefe6}.top{padding:16px 20px;gap:12px}.badge{font:700 23px Consolas;display:grid;place-items:center;background:var(--tint);color:var(--accent);border-radius:9px;width:43px;height:43px}h2{font-size:clamp(16px,1.55vw,23px);line-height:1.3}code{font:12px Consolas,monospace;color:#61718a;overflow-wrap:anywhere}.status{font-size:12px;font-weight:600;background:var(--tint);color:var(--accent);border-radius:5px;padding:5px 10px}.view{background-color:#fafcfd;background-image:radial-gradient(#d5dee8 .9px, transparent .9px);background-size:15px 15px;height:clamp(230px,33vh,420px);position:relative;border-block:1px solid #e1e8ee;display:grid;place-items:center}.view img{position:absolute;width:100%;height:100%;object-fit:contain;background:white;cursor:zoom-in}.placeholder{text-align:center;color:#627488;font-size:13px}.placeholder svg{display:block;margin:0 auto 9px;color:var(--accent);width:min(80%,245px)}.metrics{display:grid;grid-template-columns:repeat(4,1fr);padding:16px 0}.metrics div{padding-left:18px;border-right:1px solid #e6eaf0}.metrics div:last-child{border:0}.metrics strong{display:block;font:600 23px/1.3 Consolas,monospace}.metrics strong small{font-size:14px;font-weight:400}.report{border-block:1px solid #e5ebf1;padding:12px 18px;display:flex;gap:12px;flex-wrap:wrap;background:#f9fbfd;font-size:12px;color:#526172}.report b{color:#1b2a39}.report b.bad,.bad{color:#ac3727}.good{color:#087356}.log{padding:14px 18px;font-size:13px}.log pre{white-space:pre-wrap;font:12px/1.7 Consolas,monospace;min-height:44px;margin:7px 0 1px;color:#52667d;overflow-wrap:anywhere}.log p{max-height:100px;overflow:auto;white-space:pre-line;overflow-wrap:anywhere}footer{padding:3px 0 22px;color:#627488;font-size:12px}.mini{padding:5px 12px;font-size:13px}dialog{max-width:min(94vw,850px);max-height:90vh;border:none;border-radius:12px;padding:23px;color:#15263e}dialog::backdrop{background:#101f32aa}dialog pre{white-space:pre-wrap;line-height:1.8;font-family:inherit}#zoom{max-width:97vw;padding:10px}#zoom img{display:block;max-width:90vw;max-height:82vh}#zoom button{position:sticky;top:0}#note{font-size:13px} [hidden]{display:none!important}
 @media(max-width:840px){header span,.row .muted{display:none}section{grid-template-columns:1fr}.top{padding:13px}.metrics div{padding-left:12px}.actions{width:100%}.time{font-size:29px}#go{margin-left:auto}nav{padding:15px 0}.row{gap:6px}#mode button{padding:5px 10px}.mini{padding:5px 8px}.status{max-width:90px}}
+.task{min-width:0;overflow-wrap:anywhere}
+.task h1{display:flex;align-items:center;gap:12px}
+.task p{text-wrap:balance;word-break:keep-all}
+.task-label{flex:none;color:#106453;background:#deeee9;border-radius:5px;padding:4px 9px;font-size:13px;font-weight:600}
 .settings{display:flex;gap:14px;padding:0 20px 15px;align-items:center;flex-wrap:wrap}
 .settings label{display:flex;align-items:center;gap:8px;color:#52667d;font-size:13px;white-space:nowrap;min-width:0}
 .settings label:first-child{flex:1 1 220px}
@@ -44,13 +48,13 @@ table.data td.wrap,table.data th.wrap{white-space:normal;min-width:200px}
 @media(max-width:840px){.scorebar,.tokenbar{padding:10px 12px}.panel{padding:14px 12px}}
 </style></head>
 <body>
-<header><div><svg width="30" height="30" viewBox="0 0 32 32" stroke="#54d9b4" stroke-width="2" fill="none"><rect x="2" y="2" width="28" height="28" rx="6"/><path d="M2 11h8l7 7h5M30 10h-9l-11 11v9"/><circle cx="23" cy="18" r="2" fill="#101f32"/><circle cx="10" cy="11" r="2" fill="#101f32"/></svg><b>KiCad 双模型竞技场</b><span>KiCad 11.0　/　MCP Pro 4.39</span><span class="push" id="link"><i class="green">●</i> 本机已连接</span><button id="close">关闭服务</button></div></header>
-<main><nav><div><h1>五灯流水板 <span style="color:#738399;font-weight:400;font-size:.72em">/ 双人同题赛</span></h1><p>TLC555 + CD4017　 ·　5 V　 ·　20 个器件　 ·　60 × 38 mm 双层板</p></div>
+<header><div><svg width="30" height="30" viewBox="0 0 32 32" stroke="#54d9b4" stroke-width="2" fill="none"><rect x="2" y="2" width="28" height="28" rx="6"/><path d="M2 11h8l7 7h5M30 10h-9l-11 11v9"/><circle cx="23" cy="18" r="2" fill="#101f32"/><circle cx="10" cy="11" r="2" fill="#101f32"/></svg><b>KiCad 模型竞技场</b><span>KiCad 11.0　/　MCP Pro 4.39</span><span class="push" id="link"><i class="green">●</i> 本机已连接</span><button id="close">关闭服务</button></div></header>
+<main><nav><div class="task"><h1><span class="task-label">当前赛题</span><span id="taskTitle"></span></h1><p id="taskSummary"></p></div>
 <div class="actions"><div class="center"><small>剩余时间</small><div class="time" id="clock">45:00</div></div><button id="go" disabled>▶　同时开赛</button></div></nav>
 <div class="row"><div id="mode"><button class="on" data-k="sch">原理图</button><button data-k="pcb">PCB</button></div><span class="muted" style="font-size:12px">每 10 秒检查已保存的图纸，点击可放大</span>
 <button id="brief" class="mini push">查看赛题</button><a id="files" class="mini" target="_blank" rel="noopener" aria-disabled="true">本轮文件 ↗</a></div>
 <section id="cards"></section>
-<footer id="noteFooter"><div id="note">点击开赛将同时调用两个模型，使用本机配置的模型额度。</div>验收采用独立导出的网表、ERC、DRC 和图板一致性报告。布局、走线、封装与图面质量需人工复核。</footer>
+<footer id="noteFooter"><div id="note">开赛将调用所选模型，使用本机配置的模型额度。</div>验收采用独立导出的网表、ERC、DRC 和图板一致性报告。布局、走线、封装与图面质量需人工复核。</footer>
 <div class="panel" id="historyPanel">
  <div class="panel-head"><h2>历史战绩与 Token 成本</h2><span class="push"></span><button id="priceBtn" class="mini" type="button">Token 单价设置</button><button id="histRefresh" class="mini" type="button">刷新战绩</button></div>
  <p class="hist-note">胜负统一由后端判定（outcome_version=2）：双方正常交卷且复核完整后，依次排除未交卷、复核不完整/版本不一致、同模型同档位镜像；双方均未通过只显示分项领先者，不计胜负；仅一方通过则通过方胜，双方均通过再比总分（同分平局）。胜率分母为正式胜-负-平之和，通过率分母为正常交卷且复核完整的席位（含双失败与镜像）；榜单按赛题版本、评分版本、模型和档位分组，按通过率、通过作品中位分、用时中位数排序。成本按当前单价实时折算，非代理账单。</p>
@@ -60,7 +64,7 @@ table.data td.wrap,table.data th.wrap{white-space:normal;min-width:200px}
  <div class="table-wrap"><table class="data" id="historyTable"></table></div>
  <p class="hist-note" id="histFoot"></p>
 </div></main>
-<dialog id="modal"><div class="row"><h2>统一赛题</h2><button class="push" onclick="this.closest('dialog').close()">关闭</button></div><pre></pre></dialog>
+<dialog id="modal"><div class="row"><h2>赛题详情</h2><button class="push" onclick="this.closest('dialog').close()">关闭</button></div><pre></pre></dialog>
 <dialog id="zoom"><button onclick="this.closest('dialog').close()">返回</button><img alt="图纸放大预览"></dialog>
 <dialog id="scoreModal" class="dlg"><div class="row"><h2 id="scoreTitle">自动评分明细</h2><button class="push" onclick="this.closest('dialog').close()">关闭</button></div><div class="body" id="scoreBody"></div></dialog>
 <dialog id="priceModal" class="dlg"><div class="row"><h2>Token 单价设置</h2><button class="push" onclick="this.closest('dialog').close()">取消</button></div>
@@ -107,6 +111,10 @@ function outcomeText(o){return o?o.note:'本轮尚未完成或复核未结束，
 function render(){
  if(!state||closed)return;
  const {busy,lanes,run,limit,models}=state;
+ $('.task-label').hidden=!state.task?.title;
+ $('#taskTitle').textContent=state.task?.title||'当前赛题';
+ $('#taskSummary').textContent=state.task?.summary||'点击「查看赛题」了解本轮要求';
+ $('#modal h2').textContent=state.task?.title||'赛题详情';
  if(configuredRun!==run){
   cards.forEach((card,i)=>{
    const model=card.querySelector('.model'), lane=lanes[i];
@@ -123,7 +131,7 @@ function render(){
  $('#go').textContent=busy?'■　停止本轮':run?'▶　再赛一轮':'▶　同时开赛';
  $('#go').classList.toggle('stop',busy);
  $('#clock').textContent=minsec(Math.max(0,limit-Math.max(...lanes.map(s=>s.seconds))));
- $('#note').textContent=run?'本轮 '+run+(busy?'　·　关闭标签页不会停止比赛。请勿在比赛中用编辑器打开本轮工程。':'　·　结果已保留。再次开赛将创建新目录。'):'点击开赛将同时调用两个模型，使用本机配置的模型额度。';
+ $('#note').textContent=run?'本轮 '+run+(busy?'　·　关闭标签页不会停止比赛。请勿在比赛中用编辑器打开本轮工程。':'　·　结果已保留。再次开赛将创建新目录。'):'开赛将调用所选模型，使用本机配置的模型额度。';
  if(run&&!busy)$('#note').textContent=outcomeText(state.outcome)+'　'+$('#note').textContent;
  lanes.forEach((s,i)=>{
  const q=sel=>cards[i].querySelector(sel);
@@ -151,7 +159,7 @@ function render(){
 }
 async function poll(){if(closed)return;try{const r=await fetch('/state');const prevBusy=state?.busy;if(!r.ok)throw Error();state=await r.json();render();$('#link').textContent='● 本机已连接';if(prevBusy&&!state.busy)loadHistory()}catch{$('#link').textContent='服务未连接';$('#go').disabled=true}}
 async function action(path){pending=true;$('#go').disabled=true;try{const r=await fetch('/'+path,{method:'POST',headers:{'X-Arena':'1','Content-Type':'application/json'},body:path==='start'?JSON.stringify(choices()):undefined});if(!r.ok){alert(await r.text());return}if(path==='close'){closed=true;$('#link').textContent='服务已关闭';$('#note').textContent='服务已关闭，可关闭此页。';$('#close').disabled=true}}catch{alert('操作没有完成，请检查本地服务。')}finally{pending=false;await poll()}}
-$('#go').onclick=()=>{if(state.busy){if(confirm('停止两边的任务并保留已保存的工程？'))action('stop')}else action('start')};
+$('#go').onclick=()=>{if(state.busy){if(confirm('停止本轮所有任务并保留已保存的工程？'))action('stop')}else action('start')};
 $('#close').onclick=()=>action('close');
 $('#brief').onclick=async()=>{$('#modal pre').textContent=await(await fetch('/brief')).text();$('#modal').showModal()};
 document.querySelectorAll('#mode button').forEach(b=>b.onclick=()=>{mode=b.dataset.k;$('#mode .on').classList.remove('on');b.classList.add('on');render()});
