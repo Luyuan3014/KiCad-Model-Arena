@@ -1,11 +1,30 @@
-import os, sys, json, tomllib, subprocess, time, threading, shutil
+import os, sys, json, tomllib, subprocess, time, threading, shutil, re
 from pathlib import Path
 HOME = Path(__file__).resolve().parent
 CONF = tomllib.loads((Path.home()/'.codex/config.toml').read_text('utf-8-sig'))
 MCP = 'kicad-mcp-pro'
 CLI = Path(CONF['mcp_servers'][MCP]['env']['KICAD_MCP_KICAD_CLI'])
 CODEX = next((Path(os.environ['APPDATA'])/'npm/node_modules/@openai/codex').rglob('codex.exe'))
-MODELS = ['global:kimi-k3.2-flash','global:deepseek-v4.1-flash']
+DEFAULTS = ['global:kimi-k3.2-flash','global:deepseek-v4.1-flash']
+NAMES = dict(zip(DEFAULTS, ['Kimi K3.2 Flash','DeepSeek V4.1 Flash · 1214']))
+CATALOG = json.loads((Path.home()/'.codex'/CONF['model_catalog_json']).read_text('utf-8-sig'))
+MODELS = {m['slug']:m for m in CATALOG.pop('models')}
+
+def model_options(models):
+    options={}
+    for slug,m in models.items():
+        if m.get('visibility','list')!='list' or not m.get('supported_in_api',True):continue
+        # The local proxy also lists image and video generators as text models.
+        if re.search(r'(^|[/:-])(image|seedream|seedance)(-|$)',slug,re.I):continue
+        efforts=[item['effort'] for item in m.get('supported_reasoning_levels') or []]
+        if not efforts:continue
+        default=m.get('default_reasoning_level')
+        options[slug]=dict(name=NAMES.get(slug) or m.get('display_name') or slug,
+                           efforts=efforts,default=default if default in efforts else efforts[0])
+    return options
+
+OPTIONS=model_options(MODELS)
+if not OPTIONS:raise RuntimeError('本地模型目录中没有可选的参赛模型')
 TOOLS="""kicad_get_version kicad_get_project_info project_get_next_action lib_get_symbol_info lib_get_footprint_info
 lib_search_symbols lib_search_footprints sch_add_symbol sch_add_component sch_add_wire sch_add_power_symbol
 sch_add_no_connect sch_add_label sch_add_labels sch_add_missing_junctions sch_apply_plan sch_preview_plan
@@ -20,9 +39,9 @@ pcb_get_tracks pcb_get_ratsnest pcb_get_design_rules pcb_auto_place_by_schematic
 pcb_place_decoupling_caps pcb_align_footprints pcb_visual_qa pcb_get_live_edit_state get_unconnected_nets
 route_plan_between_pads route_apply_candidate route_plan_one_through_via route_apply_one_through_via_candidate
 pcb_transfer_quality_gate validate_footprints_vs_schematic pcb_save pcb_move_footprint pcb_add_track pcb_add_track_segment pcb_route_trace pcb_add_tracks_bulk pcb_add_text pcb_add_via pcb_add_zone pcb_refill_zones pcb_get_zones pcb_get_vias""".split()
-def command(folder,model):
+def command(folder,model,effort):
     args=[CODEX,'exec','--json','--ephemeral','--skip-git-repo-check','--no-read-memories','--no-subagents',
-          '--web-search','disabled','-m',model,'--effort','high','-s','read-only','--color','never']
+          '--web-search','disabled','-m',model,'--effort',effort,'-s','read-only','--color','never']
     for feat in ['plugins','apps','mcp_connection_sharing','mcp_lazy_stdio_startup','shell_tool']:
         args += ['--disable',feat]
     for other in CONF['mcp_servers']:
@@ -36,16 +55,14 @@ def command(folder,model):
          'KICAD_MCP_OUTPUT_DIR':str(folder/'output'),'KICAD_API_SOCKET':sock,'KICAD_MCP_KICAD_SOCKET_PATH':sock}
     for key,value in env.items():
         args+=['-c',prefix+'env.'+key+'='+json.dumps(value,ensure_ascii=False)]
-    catalog=json.loads((Path.home()/'.codex'/CONF['model_catalog_json']).read_text('utf-8-sig'))
-    catalog['models']=[dict(m,supports_search_tool=False) for m in catalog['models'] if m['slug']==model]
-    if len(catalog['models'])!=1:raise RuntimeError('Model alias missing: '+model)
+    catalog=dict(CATALOG,models=[dict(MODELS[model],supports_search_tool=False)])
     target=folder.parent/(folder.name+'.catalog.json')
     target.write_text(json.dumps(catalog),encoding='utf8')
     args+=['-c','model_catalog_json='+json.dumps(str(target),ensure_ascii=False)]
     return args+['-c',prefix+'required=true','-c',prefix+'cwd='+json.dumps(str(folder),ensure_ascii=False)]
 
 
-import re, webbrowser, psutil, traceback
+import webbrowser, psutil, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from judge import audit,preview,netlist,score as score_design,GROUP_MAX
 from datetime import datetime
@@ -58,8 +75,22 @@ RUNS=HOME/'Runs'
 lock=threading.Lock()
 stop=threading.Event()
 run_dir=None
-def fresh():
-    return [dict(model=model,status='等待开赛',calls=0,events=[],seconds=0,sch=0,pcb=0,score=None,score_detail=[]) for model in MODELS]
+def fresh(choices=None):
+    if choices is None:
+        available=list(OPTIONS)
+        choices=[]
+        for i,model in enumerate(DEFAULTS):
+            if model not in OPTIONS:model=available[i%len(available)]
+            choices.append(dict(model=model,effort=OPTIONS[model]['default']))
+    if not isinstance(choices,list) or len(choices)!=2:raise ValueError('请选择两位选手')
+    result=[]
+    for choice in choices:
+        if not isinstance(choice,dict):raise ValueError('参赛设置无效')
+        model,effort=choice.get('model'),choice.get('effort')
+        if not isinstance(model,str) or model not in OPTIONS:raise ValueError('请选择本机可用的模型')
+        if effort not in OPTIONS[model]['efforts']:raise ValueError('所选模型不支持该思考强度')
+        result.append(dict(model=model,effort=effort,status='等待开赛',calls=0,events=[],seconds=0,sch=0,pcb=0,score=None,score_detail=[]))
+    return result
 lanes=fresh()
 busy=False
 start_time=None
@@ -174,7 +205,7 @@ def lane(index,barrier):
         s['status']='连接独立工程'
         review.mkdir()
         shutil.copytree(HOME/'Starter',folder)
-        args=command(folder,s['model'])
+        args=command(folder,s['model'],s['effort'])
         api=subprocess.Popen([CLI,'api-server','--socket',folder/'api.sock',folder/'Chase.kicad_pcb'],
                              cwd=folder,creationflags=HIDE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         for _ in range(80):
@@ -265,7 +296,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/':return self.reply((HOME/'index.html').read_bytes(),'text/html')
         if path=='/brief':return self.reply((HOME/'brief.txt').read_bytes())
         if path=='/state':
-            return self.reply(json.dumps(dict(busy=busy,lanes=[dict(s,groups=groups_of(s.get('score_detail'))) for s in lanes],run=run_dir.name if run_dir else '',limit=LIMIT)),
+            return self.reply(json.dumps(dict(busy=busy,lanes=[dict(s,groups=groups_of(s.get('score_detail'))) for s in lanes],models=OPTIONS,run=run_dir.name if run_dir else '',limit=LIMIT),ensure_ascii=False),
                               'application/json')
         m=re.fullmatch(r'/([AB])/(sch|pcb)\.png',path)
         if run_dir and m:
@@ -278,9 +309,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply('Forbidden',code=403)
         with lock:
             if self.path=='/start' and not busy:
+                try:
+                    size=int(self.headers.get('Content-Length','0'))
+                    if not 0<=size<=4096:raise ValueError
+                    choices=json.loads(self.rfile.read(size)) if size else None
+                    if size and choices is None:raise ValueError
+                except ValueError:return self.reply('参赛设置格式错误',code=400)
+                try:next_lanes=fresh(choices)
+                except ValueError as e:return self.reply(str(e),code=400)
                 run_dir=RUNS/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
                 run_dir.mkdir(parents=True)
-                lanes=fresh()
+                lanes=next_lanes
                 start_time=None
                 stop.clear()
                 busy=True

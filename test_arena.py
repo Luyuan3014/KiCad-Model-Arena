@@ -28,10 +28,25 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         assert len(state['lanes'])==2
         for s in state['lanes']:
             assert s['score'] is None and s['score_detail']==[] and set(s['groups'])==set(arena.GROUP_MAX)
-        folder=Path(tmp)/'round'
-        sc,det=arena.ensure_score(folder,'A',{'nets':0})
+        model=next(iter(arena.OPTIONS))
+        levels=arena.OPTIONS[model]['efforts']
+        choices=[dict(model=model,effort=e) for e in (levels[0],levels[-1])]
+        for bad in [[],None,[choices[0]],[{},{}],[choices[0],dict(model=model,effort='unknown')],
+                    [choices[0],dict(model='../invalid',effort=levels[0])]]:
+            assert request('/start',json.dumps(bad))[0]==400
+        assert not runs.exists()
+        assert request('/start',json.dumps(choices))[0]==200
+        assert request('/start',json.dumps(choices))[0]==409
+        arena.busy=False
+        state=json.loads(request('/state')[1])
+        folder=arena.run_dir
+        for side,s,choice in zip('AB',state['lanes'],choices):
+            assert s['model']==model and s['effort']==choice['effort']
+            args=arena.command(folder/side,s['model'],s['effort'])
+            assert args[args.index('-m')+1]==model and args[args.index('--effort')+1]==choice['effort']
+        sc,det=arena.ensure_score(Path(tmp)/'round','A',{'nets':0})
         assert isinstance(sc,(int,float)) and isinstance(det,list) and det
-        assert arena.ensure_score(folder,'A',{'nets':0})==(sc,det)
+        assert arena.ensure_score(Path(tmp)/'round','A',{'nets':0})==(sc,det)
         assert arena.groups_of(det)['电路连接'][1]==arena.GROUP_MAX['电路连接']
     server.shutdown()
 print('PASS')
