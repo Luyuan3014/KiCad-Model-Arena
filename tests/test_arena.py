@@ -424,6 +424,73 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         assert rmap['20261225-130000-000008']['reason']=='both_failed' and rmap['20261225-130000-000008']['leader']=='A'
         assert rmap['20261225-130000-000009']['reason']=='unverified'
         assert rmap['20261225-130000-000010']['reason']=='unverified'
+
+        # R1: explicit invalid scores are never replaced by recompute on the disk-load path.
+        def isolated_outcome(rid, pair):
+            shutil.rmtree(runs2);runs2.mkdir()
+            arena.score_cache.clear()
+            folder=put_round(rid,pair)
+            raw=(folder/'results.json').read_bytes()
+            arena.run_dir,arena.lanes=arena.latest()
+            st=json.loads(request('/state')[1])
+            h=json.loads(request('/history')[1])
+            r=next(x for x in h['rounds'] if x['run']==rid)
+            arena.write_report(folder,pair)
+            rep=(folder/'自动评审.md').read_text('utf-8')
+            assert (folder/'results.json').read_bytes()==raw
+            return st,h,r,rep
+
+        rid_n=0
+        def next_rid():
+            global rid_n
+            rid_n+=1
+            return f'20261225-140000-{rid_n:06d}'
+
+        st,h,r,_=isolated_outcome(next_rid(),[lane_rec(mA,80,True),lane_rec(mB,70,False)])
+        assert st['outcome']['reason']=='only_pass' and st['outcome']['winner']=='A' and st['outcome']['counted'] is True
+        assert r['reason']=='only_pass' and r['winner']=='A' and r['counted'] is True
+        ctrl_stats={(s['model'],s['effort']):s for s in h['stats']}
+        assert ctrl_stats[(mA,'high')]['valid_lanes']==1 and ctrl_stats[(mB,'high')]['valid_lanes']==1
+
+        fake_detail=[dict(group='验证',name='ERC',got=4,max=4,ok=True,note='补算')]
+        for bad in (True,101,-1):
+            calls=[]
+            def fake_score(*a):
+                calls.append(a)
+                return 99,fake_detail
+            pair=[lane_rec(mA,80,True,score_detail=[]),lane_rec(mB,70,False)]
+            pair[0]['score']=bad
+            with patch.object(arena,'score_design',side_effect=fake_score):
+                st,h,r,rep=isolated_outcome(next_rid(),pair)
+            assert not calls, (bad,'invalid explicit score was recomputed',len(calls))
+            for o in (st['outcome'],r):
+                assert (o['reason'],o['winner'],o['counted'])==('unverified',None,False),(bad,o)
+            assert st['lanes'][0]['score'] is None and r['lanes'][0]['score'] is None
+            stats={(s['model'],s['effort']):s for s in h['stats']}
+            sa,sb=stats[(mA,'high')],stats[(mB,'high')]
+            assert (sa['wins'],sa['losses'],sa['draws'],sa['games'])==(0,0,0,0) and sa['win_rate'] is None
+            assert sa['valid_lanes']==0 and sa['passes']==0 and sa['pass_rate'] is None and sa['median_score'] is None
+            assert sb['valid_lanes']==1 and sb['wins']==0 and sb['games']==0
+            assert r['note'] in rep and 'reason=unverified' in rep and 'A 组胜' not in rep
+
+        # A valid legacy score without detail keeps its original score.
+        calls=[]
+        pair=[lane_rec(mA,80,True,score_detail=[]),lane_rec(mB,70,False)]
+        with patch.object(arena,'score_design',side_effect=fake_score):
+            st,h,r,_=isolated_outcome(next_rid(),pair)
+        assert not calls and arena.lanes[0]['score']==80 and arena.lanes[0]['score_detail']==[]
+        assert st['lanes'][0]['score']==80 and r['lanes'][0]['score']==80
+        assert st['outcome']['reason']=='only_pass' and r['winner']=='A' and r['counted'] is True
+        stats={(s['model'],s['effort']):s for s in h['stats']}
+        assert stats[(mA,'high')]['valid_lanes']==1 and stats[(mA,'high')]['passes']==1
+
+        # Truly missing legacy score still falls back to score_design.
+        missing=lane_rec(mA,0,True)
+        for k in ('score','score_detail','audit_status'):missing.pop(k)
+        with patch.object(arena,'score_design',side_effect=fake_score):
+            st,h,r,_=isolated_outcome(next_rid(),[missing,lane_rec(mB,70,False)])
+        assert calls and arena.lanes[0]['score']==99 and st['lanes'][0]['score']==99 and r['lanes'][0]['score']==99
+        assert st['outcome']['reason']=='only_pass' and st['outcome']['winner']=='A'
     server.shutdown()
 
 print('PASS')

@@ -192,10 +192,14 @@ def groups_of(items):
         if g in groups and isinstance(it.get('got'),(int,float)):groups[g][0]+=it['got']
     return {g:[_clean_num(v[0]),v[1]] for g,v in groups.items()}
 
+def _valid_score(v):
+    return isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and 0<=v<=100
+
 score_cache={}
 def ensure_score(folder,side,s):
-    if isinstance(s.get('score'),(int,float)) and isinstance(s.get('score_detail'),list) and s['score_detail']:
-        return s['score'],s['score_detail']
+    if s.get('score') is not None:
+        det=s.get('score_detail')
+        return (s['score'] if _valid_score(s['score']) else None),det if isinstance(det,list) else []
     review=folder/(side+'-review')
     sig=[]
     for f in (folder/side/'Chase.kicad_sch',folder/side/'Chase.kicad_pcb',review/'netlist.xml'):
@@ -413,9 +417,6 @@ def race():
 
 IN_PROGRESS_STATUS={'等待开赛','连接独立工程','就绪','模型启动中','独立复核中'}
 EXCEPTION_STATUS={'调用异常','后台中断','启动或运行失败'}
-
-def _valid_score(v):
-    return isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and 0<=v<=100
 
 def _clean_score(v):
     return v if _valid_score(v) else None
