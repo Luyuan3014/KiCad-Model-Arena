@@ -46,11 +46,34 @@ table.data td.wrap,table.data th.wrap{white-space:normal;min-width:200px}
 .tbl-link{display:inline-block;padding:3px 8px;font-size:12px;border-radius:5px;margin:1px 4px 1px 0;color:#1b5194;white-space:nowrap}
 #noteFooter{padding:4px 0 4px}
 @media(max-width:840px){.scorebar,.tokenbar{padding:10px 12px}.panel{padding:14px 12px}}
+.picker-bar{background:#fff;border:1px solid #cfe3dc;border-left:5px solid #106453;border-radius:10px;padding:10px 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 10px;box-shadow:0 2px 5px #0c243706}
+.task-meta-line{display:block;font-size:12px;color:#52667d;margin-top:6px}
+.pick-btn{background:#106453;color:#fff;border-color:#106453;font-size:15px;padding:11px 22px;min-width:132px;flex:none}
+.picker-info{min-width:0;flex:1 1 280px;overflow-wrap:anywhere}.picker-info b{font-size:16px;color:#142336}
+.picker-err-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0}
+.picker-err{color:#ac3727;background:#fdebe7;border:1px solid #f4ccc4;border-radius:6px;padding:7px 12px;font-size:13px;margin:0;flex:1 1 260px;overflow-wrap:anywhere}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #106453;outline-offset:2px}
+#taskModal{width:min(94vw,880px);max-height:90vh;overflow:auto}#taskModal .search-input{padding:7px 10px;border:1px solid #cbd6e2;border-radius:6px;font:14px "Segoe UI","Microsoft YaHei",sans-serif;min-width:0;flex:1}
+.task-opt{border:1px solid #d6dfe9;border-radius:9px;padding:10px 12px;margin:8px 0;display:flex;gap:11px;align-items:flex-start;background:#fff}
+.task-opt.sel{border-color:#106453;background:#f2faf7;box-shadow:inset 0 0 0 1px #106453}
+.task-opt .task-radio{margin:4px 0 0;flex:none;width:16px;height:16px;accent-color:#106453}
+.task-opt .body{flex:1;min-width:0;overflow-wrap:anywhere}.task-meta{font-size:12px;color:#52667d;margin:3px 0}
+.task-opt .acts{flex:none;display:flex;flex-direction:column;gap:6px}
+#taskList{max-height:32vh;overflow:auto;border:1px solid #e6ecf3;border-radius:8px;padding:2px 8px;margin-top:8px}
+@media (min-width:841px) and (min-height:761px){#taskModal:not(.brief-open) #taskList{max-height:none;overflow:visible}}
+#taskBriefPre{max-height:25vh;overflow:auto;background:#f7f9fc;border:1px solid #e6ecf3;padding:12px;border-radius:8px;white-space:pre-wrap;font-family:inherit;font-size:13px;line-height:1.7;margin:6px 0 0;overflow-wrap:anywhere}
+@media(max-width:840px){.picker-bar{padding:10px 12px;gap:10px}.pick-btn{min-width:110px;padding:10px 14px}.task-opt{flex-wrap:wrap}.task-opt .acts{flex-direction:row;width:100%}.task-opt .acts button{flex:1}#taskList{max-height:26vh}#taskModal{padding:15px;max-height:92vh}}
 </style></head>
 <body>
 <header><div><svg width="30" height="30" viewBox="0 0 32 32" stroke="#54d9b4" stroke-width="2" fill="none"><rect x="2" y="2" width="28" height="28" rx="6"/><path d="M2 11h8l7 7h5M30 10h-9l-11 11v9"/><circle cx="23" cy="18" r="2" fill="#101f32"/><circle cx="10" cy="11" r="2" fill="#101f32"/></svg><b>KiCad 模型竞技场</b><span>KiCad 11.0　/　MCP Pro 4.39</span><span class="push" id="link"><i class="green">●</i> 本机已连接</span><button id="close">关闭服务</button></div></header>
-<main><nav><div class="task"><h1><span class="task-label">当前赛题</span><span id="taskTitle"></span></h1><p id="taskSummary"></p></div>
-<div class="actions"><div class="center"><small>剩余时间</small><div class="time" id="clock">45:00</div></div><button id="go" disabled>▶　同时开赛</button></div></nav>
+<main>
+<nav><div class="task"><h1><span class="task-label" id="taskLabel">当前赛题</span><span id="taskTitle">加载中…</span></h1><p id="taskSummary"></p><small class="task-meta-line" id="taskMeta"></small></div>
+<div class="actions"><div class="center"><small id="clockLabel">本轮时限</small><div class="time" id="clock">--:--</div></div><button id="go" disabled>▶　同时开赛</button></div></nav>
+<div class="picker-bar" id="taskBar">
+ <button id="taskPickBtn" type="button" class="pick-btn" aria-haspopup="dialog">题库选题</button>
+ <div class="picker-info"><small id="pickRole">下轮设置</small>　<span id="pickInfo">加载题库中…</span></div>
+</div>
+<div class="picker-err-row" id="taskErrRow" hidden><p id="taskError" class="picker-err" role="alert"></p><button id="taskRetry" type="button" class="mini">重试加载题库</button></div>
 <div class="row"><div id="mode"><button class="on" data-k="sch">原理图</button><button data-k="pcb">PCB</button></div><span class="muted" style="font-size:12px">每 10 秒检查已保存的图纸，点击可放大</span>
 <button id="brief" class="mini push">查看赛题</button><a id="files" class="mini" target="_blank" rel="noopener" aria-disabled="true">本轮文件 ↗</a></div>
 <section id="cards"></section>
@@ -58,6 +81,11 @@ table.data td.wrap,table.data th.wrap{white-space:normal;min-width:200px}
 <div class="panel" id="historyPanel">
  <div class="panel-head"><h2>历史战绩与 Token 成本</h2><span class="push"></span><button id="priceBtn" class="mini" type="button">Token 单价设置</button><button id="histRefresh" class="mini" type="button">刷新战绩</button></div>
  <p class="hist-note">胜负统一由后端判定（outcome_version=2）：双方正常交卷且复核完整后，依次排除未交卷、复核不完整/版本不一致、同模型同档位镜像；双方均未通过只显示分项领先者，不计胜负；仅一方通过则通过方胜，双方均通过再比总分（同分平局）。胜率分母为正式胜-负-平之和，通过率分母为正常交卷且复核完整的席位（含双失败与镜像）；榜单按赛题版本、评分版本、模型和档位分组，按通过率、通过作品中位分、用时中位数排序。成本按当前单价实时折算，非代理账单。</p>
+ <div class="row" style="flex-wrap:wrap;gap:12px;margin:8px 0">
+  <label style="font-size:13px;color:#52667d">按题筛选 <select id="histTaskFilter" style="flex:none;min-width:180px;max-width:100%"></select></label>
+  <label style="font-size:13px;color:#52667d">按难度筛选 <select id="histDiffFilter" style="flex:none;min-width:120px;max-width:100%"></select></label>
+  <button id="histResetFilter" class="mini" type="button">重置筛选</button>
+ </div>
  <div class="totals" id="histTotals"></div>
  <div class="table-wrap" style="max-height:none"><table class="data" id="statsTable"></table></div>
  <h2 style="font-size:16px;margin-top:18px">历史轮次</h2>
@@ -65,6 +93,22 @@ table.data td.wrap,table.data th.wrap{white-space:normal;min-width:200px}
  <p class="hist-note" id="histFoot"></p>
 </div></main>
 <dialog id="modal"><div class="row"><h2>赛题详情</h2><button class="push" onclick="this.closest('dialog').close()">关闭</button></div><pre></pre></dialog>
+<dialog id="taskModal" class="dlg" aria-labelledby="taskModalTitle">
+ <div class="row"><h2 id="taskModalTitle">题库选题</h2><button id="taskClose" type="button" class="push">关闭</button></div>
+ <p class="hist-note" style="margin:6px 0 2px">确认选择只设置下轮题目，不启动比赛。</p>
+ <div class="row" style="flex-wrap:wrap;gap:12px;margin:8px 0">
+  <label style="font-size:13px;color:#52667d">难度筛选 <select id="taskDiffFilter" style="flex:none;min-width:130px"></select></label>
+  <label style="font-size:13px;color:#52667d;flex:1;min-width:190px">搜索题目 <input id="taskSearch" class="search-input" type="search" placeholder="搜题名或摘要"></label>
+ </div>
+ <div id="taskList" role="radiogroup" aria-label="可选赛题"></div>
+ <p id="taskModalError" class="picker-err" role="alert" hidden style="margin-top:8px"></p>
+ <div style="margin-top:12px"><div class="row"><b id="taskBriefTitle">完整题面预览</b></div><pre id="taskBriefPre">点击「查看完整题面」预览题面</pre></div>
+ <div class="row" style="margin-top:14px;justify-content:flex-end;flex-wrap:wrap">
+  <div style="margin-right:auto;min-width:0;flex:1 1 220px"><div id="taskChosenHint" style="font-size:13px;color:#142336;overflow-wrap:anywhere"></div><small id="taskPickCount" class="muted"></small></div>
+  <button id="taskCancel" type="button">取消</button>
+  <button id="taskConfirm" type="button" style="background:#106453;color:#fff;border-color:#106453">确认选择</button>
+ </div>
+</dialog>
 <dialog id="zoom"><button onclick="this.closest('dialog').close()">返回</button><img alt="图纸放大预览"></dialog>
 <dialog id="scoreModal" class="dlg"><div class="row"><h2 id="scoreTitle">自动评分明细</h2><button class="push" onclick="this.closest('dialog').close()">关闭</button></div><div class="body" id="scoreBody"></div></dialog>
 <dialog id="priceModal" class="dlg"><div class="row"><h2>Token 单价设置</h2><button class="push" onclick="this.closest('dialog').close()">取消</button></div>
@@ -98,7 +142,20 @@ function setEfforts(card,previous){
 function choices(){
  return cards.map(card=>({model:card.querySelector('.model').value,effort:card.querySelector('.effort').value}));
 }
-let configuredRun;
+let configuredRun, tasksList=[], tasksReady=false, connected=false, selectedTaskId=null, modalTaskId=null, taskErr='', connErr='', briefErr='', briefSeq=0, briefForId=null;
+const BRIEF_HINT='点击「查看完整题面」预览题面';
+const levelNum=t=>{const m=/^L(\d+)/.exec(t.level||'');return m?Number(m[1]):999;};
+const sortedTasks=()=>[...tasksList].sort((a,b)=>levelNum(a)-levelNum(b)||String(a.id).localeCompare(String(b.id)));
+const taskById=id=>tasksList.find(t=>t.id===id)||null;
+const taskDiffText=t=>t?t.difficulty+(t.level?' '+t.level:''):'—';
+const taskTimeText=t=>t?minsec(t.limit):'—';
+function canStart(){return connected&&tasksReady&&!pending&&!!selectedTaskId&&!!taskById(selectedTaskId);}
+function syncErrors(){
+ const parts=[connErr,taskErr].filter(Boolean);
+ $('#taskErrRow').hidden=!parts.length;
+ $('#taskError').textContent=parts.join('；');
+ $('#taskRetry').hidden=tasksReady;
+}
 const minsec=t=>[Math.floor(t/60),t%60].map(n=>String(n).padStart(2,'0')).join(':');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const GSHORT={'电路连接':'电路','元件与封装':'元件','原理图可读性':'原理图','PCB':'PCB','验证':'验证'};
@@ -113,12 +170,20 @@ const groupText=g=>Object.entries(g||{}).map(([k,v])=>k+' '+v[0]+'/'+v[1]).join(
 const costHtml=(c,t,cur)=>c!==null&&c!==undefined?'<span title="按当前单价估算，非账单">'+esc(cur)+Number(c).toFixed(4)+'</span>':(t?'<button type="button" class="linkbtn price-open" title="尚未配置该模型的 Token 单价，点击设置">未设单价</button>':'<span class="muted">—</span>');
 function outcomeText(o){return o?o.note:'本轮尚未完成或复核未结束，暂不判胜。';}
 function render(){
- if(!state||closed)return;
- const {busy,lanes,run,limit,models}=state;
- $('.task-label').hidden=!state.task?.title;
- $('#taskTitle').textContent=state.task?.title||'当前赛题';
- $('#taskSummary').textContent=state.task?.summary||'点击「查看赛题」了解本轮要求';
- $('#modal h2').textContent=state.task?.title||'赛题详情';
+ if(closed)return;
+ if(!state){$('#go').disabled=!canStart();renderPickerBar(taskById(selectedTaskId),null,false,false);return;}
+ const {busy,lanes,run,models}=state;
+ const selTask=taskById(selectedTaskId),curTask=state.task||null;
+ const viewTask=run?(curTask||selTask):(selTask||curTask);
+ const limit=run?state.limit:(viewTask?.limit??state.limit);
+ renderPickerBar(selTask,curTask,run,busy);
+ $('#taskLabel').hidden=!viewTask?.title;
+ $('#taskLabel').textContent=run?'本轮赛题':'当前选题';
+ $('#taskTitle').textContent=viewTask?.title||'当前赛题';
+ $('#taskSummary').textContent=viewTask?.summary||'点击「题库选题」选择赛题并查看完整题面';
+ $('#taskMeta').textContent=viewTask?('难度 '+taskDiffText(viewTask)+' · 限时 '+minsec(viewTask.limit)):'';
+ $('#clockLabel').textContent=run?'剩余时间':'本轮时限';
+ $('#modal h2').textContent=(run?curTask:viewTask)?.title||'赛题详情';
  if(configuredRun!==run){
   cards.forEach((card,i)=>{
    const model=card.querySelector('.model'), lane=lanes[i];
@@ -131,7 +196,7 @@ function render(){
  if(run)$('#files').setAttribute('href','/files/'+run+'/');
  else $('#files').removeAttribute('href');
  $('#files').setAttribute('aria-disabled',String(!run));
- $('#close').disabled=busy;$('#go').disabled=pending;
+ $('#close').disabled=busy;$('#go').disabled=busy?pending:!canStart();
  $('#go').textContent=busy?'■　停止本轮':run?'▶　再赛一轮':'▶　同时开赛';
  $('#go').classList.toggle('stop',busy);
  $('#clock').textContent=minsec(Math.max(0,limit-Math.max(...lanes.map(s=>s.seconds))));
@@ -139,7 +204,7 @@ function render(){
  if(run&&!busy)$('#note').textContent=outcomeText(state.outcome)+'　'+$('#note').textContent;
  lanes.forEach((s,i)=>{
  const q=sel=>cards[i].querySelector(sel);
- q('.settings').hidden=busy;
+ q('.settings').hidden=busy;q('.model').disabled=busy;q('.effort').disabled=busy;
  q('.settings span').textContent=run?'下轮模型':'参赛模型';
  const model=run?s.model:q('.model').value, effort=run?s.effort:q('.effort').value;
  q('h2').textContent=models[model]?.name||model;
@@ -149,7 +214,7 @@ function render(){
  if(s[mode]&&img.getAttribute('src')!==src)img.src=src;
  img.hidden=!s[mode];q('.placeholder').hidden=!!s[mode];
  q('.placeholder span').textContent=!run?'赛题示意 · 等待开赛':busy?'等待保存图纸':'暂无可显示的图纸';
- q('.metrics').innerHTML=[['原理图器件',s.parts??0,20],['匹配网络',s.nets??'—',17],['PCB 封装',s.footprints??0,20],['MCP 调用',s.calls]].map(([label,num,total])=>'<div><small>'+label+'</small><strong>'+num+(total?'<small> / '+total+'</small>':'')+'</strong></div>').join('');
+ q('.metrics').innerHTML=[['原理图器件',s.parts??0,viewTask?.parts],['匹配网络',s.nets??'—',viewTask?.nets],['PCB 封装',s.footprints??0,viewTask?.parts],['MCP 调用',s.calls]].map(([label,num,total])=>'<div><small>'+label+'</small><strong>'+esc(num)+(Number.isFinite(total)?'<small> / '+total+'</small>':'')+'</strong></div>').join('');
  q('.report').innerHTML=[['ERC 错误',s.erc],['DRC 错误',s.drc],['未连接',s.open],['图板差异',s.parity],['警告',s.warns]].map(([key,v])=>'<span>'+key+' <b class="'+(v?'bad':'')+'">'+(v??'—')+'</b></span>').join('');
  const cur=(state.pricing&&state.pricing.currency)||'¥',t=s.tokens;
  q('.score-num strong').textContent=hasScore(s)?s.score:(s.status==='独立复核中'?'…':'—');
@@ -161,31 +226,231 @@ function render(){
  q('.log p').textContent=(run&&!auditDone(s)?gateLabel(s)+'，硬门槛结论未确认。\n':s.passed===undefined?'':s.passed?'自动项通过，请复核图纸。\n':'自动项未通过。\n')+(s.message||'');
  });
 }
-async function poll(){if(closed)return;try{const r=await fetch('/state');const prevBusy=state?.busy;if(!r.ok)throw Error();state=await r.json();render();$('#link').textContent='● 本机已连接';if(prevBusy&&!state.busy)loadHistory()}catch{$('#link').textContent='服务未连接';$('#go').disabled=true}}
-async function action(path){pending=true;$('#go').disabled=true;try{const r=await fetch('/'+path,{method:'POST',headers:{'X-Arena':'1','Content-Type':'application/json'},body:path==='start'?JSON.stringify(choices()):undefined});if(!r.ok){alert(await r.text());return}if(path==='close'){closed=true;$('#link').textContent='服务已关闭';$('#note').textContent='服务已关闭，可关闭此页。';$('#close').disabled=true}}catch{alert('操作没有完成，请检查本地服务。')}finally{pending=false;await poll()}}
-$('#go').onclick=()=>{if(state.busy){if(confirm('停止本轮所有任务并保留已保存的工程？'))action('stop')}else action('start')};
+async function poll(){
+ if(closed)return;
+ const prevBusy=state?.busy;
+ try{
+  const r=await fetch('/state',{cache:'no-store'});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  state=await r.json();connected=true;connErr='';
+  if(!selectedTaskId&&tasksReady){selectedTaskId=taskById(state.default_task)?state.default_task:tasksList[0].id;}
+  syncErrors();render();$('#link').textContent='● 本机已连接';
+  if(prevBusy&&!state.busy)loadHistory();
+ }catch{
+  connected=false;connErr='连接服务端失败，无法获取比赛状态，已暂停开赛（网络恢复后自动重连）。';
+  syncErrors();$('#link').textContent='服务未连接';if(state)render();else $('#go').disabled=true;
+ }
+}
+async function action(path){
+ if(path==='start'&&!canStart()){taskErr='题库未就绪或连接已断开，已阻止开赛（不会回退为默认题）。';syncErrors();return;}
+ pending=true;$('#go').disabled=true;
+ try{
+  const body=path==='start'?JSON.stringify({task_id:selectedTaskId,lanes:choices()}):undefined;
+  const r=await fetch('/'+path,{method:'POST',headers:{'X-Arena':'1','Content-Type':'application/json'},body});
+  if(!r.ok){const msg=await r.text();taskErr=(path==='start'?'开赛被拒绝：':'操作失败：')+(msg||('HTTP '+r.status));syncErrors();return;}
+  taskErr='';syncErrors();
+  if(path==='close'){closed=true;$('#link').textContent='服务已关闭';$('#note').textContent='服务已关闭，可关闭此页。';$('#close').disabled=true}
+ }catch{taskErr='网络请求失败，操作未完成，请检查本地服务。';syncErrors();}
+ finally{pending=false;await poll()}
+}
+async function loadTasks(){
+ try{
+  const r=await fetch('/tasks',{cache:'no-store'});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  const data=await r.json();
+  if(!Array.isArray(data)||!data.length)throw Error('题库为空或返回格式无效');
+  tasksList=data;tasksReady=true;
+  if(!selectedTaskId){const defId=state?.default_task;selectedTaskId=taskById(defId)?defId:tasksList[0].id;}
+  else if(!taskById(selectedTaskId))selectedTaskId=tasksList[0].id;
+  taskErr='';syncErrors();render();if($('#taskModal').open)renderModalList();return true;
+ }catch(e){
+  tasksReady=false;taskErr='题库加载失败（'+(e?.message||'网络异常')+'），已禁止开赛且不会改用默认题。';
+  syncErrors();render();$('#go').disabled=true;if($('#taskModal').open)renderModalList();return false;
+ }
+}
+function renderPickerBar(selTask,curTask,run,busy){
+ $('#taskPickBtn').disabled=!!busy;
+ if(busy&&$('#taskModal').open)$('#taskModal').close();
+ if(!run){
+  $('#pickRole').textContent='下轮题（未开赛）';
+  $('#pickInfo').textContent=selTask?'已选上方赛题，点「题库选题」可更换':'题库未就绪，暂不可开赛';
+  return;
+ }
+ $('#pickRole').textContent='下轮设置';
+ if(!selTask){$('#pickInfo').textContent='题库未就绪';return;}
+ $('#pickInfo').textContent=(curTask&&selTask.id===curTask.id)
+  ?('与本轮相同 · 时限 '+minsec(selTask.limit)+'，可改选')
+  :(selTask.title+' · '+taskDiffText(selTask)+' · 时限 '+minsec(selTask.limit));
+}
+function openTaskModal(){
+ if(state?.busy)return;
+ modalTaskId=selectedTaskId||sortedTasks()[0]?.id||null;
+ briefErr='';briefForId=null;$('#taskModal').classList.remove('brief-open');$('#taskSearch').value='';renderDiffOptions();
+ $('#taskDiffFilter').value='';$('#taskBriefTitle').textContent='完整题面预览';
+ $('#taskBriefPre').textContent=BRIEF_HINT;
+ if(!$('#taskModal').open)$('#taskModal').showModal();
+ renderModalList();
+ if(!tasksReady)loadTasks();
+}
+function renderDiffOptions(){
+ const seen=new Map();
+ for(const t of sortedTasks())if(!seen.has(t.difficulty))seen.set(t.difficulty,t.level||'');
+ const sel=$('#taskDiffFilter'),cur=sel.value;
+ sel.replaceChildren(new Option('全部难度',''),...[...seen.entries()].map(([d,lv])=>new Option(lv?d+' '+lv:d,d)));
+ sel.value=seen.has(cur)?cur:'';
+}
+function modalFiltered(){
+ const q=$('#taskSearch').value.trim().toLowerCase(),d=$('#taskDiffFilter').value;
+ return sortedTasks().filter(t=>(!d||t.difficulty===d)&&(!q||t.title.toLowerCase().includes(q)||String(t.summary||'').toLowerCase().includes(q)));
+}
+function updateModalError(){
+ const msg=briefErr||(!tasksReady?(taskErr||'题库未加载成功，请稍后重试'):'');
+ $('#taskModalError').hidden=!msg;$('#taskModalError').textContent=msg;
+}
+function clearBriefPreview(msg){
+ briefSeq++;briefForId=null;briefErr='';$('#taskModal').classList.remove('brief-open');
+ $('#taskBriefTitle').textContent='完整题面预览';
+ $('#taskBriefPre').textContent=msg||BRIEF_HINT;
+ updateModalError();
+}
+function syncModalConfirmUI(){
+ const list=modalFiltered(),chosen=taskById(modalTaskId);
+ const ok=tasksReady&&!state?.busy&&!!chosen&&list.some(t=>t.id===modalTaskId);
+ $('#taskConfirm').disabled=!ok;
+ const hint=$('#taskChosenHint');
+ if(!tasksReady)hint.textContent='题库未就绪，暂不可确认';
+ else if(!list.length)hint.textContent='当前筛选无题目，请调整筛选后选用';
+ else if(!ok)hint.textContent='当前选中的题不在筛选结果中，请点可见题目的「选用」';
+ else hint.textContent='已选中：'+chosen.title+'（'+taskDiffText(chosen)+'）';
+ $('#taskPickCount').textContent='显示 '+list.length+' / '+tasksList.length+' 道';
+}
+function renderModalList(){
+ briefErr='';
+ const list=modalFiltered(),visIds=new Set(list.map(t=>t.id));
+ if(briefForId&&!visIds.has(briefForId))clearBriefPreview('预览的题面不在当前筛选结果中，已清空；请重新查看可见题目的题面。');
+ else updateModalError();
+ syncModalConfirmUI();
+ if(!list.length){$('#taskList').innerHTML='<p class="muted" style="padding:8px 2px">没有符合筛选或搜索条件的题目。</p>';return;}
+ $('#taskList').innerHTML=list.map(t=>{
+  const on=t.id===modalTaskId;
+  return '<div class="task-opt'+(on?' sel':'')+'" data-task-id="'+esc(t.id)+'"><input type="radio" class="task-radio" name="taskPickRadio" aria-label="选择 '+esc(t.title)+'"'+(on?' checked':'')+'><div class="body"><div><b>'+esc(t.title)+'</b> <span class="pill ok">'+esc(taskDiffText(t))+'</span></div><div class="task-meta">时限 '+esc(taskTimeText(t))+' · '+esc(t.parts)+' 件 / '+esc(t.nets)+' 网</div><small>'+esc(t.summary)+'</small></div><div class="acts"><button type="button" class="mini task-brief-btn">查看完整题面</button><button type="button" class="mini task-use-btn">选用</button></div></div>';
+ }).join('');
+}
+function syncModalSelection(){
+ $('#taskList').querySelectorAll('.task-opt').forEach(row=>{
+  const on=row.dataset.taskId===modalTaskId;
+  row.classList.toggle('sel',on);row.querySelector('.task-radio').checked=on;
+ });
+ syncModalConfirmUI();
+}
+async function showTaskBrief(t){
+ const seq=++briefSeq;briefForId=t.id;briefErr='';updateModalError();
+ $('#taskBriefTitle').textContent=t.title+' · 完整题面';
+ $('#taskBriefPre').textContent='正在读取题面…';
+ try{
+  const r=await fetch('/brief?task_id='+encodeURIComponent(t.id),{cache:'no-store'});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  const txt=await r.text();
+  if(seq!==briefSeq||briefForId!==t.id)return;
+  $('#taskModal').classList.add('brief-open');$('#taskBriefPre').textContent=txt;
+ }catch(e){
+  if(seq!==briefSeq||briefForId!==t.id)return;
+  briefErr='题面加载失败（'+(e?.message||'网络异常')+'），请重试。';$('#taskModal').classList.remove('brief-open');
+  updateModalError();$('#taskBriefPre').textContent='';
+ }
+}
+$('#taskList').addEventListener('click',e=>{
+ const row=e.target.closest('.task-opt');if(!row)return;
+ const t=taskById(row.dataset.taskId);if(!t)return;
+ if(e.target.closest('.task-brief-btn')){showTaskBrief(t);return;}
+ if(e.target.closest('.task-use-btn')||e.target.closest('.task-radio')||!e.target.closest('button')){modalTaskId=t.id;syncModalSelection();}
+});
+$('#taskList').addEventListener('change',e=>{
+ if(e.target.classList.contains('task-radio')&&e.target.checked){modalTaskId=e.target.closest('.task-opt').dataset.taskId;syncModalSelection();}
+});
+$('#taskDiffFilter').onchange=renderModalList;
+$('#taskSearch').oninput=renderModalList;
+$('#taskConfirm').onclick=()=>{
+ const list=modalFiltered(),chosen=taskById(modalTaskId);
+ if(state?.busy||!tasksReady||!chosen||!list.some(t=>t.id===modalTaskId)){
+  syncModalConfirmUI();
+  briefErr=!list.length?'当前筛选没有可确认的题目，请先调整筛选或搜索条件。':'所选题目不在当前筛选结果中，请点击当前可见题目的「选用」后再确认。';
+  updateModalError();return;
+ }
+ selectedTaskId=modalTaskId;taskErr='';syncErrors();$('#taskModal').close();render();
+};
+$('#taskCancel').onclick=$('#taskClose').onclick=()=>$('#taskModal').close();
+$('#taskModal').addEventListener('close',()=>{$('#taskPickBtn').focus();});
+$('#taskModal').addEventListener('click',e=>{
+ if(e.target!==$('#taskModal'))return;
+ const r=e.target.getBoundingClientRect();
+ if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)$('#taskModal').close();
+});
+$('#taskPickBtn').onclick=openTaskModal;
+$('#taskRetry').onclick=()=>loadTasks();
+$('#go').onclick=()=>{if(state?.busy){if(confirm('停止本轮所有任务并保留已保存的工程？'))action('stop')}else action('start')};
 $('#close').onclick=()=>action('close');
-$('#brief').onclick=async()=>{$('#modal pre').textContent=await(await fetch('/brief')).text();$('#modal').showModal()};
+$('#brief').onclick=async()=>{
+ $('#modal pre').textContent='正在读取题面…';$('#modal').showModal();
+ try{
+  const tid=selectedTaskId||state?.task?.id;
+  if(!state?.run&&!tid)throw Error('题库未就绪');
+  $('#modal h2').textContent=((state?.run?state.task:taskById(tid))?.title)||'赛题详情';
+  const r=await fetch(state?.run?'/brief':'/brief?task_id='+encodeURIComponent(tid),{cache:'no-store'});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  $('#modal pre').textContent=await r.text();
+ }catch(e){$('#modal pre').textContent='题面加载失败：'+(e?.message||'网络异常');}
+};
 document.querySelectorAll('#mode button').forEach(b=>b.onclick=()=>{mode=b.dataset.k;$('#mode .on').classList.remove('on');b.classList.add('on');render()});
 async function loadHistory(){
  if(closed)return;
  try{const r=await fetch('/history');if(!r.ok)throw Error();history=await r.json();renderHistory()}catch{$('#histFoot').textContent='战绩加载失败，请确认本地服务正在运行。'}
 }
+const taskCell=(title,tid,tv,diff,lv)=>'<td class="wrap" style="min-width:150px"><b>'+esc(title||tid)+'</b><br><small class="muted">v'+esc(tv)+' · '+esc(diff||'—')+(lv?' '+esc(lv):'')+'</small></td>';
+function syncHistoryFilters(){
+ const tSel=$('#histTaskFilter'),dSel=$('#histDiffFilter'),tv=tSel.value,dv=dSel.value;
+ const seenT=new Map();
+ for(const t of sortedTasks())seenT.set(String(t.id),t.title||String(t.id));
+ for(const r of history.rounds){const k=String(r.task_id);if(r.task_id!==null&&r.task_id!==undefined&&!seenT.has(k))seenT.set(k,r.task_title||k);}
+ tSel.replaceChildren(new Option('全部赛题',''),...[...seenT.entries()].map(([id,title])=>new Option(title,id)));
+ tSel.value=seenT.has(tv)?tv:'';
+ const seenD=new Set();
+ for(const t of sortedTasks())if(t.difficulty)seenD.add(t.difficulty);
+ for(const r of history.rounds)if(r.task_difficulty)seenD.add(r.task_difficulty);
+ dSel.replaceChildren(new Option('全部难度',''),...[...seenD].map(d=>new Option(d,d)));
+ dSel.value=seenD.has(dv)?dv:'';
+}
+function filteredTotals(rounds){
+ const T={input:0,cached:0,output:0,cost:null,cost_lanes:0,unpriced_lanes:0,unmetered_lanes:0,cache_hit:null};
+ let costSum=0;
+ for(const r of rounds)for(const v of r.lanes){
+  const t=v.tokens;
+  if(t){T.input+=t.input;T.cached+=t.cached;T.output+=t.output;if(v.cost!==null&&v.cost!==undefined){costSum+=v.cost;T.cost_lanes++}else T.unpriced_lanes++}
+  else T.unmetered_lanes++;
+ }
+ if(T.cost_lanes)T.cost=Math.round(costSum*10000)/10000;
+ T.cache_hit=T.input?Math.round(T.cached/T.input*10000)/10000:null;
+ return T;
+}
 function renderHistory(){
  if(!history)return;
- const cur=history.pricing?.currency||'¥',T=history.totals;
+ syncHistoryFilters();
+ const tf=$('#histTaskFilter').value,df=$('#histDiffFilter').value;
+ const srows=history.stats.filter(s=>(!tf||String(s.task_id)===tf)&&(!df||String(s.task_difficulty||'')===df));
+ const rrows=history.rounds.filter(r=>(!tf||String(r.task_id)===tf)&&(!df||String(r.task_difficulty||'')===df));
+ const cur=history.pricing?.currency||'¥',T=filteredTotals(rrows);
  $('#histTotals').innerHTML=
   '<div><span class="muted">累计输入 Token</span><strong title="'+T.input.toLocaleString()+'">'+fmtTok(T.input)+'</strong><small class="muted">其中缓存 '+fmtTok(T.cached)+'</small></div>'+
   '<div><span class="muted">累计输出 Token</span><strong title="'+T.output.toLocaleString()+'">'+fmtTok(T.output)+'</strong><small class="muted">输入+输出 '+fmtTok(T.input+T.output)+'</small></div>'+
   '<div><span class="muted">整体缓存命中率</span><strong>'+pct(T.cache_hit)+'</strong><small class="muted">缓存输入 / 总输入</small></div>'+
   '<div><span class="muted">累计估算成本（'+esc(cur)+'）</span><strong>'+(T.cost===null?'未设单价':esc(cur)+T.cost.toFixed(4))+'</strong><small class="muted">'+[T.unpriced_lanes?T.unpriced_lanes+' 条未设单价':'',T.unmetered_lanes?T.unmetered_lanes+' 条无用量':''].filter(Boolean).join(' · ')||( '已覆盖全部 '+T.rounds+' 轮记录')+'</small></div>';
- $('#statsTable').innerHTML='<thead><tr><th>模型 / 档位</th><th>胜-负-平</th><th>胜率</th><th>通过率</th><th>通过作品中位分</th><th>用时中位数</th><th>超时 / 异常率</th><th>平均 Token</th><th>累计估算成本</th></tr></thead><tbody>'+
-  (history.stats.length?history.stats.map(s=>{
+ $('#statsTable').innerHTML='<thead><tr><th>赛题</th><th>模型 / 档位</th><th>胜-负-平</th><th>胜率</th><th>通过率</th><th>通过作品中位分</th><th>用时中位数</th><th>超时 / 异常率</th><th>平均 Token</th><th>累计估算成本</th></tr></thead><tbody>'+
+  (srows.length?srows.map(s=>{
    const avgTitle='平均输入 '+(s.avg_input??'—')+' / 平均输出 '+(s.avg_output??'—')+'\n缓存命中率 '+pct(s.cache_hit);
    const costTitle='平均每次 '+(s.avg_cost===null?'—':cur+Number(s.avg_cost).toFixed(4))+'；已计价 '+s.cost_lanes+' 条、未设单价 '+s.unpriced_lanes+' 条、无用量 '+s.unmetered_lanes+' 条';
    const medTitle='通过作品样本 '+s.passes+' 个；出场席位平均分 '+(s.avg_score??'—')+'、最高分 '+(s.best_score??'—')+'。同版本（赛题 v'+s.task_version+' / 评分 v'+s.score_version+'）内比较。';
    const rateTitle='超时 '+s.timeouts+' 席、异常 '+s.errors+' 席，分母均为出场席位 '+s.rounds+' 个';
-   return '<tr><td class="wrap" style="min-width:180px"><b>'+esc(s.name)+'</b> <span class="pill mut">'+esc(s.effort)+'</span><br><code style="font-size:11px">'+esc(s.model)+'</code></td>'+
+   return '<tr>'+taskCell(s.task_title,s.task_id,s.task_version,s.task_difficulty,s.task_level)+'<td class="wrap" style="min-width:180px"><b>'+esc(s.name)+'</b> <span class="pill mut">'+esc(s.effort)+'</span><br><code style="font-size:11px">'+esc(s.model)+'</code></td>'+
     '<td title="正式对局（计入胜负）'+s.games+' 场；总出场席位 '+s.rounds+' 个；有效工程席位（正常交卷且复核完整）'+s.valid_lanes+' 个"><b>'+s.wins+'-'+s.losses+'-'+s.draws+'</b><br><small class="muted">出场 '+s.rounds+' · 有效 '+s.valid_lanes+'</small></td>'+
     '<td title="胜场 / 正式胜-负-平之和（共 '+s.games+' 场）；无正式对局显示 —">'+pct(s.win_rate)+'</td>'+
     '<td title="通过席位 / 有效工程席位（含双失败与镜像）；分母为零显示 —"><b>'+pct(s.pass_rate)+'</b><br><small class="muted">'+s.passes+'/'+s.valid_lanes+'</small></td>'+
@@ -193,7 +458,7 @@ function renderHistory(){
     '<td title="'+esc(medTitle)+'">'+(s.median_seconds===null||s.median_seconds===undefined?'—':minsec(s.median_seconds)+(s.passes?'<br><small class="muted">(n='+s.passes+')</small>':''))+'</td>'+
     '<td title="'+esc(rateTitle)+'">'+pct(s.timeout_rate)+'<br><small class="muted">异常 '+pct(s.error_rate)+'</small></td>'+
     '<td title="'+esc(avgTitle)+'">'+(s.avg_total===null?'—':fmtTok(s.avg_total))+'</td><td title="'+esc(costTitle)+'">'+(s.total_cost===null?(s.unpriced_lanes?'<button type="button" class="linkbtn price-open">未设单价</button>':'—'):esc(cur)+s.total_cost.toFixed(4))+'</td></tr>';
-  }).join(''):'<tr><td colspan="9" class="muted">暂无已保存的比赛记录，开赛交卷后自动生成战绩。</td></tr>')+'</tbody>';
+  }).join(''):'<tr><td colspan="10" class="muted">'+(tf||df?'当前筛选条件下暂无榜单记录。':'暂无已保存的比赛记录，开赛交卷后自动生成战绩。')+'</td></tr>')+'</tbody>';
  const tcell=(v,side)=>{
   const t=v.tokens,txt=t?fmtTok(t.total):'—',tip=t?side+' 输入 '+t.input.toLocaleString()+' / 输出 '+t.output.toLocaleString():side+' 无 Token 上报';
   return '<div>'+side+' <b title="'+tip+'">'+txt+'</b></div>';
@@ -202,17 +467,17 @@ function renderHistory(){
   const nm=state?.models?.[v.model]?.name||v.model;
   return '<td class="wrap" style="min-width:190px" title="'+esc(groupText(v.groups))+'"><div><b>'+(hasScore(v)?v.score:'—')+'</b><span class="muted"> /100</span> '+gatePill(v,'硬门槛过')+(v.status!=='已交卷'?' <span class="pill mut">'+esc(v.status)+'</span>':'')+'</div><div class="muted" style="font-size:11px;margin-top:3px">'+esc(nm)+' · '+esc(v.effort)+'</div></td>';
  };
- $('#historyTable').innerHTML='<thead><tr><th>轮次</th><th>A 组</th><th>B 组</th><th>结果</th><th>总 Token</th><th>估算成本</th><th>用时</th><th>文件</th></tr></thead><tbody>'+
-  (history.rounds.length?history.rounds.map(r=>{
+ $('#historyTable').innerHTML='<thead><tr><th>轮次</th><th>赛题</th><th>A 组</th><th>B 组</th><th>结果</th><th>总 Token</th><th>估算成本</th><th>用时</th><th>文件</th></tr></thead><tbody>'+
+  (rrows.length?rrows.map(r=>{
    const id=r.run,a=r.lanes[0],b=r.lanes[1];
    const label=id.length>=15?id.slice(0,4)+'-'+id.slice(4,6)+'-'+id.slice(6,8)+' '+id.slice(9,11)+':'+id.slice(11,13)+':'+id.slice(13,15):id;
    const wtxt=r.winner==='A'?'A 胜':r.winner==='B'?'B 胜':r.winner==='tie'?'平局':'—';
-   return '<tr><td title="'+esc(id)+'">'+esc(label)+'</td>'+lcell(a)+lcell(b)+
+   return '<tr><td title="'+esc(id)+'">'+esc(label)+'</td>'+taskCell(r.task_title,r.task_id,r.task_version,r.task_difficulty,r.task_level)+lcell(a)+lcell(b)+
     '<td class="wrap" style="min-width:190px" title="'+esc(r.note)+'"><b>'+wtxt+'</b> <span class="pill '+(r.counted?'ok':'mut')+'">'+(r.counted?'计入战绩':'不计战绩')+'</span><div class="muted" style="font-size:11px;margin-top:3px">'+esc(r.note)+'</div>'+(r.legacy?'<div class="muted" style="font-size:11px;margin-top:2px">按新版胜负规则复盘</div>':'')+'</td>'+
     '<td>'+tcell(a,'A')+tcell(b,'B')+'</td><td><div>A '+costHtml(a.cost,a.tokens,cur)+'</div><div>B '+costHtml(b.cost,b.tokens,cur)+'</div></td>'+
     '<td>'+minsec(a.seconds)+' / '+minsec(b.seconds)+'</td><td style="white-space:nowrap"><a class="tbl-link" href="/files/'+esc(id)+'/" target="_blank" rel="noopener">文件</a><a class="tbl-link" title="自动规则评分报告（自动评审.md）" href="/files/'+esc(id)+'/'+encodeURIComponent('自动评审.md')+'" target="_blank" rel="noopener">自动</a>'+(r.manual?'<a class="tbl-link" title="人工评审记录（赛后评审.md）" href="/files/'+esc(id)+'/'+encodeURIComponent('赛后评审.md')+'" target="_blank" rel="noopener">人工</a>':'')+'</td></tr>';
-  }).join(''):'<tr><td colspan="8" class="muted">暂无历史轮次。运行一轮后 results.json 与赛后评审.md 会保存在 Runs 下。</td></tr>')+'</tbody>';
- $('#histFoot').textContent='共收录 '+history.rounds.length+' 轮结果（新→旧）。悬停分数可查看五大类小计；「自动」查看逐项自动评分（自动评审.md），「人工」（如有）查看人工评审记录（赛后评审.md）。';
+  }).join(''):'<tr><td colspan="9" class="muted">'+(tf||df?'当前筛选条件下暂无历史轮次。':'暂无历史轮次。运行一轮后 results.json 与赛后评审.md 会保存在 Runs 下。')+'</td></tr>')+'</tbody>';
+ $('#histFoot').textContent=(tf||df?('筛选后显示 '+rrows.length+' / '+history.rounds.length+' 轮、榜单 '+srows.length+' / '+history.stats.length+' 组，上方汇总已按同一筛选范围重算。'):('共收录 '+rrows.length+' 轮结果（新→旧）。'))+'悬停分数可查看五大类小计；「自动」查看逐项自动评分（自动评审.md），「人工」（如有）查看人工评审记录。';
 }
 function showScore(i){
  const s=state?.lanes?.[i];if(!s)return;
@@ -263,6 +528,9 @@ async function savePrice(){
 $('#priceBtn').onclick=openPrice;
 $('#histRefresh').onclick=loadHistory;
 $('#priceSave').onclick=savePrice;
+$('#histTaskFilter').onchange=renderHistory;
+$('#histDiffFilter').onchange=renderHistory;
+$('#histResetFilter').onclick=()=>{$('#histTaskFilter').value='';$('#histDiffFilter').value='';renderHistory()};
 document.addEventListener('click',e=>{if(e.target.closest('.price-open'))openPrice()});
-poll();loadHistory();setInterval(poll,1500);
+loadTasks();poll();loadHistory();setInterval(poll,1500);
 </script></body></html>
