@@ -10,7 +10,7 @@
 python -B src/arena.py
 ```
 
-打开 [本机竞技场](http://127.0.0.1:17851/)，分别选择 A、B 的模型和思考强度。点击「同时开赛」或「再赛一轮」才会访问模型服务、消耗模型额度。每次比赛单独写到本项目的 `Runs/` 下，Git 忽略该目录；每轮交卷后自动生成 `results.json` 与 `自动评审.md`（人工撰写的 `赛后评审.md` 不会被覆盖）。重启后自动显示最近一次保存的结果（旧记录会自动补算评分）。点页面「Token 单价设置」配置每 1M Token 的输入/缓存/输出费率（存于本机 `pricing.json`，已被 Git 忽略），历史成本随即重算。「本轮文件」可在浏览器中查看报告或下载工程文件。比赛规则、评分细则、战绩口径和 Token 统计说明见 [使用说明](使用说明.md)。
+打开 [本机竞技场](http://127.0.0.1:17851/)，可在顶部「题库选题」选择五灯流水板（默认，限时 45 分钟）、LED 指示板（15 分钟）或 555 单灯指示板（25 分钟），确认选题不会启动比赛，再分别选择 A、B 的模型和思考强度。点击「同时开赛」或「再赛一轮」才会访问模型服务、消耗模型额度。每次比赛单独写到本项目的 `Runs/` 下，Git 忽略该目录；每轮交卷后自动生成 `results.json` 与 `自动评审.md`（人工撰写的 `赛后评审.md` 不会被覆盖）。重启后自动显示最近一次保存的结果（旧记录会自动补算评分）。点页面「Token 单价设置」配置每 1M Token 的输入/缓存/输出费率（存于本机 `pricing.json`，已被 Git 忽略），历史成本随即重算。「本轮文件」可在浏览器中查看报告或下载工程文件。比赛规则、评分细则、战绩口径和 Token 统计说明见 [使用说明](使用说明.md)。
 
 同一端口只运行一个实例。修改 Python 后，先在空闲时点击「关闭服务」，再从此目录启动。修改页面后刷新浏览器即可。
 
@@ -28,10 +28,10 @@ python -B src/arena.py
 
 ```text
 ├─ Start.cmd            # 一键启动入口（根目录双击）
-├─ src/                 # 后端与裁判：arena.py（服务/赛程）、judge.py（评分）、verify.py（路径校验）
+├─ src/                 # 后端与裁判：arena.py（服务/赛程）、tasks.py（赛题与裁判注册表）、judge.py（五灯 V1）、judge_circuit.py（LED/555 两题评分）、verify.py（路径校验）
 ├─ web/                 # 前端页面：index.html、files.html
-├─ task/                # 赛题显示信息 task.json、题面 brief.txt、初始工程 Starter/
-├─ tests/               # 离线测试：test_arena.py、test_judge.py
+├─ task/                # 默认五灯板（task.json、brief.txt、Starter/）及新题子目录 led-indicator/、timer-led/
+├─ tests/               # 离线测试：test_arena.py、test_judge.py、test_judge_v3.py、test_tasks.py、test_multi_task.py
 ├─ Runs/                # 比赛输出目录（本地生成，Git 忽略）
 └─ pricing.json         # 本机 Token 单价配置（本地生成，Git 忽略）
 ```
@@ -40,14 +40,19 @@ python -B src/arena.py
 
 | 修改内容 | 入口 |
 | --- | --- |
-| 模型设置、进度和图纸预览 | `web/index.html` |
+| 模型设置、题库选题、分题战绩筛选、进度与图纸预览 | `web/index.html` |
 | 本轮文件页 | `web/files.html` |
 | 模型目录、文件与工具白名单、定时、双路进程、Token 统计、历史战绩、单价配置与本地 HTTP 接口 | `src/arena.py` |
-| 赛题名称与摘要（重启服务后生效） | `task/task.json` |
+| 默认题名称与摘要（重启及新轮生效，进行/显示中轮次读快照） | `task/task.json` |
+| 赛题注册、定义与三件套校验、公开元数据、唯一裁判注册表 `JUDGES` | `src/tasks.py` |
 | 参赛提示和初始工程 | `task/brief.txt`、`task/Starter/` |
 | 引脚网络、器件规则、预览导出、ERC/DRC 和 100 分制自动评分 | `src/judge.py` |
 | 后台 KiCad 版本与工程路径校验 | `src/verify.py` |
 | 离线网表判定与自动评分回归测试 | `python -B tests/test_judge.py` |
 | 本机参赛参数、文件、单价、Token 与历史战绩接口测试（不调用模型） | `python -B tests/test_arena.py` |
+| 赛题注册校验与 `/tasks`、`/brief`、`/state.task` 接口测试（不调用模型） | `python -B tests/test_tasks.py` |
+| 多题开赛、赛程/裁判参数化、白名单、历史分组与重启恢复测试（模拟进程，不调用模型） | `python -B tests/test_multi_task.py` |
+| 题库选题弹窗、分题战绩筛选、手机/键盘/XSS/断网保护 Chromium 离线测试（不调用模型） | `python -B tests/test_web_v3.py` |
+| 新题正反网表、极性/无极性互换、满分/空板/扣分与陈旧证据防护测试 | `python -B tests/test_judge_v3.py` |
 
-模型与档位来自 Codex 配置的 `model_catalog_json`，更新目录后重启竞技场并刷新页面。修改赛题时同步更新器件及网络判定、初始工程、测试数据和页面计数。原理图及 PCB 文件主名当前为 `Chase`。修改时限时一并更新 `LIMIT` 和赛题说明。
+模型与档位来自 Codex 配置的 `model_catalog_json`，更新目录后重启竞技场并刷新页面。题库现有三题：默认 `led-chaser`（工程 `Chase`，2700 秒）、`led-indicator`（工程 `Indicator`，900 秒，3 件 3 网）和 `timer-led`（工程 `Timer`，1500 秒，9 件 7 网）；各题时限、工程主名与裁判键集中定义在 `src/tasks.py`，裁判实现集中在 `tasks.JUDGES`。`POST /start` 支持旧数组（默认题）和 `{task_id, lanes}`；页面顶部「题库选题」弹窗可选择任意已注册题目，确认选题不启动比赛，点击开赛才提交 `{task_id, lanes}`；历史战绩支持按题与难度筛选。详见 [使用说明](使用说明.md) 的题库与评分口径。
