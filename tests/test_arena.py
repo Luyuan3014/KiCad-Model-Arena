@@ -8,7 +8,7 @@ from urllib.parse import quote
 import sys
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'src'))
-import arena
+import arena, judge
 
 def request(path,body=None,auth=True):
     conn=HTTPConnection(server.address,timeout=5)
@@ -43,13 +43,9 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             assert request('/start',json.dumps(bad))[0]==400
         assert not runs.exists()
         assert json.loads(request('/state')[1])['task']==arena.TASK and arena.TASK['title']
-        with patch.object(arena,'ROOT',Path(tmp)):
-            spec=Path(tmp)/'task'/'task.json'
-            spec.parent.mkdir()
-            spec.write_text(json.dumps(dict(title='测试题',summary='题目摘要',private='hidden')),encoding='utf-8')
-            assert arena.task_display()==dict(title='测试题',summary='题目摘要')
-            spec.write_text('{}',encoding='utf-8')
-            with patch('sys.stderr',io.StringIO()):assert arena.task_display() is None
+        assert not hasattr(arena,'task_display')
+        assert arena.TASK['id']=='led-chaser' and (arena.TASK['limit'],arena.TASK['parts'],arena.TASK['nets'])==(2700,20,17)
+        assert not {'brief_path','starter_dir','judge','root'} & set(arena.TASK)
         assert json.loads(request('/state')[1])['outcome'] is None
         assert request('/start',json.dumps(choices))[0]==200
         assert request('/start',json.dumps(choices))[0]==409
@@ -301,16 +297,16 @@ def run_lane_case(audit_ok,score_ok=True):
         def fake_popen(*a,**k):
             # First Popen in lane() is KiCad api-server, second is codex CLI.
             p=_FakePipe(None if not made else 0);made.append(p);return p
-        def _audit(cli,folder,review,state):
+        def _audit(cli,folder,review,state,project='Chase'):
             if not audit_ok:raise RuntimeError('audit interrupted')
             state.update(passed=True,erc=0,drc=0,open=0,parity=0,bom=True,wiring=True)
-        def _score(*a):
+        def _score(*a,**kw):
             if not score_ok:raise RuntimeError('score broken')
             return 96,[dict(group='验证',name='ERC',got=4,max=4,ok=True,note='ok')]
         with patch.multiple(arena,run_dir=base,lanes=[s,b]), patch('shutil.copytree'), patch('subprocess.run'), \
              patch('os.listdir',side_effect=lambda d:[str(base/'A'/'api.sock')]), patch.object(arena.subprocess,'Popen',side_effect=fake_popen), \
              patch.object(arena,'render_loop',lambda *a:None), patch.object(arena,'consume',lambda p,st,r:st.update(calls=3)), \
-             patch.object(arena,'audit',_audit), patch.object(arena,'score_design',_score), patch.object(arena,'kill',lambda p:None):
+             patch.object(judge,'audit',_audit), patch.object(judge,'score',_score), patch.object(arena,'kill',lambda p:None):
             arena.lane(0,SimpleNamespace(wait=lambda timeout=None:0,abort=lambda:None))
         return s
 
@@ -455,12 +451,12 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         fake_detail=[dict(group='验证',name='ERC',got=4,max=4,ok=True,note='补算')]
         for bad in (True,101,-1):
             calls=[]
-            def fake_score(*a):
+            def fake_score(*a,**kw):
                 calls.append(a)
                 return 99,fake_detail
             pair=[lane_rec(mA,80,True,score_detail=[]),lane_rec(mB,70,False)]
             pair[0]['score']=bad
-            with patch.object(arena,'score_design',side_effect=fake_score):
+            with patch.object(judge,'score',side_effect=fake_score):
                 st,h,r,rep=isolated_outcome(next_rid(),pair)
             assert not calls, (bad,'invalid explicit score was recomputed',len(calls))
             for o in (st['outcome'],r):
@@ -476,7 +472,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         # A valid legacy score without detail keeps its original score.
         calls=[]
         pair=[lane_rec(mA,80,True,score_detail=[]),lane_rec(mB,70,False)]
-        with patch.object(arena,'score_design',side_effect=fake_score):
+        with patch.object(judge,'score',side_effect=fake_score):
             st,h,r,_=isolated_outcome(next_rid(),pair)
         assert not calls and arena.lanes[0]['score']==80 and arena.lanes[0]['score_detail']==[]
         assert st['lanes'][0]['score']==80 and r['lanes'][0]['score']==80
@@ -487,10 +483,70 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         # Truly missing legacy score still falls back to score_design.
         missing=lane_rec(mA,0,True)
         for k in ('score','score_detail','audit_status'):missing.pop(k)
-        with patch.object(arena,'score_design',side_effect=fake_score):
+        with patch.object(judge,'score',side_effect=fake_score):
             st,h,r,_=isolated_outcome(next_rid(),[missing,lane_rec(mB,70,False)])
         assert calls and arena.lanes[0]['score']==99 and st['lanes'][0]['score']==99 and r['lanes'][0]['score']==99
         assert st['outcome']['reason']=='only_pass' and st['outcome']['winner']=='A'
+
+        # R1 recovery regression: pass the pair restored by latest() into report and history_lane.
+        for bad in (True,101,-1):
+            bad_a=lane_rec(mA,80,True,score_detail=[])
+            bad_a.update(status='已交卷',passed=True,audit_status='complete',score=bad)
+            shutil.rmtree(runs2);runs2.mkdir()
+            arena.score_cache.clear()
+            folder=put_round(next_rid(),[bad_a,lane_rec(mB,70,False)])
+            raw=(folder/'results.json').read_bytes()
+            calls=[]
+            with patch.object(judge,'score',side_effect=fake_score):
+                rec_dir,rec_pair=arena.latest()
+                assert rec_dir==folder and not calls
+                saved_dir,saved_lanes=arena.run_dir,arena.lanes
+                arena.run_dir,arena.lanes=rec_dir,rec_pair
+                try:
+                    st=json.loads(request('/state')[1])
+                    hl=arena.history_lane(rec_dir,'A',rec_pair[0],arena.load_pricing())
+                    arena.write_report(rec_dir,rec_pair)
+                    h=json.loads(request('/history')[1])
+                finally:
+                    arena.run_dir,arena.lanes=saved_dir,saved_lanes
+            assert not calls, (bad,'recovered invalid explicit score was recomputed',len(calls))
+            assert hl['score'] is None and hl['audit_status']!='complete'
+            assert st['lanes'][0]['score'] is None and st['lanes'][0]['audit_status']!='complete'
+            assert (st['outcome']['reason'],st['outcome']['winner'],st['outcome']['counted'])==('unverified',None,False)
+            rep=(folder/'自动评审.md').read_text('utf-8')
+            assert 'reason=unverified' in rep and 'A 组胜' not in rep and st['outcome']['note'] in rep
+            a_row=next(line for line in rep.splitlines() if line.startswith('| A |'))
+            assert '| 未确认 |' in a_row and f'| {bad} |' not in a_row
+            r=next(x for x in h['rounds'] if x['run']==folder.name)
+            assert (r['reason'],r['winner'],r['counted'])==('unverified',None,False) and r['lanes'][0]['score'] is None
+            stats={(s['model'],s['effort']):s for s in h['stats']}
+            for key in ((mA,'high'),(mB,'high')):
+                sa=stats[key]
+                assert (sa['wins'],sa['losses'],sa['draws'],sa['games'])==(0,0,0,0) and sa['win_rate'] is None
+            assert stats[(mA,'high')]['valid_lanes']==0 and stats[(mA,'high')]['passes']==0 and stats[(mA,'high')]['pass_rate'] is None
+            assert (folder/'results.json').read_bytes()==raw
+
+        # Recovered legacy lanes truly missing score (or null) still keep one V1 recompute.
+        for mode in ('missing',None):
+            legacy_a=lane_rec(mA,0,True)
+            legacy_a.pop('audit_status')
+            legacy_a.pop('score_detail',None)
+            if mode=='missing':legacy_a.pop('score',None)
+            else:legacy_a['score']=None
+            shutil.rmtree(runs2);runs2.mkdir()
+            arena.score_cache.clear()
+            folder=put_round(next_rid(),[legacy_a,lane_rec(mB,70,False)])
+            raw=(folder/'results.json').read_bytes()
+            calls=[]
+            with patch.object(judge,'score',side_effect=fake_score):
+                rec_dir,rec_pair=arena.latest()
+                assert rec_pair[0]['score']==99 and len(calls)==1
+                hl=arena.history_lane(rec_dir,'A',rec_pair[0],arena.load_pricing())
+                arena.write_report(rec_dir,rec_pair)
+            assert len(calls)==1 and hl['score']==99 and hl['audit_status']=='complete'
+            rep=(folder/'自动评审.md').read_text('utf-8')
+            assert 'reason=only_pass' in rep and 'A 组胜' in rep
+            assert (folder/'results.json').read_bytes()==raw
 
         # R2: only a missing audit_status field may be inferred from legacy evidence.
         for bad_st in ('interrupted',None,123):
@@ -551,7 +607,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
         # A restored unfinished record is pending (never reported as a finished non-submission).
         prog=lane_rec(mA,None,False,status='自定义未列举阶段',audit_status='pending')
-        with patch.object(arena,'score_design',return_value=(99,fake_detail)):
+        with patch.object(judge,'score',return_value=(99,fake_detail)):
             st,h,r,rep=isolated_outcome(next_rid(),[prog,lane_rec(mB,70,False)])
         assert st['outcome'] is None
         assert r['reason']=='pending' and r['winner'] is None and r['counted'] is False

@@ -67,22 +67,13 @@ def command(folder,model,effort):
 
 import webbrowser, psutil, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from judge import audit,preview,netlist,score as score_design,GROUP_MAX
+from judge import GROUP_MAX
 from datetime import datetime
-from urllib.parse import urlsplit, unquote
+from urllib.parse import urlsplit, unquote, parse_qs
+import tasks
 
-LIMIT=45*60
-def task_display():
-    try:
-        data=json.loads((ROOT/'task'/'task.json').read_text(encoding='utf-8'))
-        if isinstance(data,dict) and all(isinstance(data.get(k),str) for k in ('title','summary')):
-            return dict(title=data['title'],summary=data['summary'])
-    except (OSError,ValueError):
-        pass
-    print('无法加载 task/task.json，页面仅显示赛题入口。',file=sys.stderr)
-    return None
-
-TASK=task_display()
+DEFAULT_TASK=tasks.get_task(tasks.DEFAULT_TASK_ID)
+DEFAULT_LIMIT=DEFAULT_TASK['limit'] if DEFAULT_TASK else 2700
 HIDE=subprocess.CREATE_NO_WINDOW
 KIPY=Path(os.environ['APPDATA'])/'uv/tools/kicad-mcp-pro/Scripts/python.exe'
 RUNS=ROOT/'Runs'
@@ -196,20 +187,144 @@ def _valid_score(v):
     return isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and 0<=v<=100
 
 score_cache={}
+def lane_task_id(s):
+    if not isinstance(s,dict) or 'task_id' not in s:return tasks.DEFAULT_TASK_ID
+    tid=s['task_id']
+    return tid if isinstance(tid,(str,int,float,bool,type(None))) else str(tid)
+
+def lane_base_task(s):
+    if not isinstance(s,dict):return None
+    tid=s['task_id'] if 'task_id' in s else tasks.DEFAULT_TASK_ID
+    return tasks.get_task(tid) if isinstance(tid,str) else None
+
+def lane_task(s):
+    t=lane_base_task(s)
+    if not t:return None
+    tv=s['task_version'] if 'task_version' in s else t['version']
+    sv=s['score_version'] if 'score_version' in s else t['score_version']
+    return t if type(tv) is int and type(sv) is int and tv==t['version'] and sv==t['score_version'] else None
+
+def lane_project(s):
+    if not isinstance(s,dict):return None
+    if 'project' in s:
+        p=s['project']
+        return p if isinstance(p,str) and tasks.PROJECT_RE.fullmatch(p) else None
+    t=lane_base_task(s)
+    return t['project'] if t else None
+
+def lane_limit(s):
+    v=s.get('limit') if isinstance(s,dict) else None
+    if type(v) is int and v>0:return v
+    t=lane_base_task(s)
+    return t['limit'] if t else DEFAULT_LIMIT
+
+def lane_judge(s):
+    t=lane_task(s)
+    return tasks.JUDGES.get(t['judge_key']) if t else None
+
+def _read_trio(t):
+    trio={}
+    base=t['root']
+    for ext in ('pro','sch','pcb'):
+        f=t['starter_dir']/f"{t['project']}.kicad_{ext}"
+        if f.is_symlink() or not f.is_file() or not f.resolve().is_relative_to(base):raise ValueError('初始三件套路径无效')
+        data=f.read_bytes()
+        if not data:raise ValueError('初始三件套为空')
+        trio[ext]=data
+    return trio
+
+def _meta_of(t):
+    if t:return tasks.public_task(t)
+    return dict(id=tasks.DEFAULT_TASK_ID,title='未知赛题',summary='',difficulty='',level='L1',limit=DEFAULT_LIMIT,
+                parts=0,nets=0,version=1,task_version=1,score_version=1,project=None)
+
+TASK=_meta_of(DEFAULT_TASK)
+
+def load_round_snapshot(folder):
+    if not folder:return None
+    f=Path(folder)/'task.json'
+    try:
+        if not f.is_file() or f.is_symlink():return None
+        d=json.loads(f.read_text('utf-8'))
+        task=d.get('task') if isinstance(d,dict) else None
+        brief=d.get('brief') if isinstance(d,dict) else None
+        if isinstance(task,dict) and isinstance(task.get('id'),str) and isinstance(task.get('title'),str) and task['title'].strip() \
+                and isinstance(brief,str) and brief.strip():
+            return task,brief
+    except (OSError,ValueError):pass
+    return None
+
+def _round_lanes(folder,lanes_data=None):
+    if lanes_data is not None:return lanes_data if isinstance(lanes_data,list) else None
+    if folder==run_dir and lanes:return lanes
+    if not folder:return None
+    try:
+        f=Path(folder)/'results.json'
+        if not f.is_file() or f.is_symlink():return None
+        d=json.loads(f.read_text('utf-8'))
+        return d if isinstance(d,list) else None
+    except (OSError,ValueError):return None
+
+def round_task(folder,lanes_data=None):
+    snap=load_round_snapshot(folder)
+    if snap:
+        base=_meta_of(DEFAULT_TASK)
+        base.update({k:v for k,v in snap[0].items() if k in tasks.PUBLIC_FIELDS})
+        if type(base.get('limit')) is not int or base['limit']<=0:base['limit']=DEFAULT_LIMIT
+        return base
+    if folder is None and not lanes:return _meta_of(DEFAULT_TASK)
+    ls=_round_lanes(folder,lanes_data)
+    s0=ls[0] if ls and isinstance(ls[0],dict) else None
+    if not s0:return _meta_of(DEFAULT_TASK)
+    t=lane_base_task(s0)
+    meta=_meta_of(t) if t else dict(_meta_of(None),id=str(lane_task_id(s0)))
+    if s0:
+        meta['project']=lane_project(s0)
+        if type(s0.get('limit')) is int and s0['limit']>0:meta['limit']=s0['limit']
+        if type(s0.get('task_version')) is int and s0['task_version']>0:meta['version']=meta['task_version']=s0['task_version']
+        if type(s0.get('score_version')) is int and s0['score_version']>0:meta['score_version']=s0['score_version']
+    return meta
+
+def round_project(folder,lanes_data=None):
+    p=round_task(folder,lanes_data).get('project')
+    return p if isinstance(p,str) and tasks.PROJECT_RE.fullmatch(p) else None
+
+def round_brief_bytes():
+    snap=load_round_snapshot(run_dir)
+    if snap:return snap[1].encode('utf-8')
+    t=lane_base_task(lanes[0]) if lanes else DEFAULT_TASK
+    return tasks.read_brief(t) if t else None
+
+def lane_runtime(s):
+    ctx=round_ctx if isinstance(round_ctx,dict) and round_ctx.get('dir')==run_dir else None
+    t=lane_base_task(s)
+    if not t:raise ValueError('赛题未注册，拒绝使用默认工程')
+    trio=ctx['trio'] if ctx else _read_trio(t)
+    if ctx:brief=ctx['brief']
+    else:
+        snap=load_round_snapshot(run_dir)
+        data=snap[1].encode('utf-8') if snap else tasks.read_brief(t)
+        brief=data.decode('utf-8') if data else ''
+    return trio,brief
+
 def ensure_score(folder,side,s):
     if s.get('score') is not None:
         det=s.get('score_detail')
         return (s['score'] if _valid_score(s['score']) else None),det if isinstance(det,list) else []
+    j=lane_judge(s)
+    project=lane_project(s)
+    if not j or not project:return None,[]  # Unknown task/score version: never borrow another judge to recompute.
     review=folder/(side+'-review')
     sig=[]
-    for f in (folder/side/'Chase.kicad_sch',folder/side/'Chase.kicad_pcb',review/'netlist.xml'):
+    for f in (folder/side/f'{project}.kicad_sch',folder/side/f'{project}.kicad_pcb',review/'netlist.xml',
+              review/'erc.json',review/'drc.json'):
         try:sig.append(f.stat().st_mtime_ns)
         except OSError:sig.append(0)
     sig=tuple(sig+[s.get(k) for k in ('nets','erc','drc','open','parity')])
-    key=(str(folder),side)
+    key=(str(folder),side,lane_task_id(s),s.get('task_version',1),s.get('score_version',1),project)
     hit=score_cache.get(key)
     if hit and hit[0]==sig:return hit[1],hit[2]
-    sc,det=score_design(folder/side,review,s)
+    sc,det=j.score(folder/side,review,s,project=project)
     if len(score_cache)>1000:score_cache.clear()
     score_cache[key]=(sig,sc,det)
     return sc,det
@@ -237,13 +352,17 @@ def latest():
                 for side,s in zip('AB',saved):
                     s.setdefault('effort','high')  # Older rounds always used high.
                     s.setdefault('usage',{})
-                    try:s['score'],s['score_detail']=ensure_score(f.parent,side,s)
+                    try:
+                        sc,det=ensure_score(f.parent,side,s)
+                        if s.get('score') is None:s['score']=sc  # Keep invalid explicit scores non-null so later ensure_score never recomputes them.
+                        s['score_detail']=det
                     except Exception:pass
                 return f.parent,saved
         except (OSError,ValueError):continue
     return None,fresh()
 
 run_dir,lanes=latest()
+round_ctx=None
 busy=False
 start_time=None
 
@@ -263,11 +382,14 @@ def kill(p):
 
 def render_loop(folder,review,s,done):
     stamps={}
+    project=lane_project(s)
+    j=lane_judge(s)
+    if not project or not j:return
     while True:
         final=done.is_set()
         for k in ['sch','pcb']:
             try:
-                path=folder/('Chase.kicad_'+k)
+                path=folder/f'{project}.kicad_{k}'
                 stamp=path.stat().st_mtime_ns
                 if stamps.get(k)==stamp:continue
                 raw=path.read_text('utf-8')
@@ -275,11 +397,11 @@ def render_loop(folder,review,s,done):
                     s['parts']=len(set(re.findall(r'\(property "Reference" "([UCJDR]\d+)"',raw)))
                 else:
                     s['footprints']=len(re.findall(r'(?m)^\s*\(footprint\s+"',raw))
-                if preview(CLI,folder,review,k):
+                if j.preview(CLI,folder,review,k,project=project):
                     s[k]=time.time_ns()//1000000
                 else:s[k]=0
                 if k=='sch' and not final and s.get('parts'):
-                    try:s['nets']=netlist(CLI,folder,review)['nets']
+                    try:s['nets']=j.netlist(CLI,folder,review,project=project)['nets']
                     except Exception:s['nets']=None
                 stamps[k]=stamp
             except Exception as e:
@@ -327,22 +449,29 @@ def lane(index,barrier):
     s=lanes[index]
     folder=run_dir/('A' if index==0 else 'B')
     review=run_dir/(folder.name+'-review')
+    project=lane_project(s)
+    limit=lane_limit(s)
+    j=lane_judge(s)
     proc=api=renderer=None
     done=threading.Event()
     audit_ok=False
     try:
         s['status']='连接独立工程'
+        if not project or not j:raise ValueError('赛题或评分版本未注册')
         review.mkdir()
-        shutil.copytree(ROOT/'task'/'Starter',folder)
+        trio,brief=lane_runtime(s)
+        folder.mkdir(parents=True,exist_ok=True)
+        for ext,data in trio.items():
+            (folder/f'{project}.kicad_{ext}').write_bytes(data)
         args=command(folder,s['model'],s['effort'])
-        api=subprocess.Popen([CLI,'api-server','--socket',folder/'api.sock',folder/'Chase.kicad_pcb'],
+        api=subprocess.Popen([CLI,'api-server','--socket',folder/'api.sock',folder/f'{project}.kicad_pcb'],
                              cwd=folder,creationflags=HIDE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         for _ in range(80):
             if api.poll() is not None or stop.is_set():raise RuntimeError('KiCad 后台未启动')
             if str(folder/'api.sock') in os.listdir(r'\\.\pipe'):break
             time.sleep(.2)
-        subprocess.run([KIPY,SRC/'verify.py',folder],cwd=folder,timeout=15,check=True,capture_output=True,creationflags=HIDE)
-        prompt=(ROOT/'task'/'brief.txt').read_text('utf-8')+'\n本轮唯一工程目录为 '+str(folder)
+        subprocess.run([KIPY,SRC/'verify.py',folder,project],cwd=folder,timeout=15,check=True,capture_output=True,creationflags=HIDE)
+        prompt=brief+'\n本轮唯一工程目录为 '+str(folder)
         s['status']='就绪'
         barrier.wait(timeout=45)
         if stop.is_set():
@@ -360,8 +489,8 @@ def lane(index,barrier):
         status='已交卷'
         while proc.poll() is None:
             s['seconds']=int(time.monotonic()-start_time)
-            if stop.is_set() or s['seconds']>=LIMIT or api.poll() is not None:
-                status='已停止' if stop.is_set() else '已超时' if s['seconds']>=LIMIT else '后台中断'
+            if stop.is_set() or s['seconds']>=limit or api.poll() is not None:
+                status='已停止' if stop.is_set() else '已超时' if s['seconds']>=limit else '后台中断'
                 kill(proc)
                 break
             time.sleep(.25)
@@ -373,7 +502,7 @@ def lane(index,barrier):
         done.set()
         renderer.join()
         try:
-            audit(CLI,folder,review,s)
+            j.audit(CLI,folder,review,s,project=project)
             audit_ok=True
         except Exception:
             (review/'audit-error.txt').write_text(traceback.format_exc(),encoding='utf-8')
@@ -391,15 +520,17 @@ def lane(index,barrier):
         s.setdefault('passed',False)
         score_ok=False
         try:
-            s['score'],s['score_detail']=score_design(folder,review,s)
+            if not j:raise RuntimeError('无匹配裁判')
+            s['score'],s['score_detail']=j.score(folder,review,s,project=project)
             score_ok=True
         except Exception:
             review.mkdir(parents=True,exist_ok=True)
             (review/'score-error.txt').write_text(traceback.format_exc(),encoding='utf-8')
             event(s,'自动评分未完成，详见 score-error.txt')
         s['audit_status']='complete' if audit_ok and score_ok else 'failed'
-        for file in [folder/'~Chase.kicad_pro.lck',folder.parent/(folder.name+'.catalog.json')]:
-            file.unlink(missing_ok=True)
+        if project:
+            for file in [folder/f'~{project}.kicad_pro.lck',folder.parent/(folder.name+'.catalog.json')]:
+                file.unlink(missing_ok=True)
 
 def race():
     global busy
@@ -421,6 +552,10 @@ EXCEPTION_STATUS={'调用异常','后台中断','启动或运行失败'}
 def _clean_score(v):
     return v if _valid_score(v) else None
 
+def _rule_ver(s,key):
+    v=s.get(key,1) if isinstance(s,dict) else 1
+    return v if type(v) is int and v>0 else None
+
 def _evidence_valid(s,score):
     return (isinstance(s.get('passed'),bool)
             and all(type(s.get(k)) is int and s[k]>=0 for k in ('erc','drc','open','parity'))
@@ -435,9 +570,9 @@ def _audit_status(s,score):
 
 def state_lane(s,pricing):
     t=token_info(s.get('usage'))
-    return dict(s,score=_clean_score(s.get('score')),audit_status=_audit_status(s,s.get('score')),tokens=t,
+    return dict(s,task_id=lane_task_id(s),limit=lane_limit(s),score=_clean_score(s.get('score')),audit_status=_audit_status(s,s.get('score')),tokens=t,
                 cost=lane_cost(s.get('model'),t,pricing),groups=groups_of(s.get('score_detail')),
-                score_version=s.get('score_version',1),task_version=s.get('task_version',1))
+                score_version=_rule_ver(s,'score_version'),task_version=_rule_ver(s,'task_version'))
 
 def history_lane(folder,side,s,pricing):
     try:sc,det=ensure_score(folder,side,s)
@@ -445,8 +580,8 @@ def history_lane(folder,side,s,pricing):
         sc=s.get('score') if isinstance(s.get('score'),(int,float)) else None
         det=s.get('score_detail') if isinstance(s.get('score_detail'),list) else []
     t=token_info(s.get('usage'))
-    return dict(model=s.get('model'),effort=s.get('effort','high'),status=s.get('status'),task_id=s.get('task_id'),
-                task_version=s.get('task_version',1),score_version=s.get('score_version',1),
+    return dict(model=s.get('model'),effort=s.get('effort','high'),status=s.get('status'),task_id=lane_task_id(s),
+                task_version=_rule_ver(s,'task_version'),score_version=_rule_ver(s,'score_version'),limit=lane_limit(s),
                 score=_clean_score(sc),passed=s.get('passed'),audit_status=_audit_status(s,sc),
                 seconds=s.get('seconds') or 0,calls=s.get('calls') or 0,
                 nets=s.get('nets'),erc=s.get('erc'),drc=s.get('drc'),open=s.get('open'),parity=s.get('parity'),
@@ -467,9 +602,16 @@ def round_outcome(views):
     if not_sub:
         return make('incomplete',None,None,False,'、'.join(not_sub)+'，保留已有分项，不计正式胜负')
     invalid=[side for side,v in zip('AB',views) if _audit_status(v,v.get('score'))!='complete']
-    sv_mismatch=a.get('score_version',1)!=b.get('score_version',1)
-    if invalid or sv_mismatch:
-        detail='两侧评分版本不一致' if sv_mismatch else f"{invalid[0]} 组复核证据缺失或分数无效"
+    id_mismatch=(a.get('task_id') or tasks.DEFAULT_TASK_ID)!=(b.get('task_id') or tasks.DEFAULT_TASK_ID)
+    tv_a,tv_b=_rule_ver(a,'task_version'),_rule_ver(b,'task_version')
+    sv_a,sv_b=_rule_ver(a,'score_version'),_rule_ver(b,'score_version')
+    tv_mismatch=tv_a is None or tv_b is None or tv_a!=tv_b
+    sv_mismatch=sv_a is None or sv_b is None or sv_a!=sv_b
+    lim_mismatch=lane_limit(a)!=lane_limit(b)
+    if invalid or id_mismatch or tv_mismatch or sv_mismatch or lim_mismatch:
+        detail=('两侧赛题不一致' if id_mismatch else '两侧赛题版本不一致' if tv_mismatch else
+                '两侧评分版本不一致' if sv_mismatch else '两侧时限不一致' if lim_mismatch else
+                f"{invalid[0]} 组复核证据缺失或分数无效")
         return make('unverified',None,None,False,f'复核不完整，无法判胜（{detail}），不计正式胜负')
     if mirror:return make('mirror',None,None,False,'镜像测试，仅作对照，不计正式胜负')
     sa,sb=a['score'],b['score']
@@ -503,13 +645,18 @@ def build_history():
             mirror=views[0]['model']==views[1]['model'] and views[0].get('effort')==views[1].get('effort')
             outcome=dict(outcome_version=OUTCOME_VERSION,reason='pending',winner=None,leader=None,counted=False,
                          mirror=mirror,note='复核未结束，暂不判胜')
+        tmeta=round_task(folder,saved)
         rounds.append(dict(run=folder.name,lanes=views,**outcome,
                            manual=(folder/'赛后评审.md').is_file(),
-                           legacy=any('audit_status' not in s for s in saved)))
+                           legacy=any('audit_status' not in s for s in saved),
+                           task_id=views[0]['task_id'],task_version=views[0]['task_version'],
+                           task_title=tmeta.get('title'),task_difficulty=tmeta.get('difficulty') or '',
+                           task_level=tmeta.get('level') or ''))
         for i,v in enumerate(views):
-            key=(v.get('task_id'),v['task_version'],v['score_version'],v['model'],v['effort'])
-            st=agg.setdefault(key,dict(model=v['model'],effort=v['effort'],task_id=v.get('task_id'),
-                task_version=v['task_version'],score_version=v['score_version'],
+            key=(v['task_id'],v['task_version'],v['score_version'],v['limit'],v['model'],v['effort'])
+            st=agg.setdefault(key,dict(model=v['model'],effort=v['effort'],task_id=v['task_id'],
+                task_version=v['task_version'],score_version=v['score_version'],limit=v['limit'],
+                task_title=tmeta.get('title'),task_difficulty=tmeta.get('difficulty') or '',task_level=tmeta.get('level') or '',
                 rounds=0,valid_lanes=0,passes=0,wins=0,losses=0,draws=0,timeouts=0,errors=0,
                 pass_scores=[],pass_seconds=[],score_sum=0.0,score_n=0,best_score=None,
                 in_sum=0,cached_sum=0,out_sum=0,metered=0,
@@ -541,7 +688,8 @@ def build_history():
     for st in agg.values():
         games=st['wins']+st['losses']+st['draws'];m=st['metered'];vl=st['valid_lanes']
         stats.append(dict(model=st['model'],effort=st['effort'],name=OPTIONS.get(st['model'],{}).get('name') or st['model'],
-            task_id=st['task_id'],task_version=st['task_version'],score_version=st['score_version'],
+            task_id=st['task_id'],task_version=st['task_version'],score_version=st['score_version'],limit=st['limit'],
+            task_title=st['task_title'],task_difficulty=st['task_difficulty'],task_level=st['task_level'],
             rounds=st['rounds'],valid_lanes=vl,passes=st['passes'],wins=st['wins'],losses=st['losses'],draws=st['draws'],games=games,
             timeouts=st['timeouts'],timeout_rate=round(st['timeouts']/st['rounds'],4) if st['rounds'] else None,
             errors=st['errors'],error_rate=round(st['errors']/st['rounds'],4) if st['rounds'] else None,
@@ -578,6 +726,7 @@ def build_history():
 
 def write_report(folder,lanes):
     pricing=load_pricing();cur=pricing['currency']
+    meta=round_task(folder,lanes)
     views=[history_lane(folder,side,s,pricing) for side,s in zip('AB',lanes)]
     outcome=round_outcome(views)
     if outcome is None:
@@ -591,8 +740,9 @@ def write_report(folder,lanes):
     md=lambda v:str(v).replace('|','/').replace('\n',' ')
     fmt_cost=lambda c,has_t:(cur+f'{c:.4f}') if c is not None else ('未设单价' if has_t else '无数据')
     wtext={'A':'A 组胜','B':'B 组胜','tie':'平局',None:'无正式胜方'}[outcome['winner']]
-    lines=[f'# 自动评分报告 · {folder.name}','',
+    lines=[f'# 自动评分报告 · {meta["title"]} · {folder.name}','',
            '> 本报告由固定规则自动生成；同目录的 `赛后评审.md`（如存在）为人工评审记录，不会被自动覆盖或改写。自动可读性/布局子项按阈值 4/0 计分，人工评审可给中间分，两套分数不同属正常。','',
+           f"- 赛题：{md(meta['title'])}（ID {md(meta['id'])}，题目版本 {meta.get('task_version',meta.get('version',1))}，评分版本 {meta.get('score_version',1)}，限时 {meta.get('limit')} 秒）",'',
            f'- **胜负结论**：{outcome["note"]}',
            f'- **判定标识**：outcome_version={outcome["outcome_version"]}，reason={outcome["reason"]}，正式胜方 {wtext}'+('（计入正式战绩）' if outcome['counted'] else '（不计入正式战绩）'),
            '- **胜负规则**：仅两侧正常交卷且独立复核完整（`audit_status=complete`）才判胜；依次排除未正常交卷、复核证据无效或评分版本不一致、同模型同档位镜像对局；双方均未通过只标分项领先者（`leader`），不产生正式胜方；仅一方通过则通过方胜；双方均通过再比总分，同分为正式平局。',
@@ -625,16 +775,21 @@ def write_report(folder,lanes):
         lines.append(f"- {side} 组 `{v['model']}` 适用单价："+(f"输入 {rates['input']}、缓存 {rates.get('cached',rates['input'])}、输出 {rates['output']}（{cur}/1M Tokens）" if rates else '未配置'))
     (folder/'自动评审.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
 
-FILES=['results.json','赛后评审.md','自动评审.md','report-error.txt']
-for side in 'AB':
-    FILES.append(side+'-error.txt')
-    FILES.extend(side+'/Chase.kicad_'+ext for ext in ('pro','sch','pcb'))
-    FILES.extend(side+'-review/'+name for name in (
-        'sch.pdf','pcb.pdf','erc.json','drc.json','netlist.xml','events.txt','codex.log','audit-error.txt','score-error.txt'))
+def files_for(project):
+    names=['results.json','赛后评审.md','自动评审.md','report-error.txt']
+    for side in 'AB':
+        names.append(side+'-error.txt')
+        if isinstance(project,str) and tasks.PROJECT_RE.fullmatch(project):
+            names.extend(f'{side}/{project}.kicad_{ext}' for ext in ('pro','sch','pcb'))
+        names.extend(f'{side}-review/{name}' for name in (
+            'sch.pdf','pcb.pdf','erc.json','drc.json','netlist.xml','events.txt','codex.log','audit-error.txt','score-error.txt'))
+    return names
+
+FILES=files_for(_meta_of(DEFAULT_TASK)['project'])
 
 def file_page(folder):
     groups={'本轮汇总':[], 'A 组':[], 'B 组':[]}
-    for name in FILES:
+    for name in files_for(round_project(folder)):
         if not (folder/name).is_file():continue
         group=name[0]+' 组' if name[0] in 'AB' else '本轮汇总'
         action='download' if '.kicad_' in name else 'target="_blank" rel="noopener"'
@@ -642,7 +797,7 @@ def file_page(folder):
     listing=''.join(f'<section><h2>{label}</h2>'+(''.join(links) or '暂无文件')+'</section>'
                     for label,links in groups.items())
     return Template((ROOT/'web'/'files.html').read_text('utf8')).substitute(
-        run=folder.name,folder=escape(str(folder)),listing=listing)
+        run=folder.name,folder=escape(str(folder)),listing=listing,task_title=escape(str(round_task(folder).get('title') or '当前赛题')))
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
@@ -661,14 +816,26 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get('Host')==self.server.address
     def do_GET(self):
         if not self.valid():return self.reply('Forbidden',code=403)
-        path=urlsplit(self.path).path
+        split=urlsplit(self.path)
+        path=split.path
         if path=='/':return self.reply((ROOT/'web'/'index.html').read_bytes(),'text/html')
-        if path=='/brief':return self.reply((ROOT/'task'/'brief.txt').read_bytes())
+        if path=='/tasks':
+            return self.reply(json.dumps([tasks.public_task(t) for t in tasks.REGISTRY.values()],ensure_ascii=False),'application/json')
+        if path=='/brief':
+            ids=parse_qs(split.query,keep_blank_values=True).get('task_id')
+            if ids is None:data=round_brief_bytes()
+            else:
+                t=tasks.get_task(ids[0]) if len(ids)==1 else None
+                data=tasks.read_brief(t) if t else None
+            if data is None:return self.reply('Not found',code=404)
+            return self.reply(data)
         if path=='/state':
             pricing=load_pricing()
             views=[state_lane(s,pricing) for s in lanes]
+            meta=round_task(run_dir,lanes)
             return self.reply(json.dumps(dict(busy=busy,lanes=views,outcome=round_outcome(views) if run_dir and not busy else None,models=OPTIONS,
-                                              pricing=pricing,run=run_dir.name if run_dir else '',limit=LIMIT,task=TASK),ensure_ascii=False),
+                                              pricing=pricing,run=run_dir.name if run_dir else '',limit=meta.get('limit',DEFAULT_LIMIT),task=meta,
+                                              default_task=tasks.DEFAULT_TASK_ID),ensure_ascii=False),
                               'application/json')
         if path=='/history':return self.reply(json.dumps(build_history(),ensure_ascii=False),'application/json')
         if path=='/pricing':return self.reply(json.dumps(load_pricing(),ensure_ascii=False),'application/json')
@@ -676,9 +843,9 @@ class Handler(BaseHTTPRequestHandler):
         if m and (folder:=round_folder(m[1])):
             if not m[2]:return self.reply(file_page(folder),'text/html')
             name=unquote(m[2])
-            if name in FILES:
+            if name in files_for(round_project(folder)):
                 f=folder/name
-                if f.is_file() and f.resolve()==folder.resolve()/name:
+                if f.is_file() and not f.is_symlink() and f.resolve()==folder.resolve()/name:
                     kind={'.pdf':'application/pdf','.json':'application/json'}.get(f.suffix,'text/plain')
                     if f.suffix.startswith('.kicad_'):kind='application/octet-stream'
                     return self.reply(f.read_bytes(),kind)
@@ -688,7 +855,7 @@ class Handler(BaseHTTPRequestHandler):
             if f.exists():return self.reply(f.read_bytes(),'image/png')
         self.reply('Not found',code=404)
     def do_POST(self):
-        global lanes,busy,run_dir,start_time
+        global lanes,busy,run_dir,start_time,round_ctx
         if not self.valid() or self.headers.get('Origin')!='http://'+self.server.address or self.headers.get('X-Arena')!='1':
             return self.reply('Forbidden',code=403)
         with lock:
@@ -696,13 +863,35 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     size=int(self.headers.get('Content-Length','0'))
                     if not 0<=size<=4096:raise ValueError
-                    choices=json.loads(self.rfile.read(size)) if size else None
-                    if size and choices is None:raise ValueError
-                except ValueError:return self.reply('参赛设置格式错误',code=400)
+                    body=json.loads(self.rfile.read(size)) if size else None
+                    if body is None:raise ValueError
+                except (ValueError,TypeError):return self.reply('参赛设置格式错误',code=400)
+                if isinstance(body,list):
+                    task_id,choices=tasks.DEFAULT_TASK_ID,body
+                elif isinstance(body,dict):
+                    if set(body)!={'task_id','lanes'} or not isinstance(body['task_id'],str) \
+                            or not isinstance(body['lanes'],list) or len(body['lanes'])!=2:
+                        return self.reply('赛题或参赛设置无效',code=400)
+                    task_id,choices=body['task_id'],body['lanes']
+                else:return self.reply('参赛设置格式错误',code=400)
+                t=tasks.get_task(task_id)
+                if not t:return self.reply('未知或未注册的赛题 ID',code=400)
+                try:
+                    t=tasks.revalidate(t)
+                    brief_bytes=tasks.read_brief(t)
+                    if not brief_bytes:raise ValueError('题面为空')
+                    brief_text=brief_bytes.decode('utf-8')
+                    trio=_read_trio(t)
+                except (ValueError,OSError,KeyError):return self.reply('赛题定义、题面或初始工程无效',code=400)
                 try:next_lanes=fresh(choices)
                 except ValueError as e:return self.reply(str(e),code=400)
+                meta=tasks.public_task(t)
+                for s in next_lanes:
+                    s.update(task_id=t['id'],task_version=t['version'],score_version=t['score_version'],limit=t['limit'],project=t['project'])
                 run_dir=RUNS/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
                 run_dir.mkdir(parents=True)
+                (run_dir/'task.json').write_text(json.dumps({'task':meta,'brief':brief_text},ensure_ascii=False,indent=2),encoding='utf-8')
+                round_ctx={'dir':run_dir,'task':meta,'brief':brief_text,'trio':trio}
                 lanes=next_lanes
                 start_time=None
                 stop.clear()
