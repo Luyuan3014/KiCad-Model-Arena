@@ -41,12 +41,12 @@ def check(root):
 def run(cli,folder,out,*args):
     subprocess.run([cli,*args[:-1],'-o',out,args[-1]],cwd=folder,capture_output=True,check=True,timeout=45,creationflags=subprocess.CREATE_NO_WINDOW)
 
-def preview(cli,folder,review,kind):
+def preview(cli,folder,review,kind,project='Chase'):
     pdf=review/(kind+'.pdf')
     if kind=='sch':
-        run(cli,folder,pdf,'sch','export','pdf','--exclude-drawing-sheet','Chase.kicad_sch')
+        run(cli,folder,pdf,'sch','export','pdf','--exclude-drawing-sheet',f'{project}.kicad_sch')
     else:
-        run(cli,folder,pdf,'pcb','export','pdf','--mode-single','--layers','F.Cu,B.Cu,F.Silkscreen,Edge.Cuts','Chase.kicad_pcb')
+        run(cli,folder,pdf,'pcb','export','pdf','--mode-single','--layers','F.Cu,B.Cu,F.Silkscreen,Edge.Cuts',f'{project}.kicad_pcb')
     with fitz.open(pdf) as doc:
         page=doc[0]
         if page.rect.width>1500 or page.rect.height>1500:raise ValueError('纸张过大')
@@ -63,21 +63,21 @@ def preview(cli,folder,review,kind):
         tmp.replace(dest)
         return True
 
-def netlist(cli,folder,review):
+def netlist(cli,folder,review,project='Chase'):
     xml=review/'netlist.xml'
-    run(cli,folder,xml,'sch','export','netlist','--format','kicadxml','Chase.kicad_sch')
+    run(cli,folder,xml,'sch','export','netlist','--format','kicadxml',f'{project}.kicad_sch')
     return check(ET.parse(xml).getroot())
 
-def audit(cli,folder,review,state):
-    result=netlist(cli,folder,review)
+def audit(cli,folder,review,state,project='Chase'):
+    result=netlist(cli,folder,review,project=project)
     state.update(result)
     erc,drc=review/'erc.json',review/'drc.json'
-    run(cli,folder,erc,'sch','erc','--severity-all','--format','json','Chase.kicad_sch')
+    run(cli,folder,erc,'sch','erc','--severity-all','--format','json',f'{project}.kicad_sch')
     ev=[v for s in json.loads(erc.read_bytes())['sheets'] for v in s['violations']]
     state['erc']=sum(v['severity']!='warning' for v in ev)
-    run(cli,folder,drc,'pcb','drc','--refill-zones','--schematic-parity','--severity-all','--format','json','Chase.kicad_pcb')
+    run(cli,folder,drc,'pcb','drc','--refill-zones','--schematic-parity','--severity-all','--format','json',f'{project}.kicad_pcb')
     d=json.loads(drc.read_bytes())
-    board=(folder/'Chase.kicad_pcb').read_text('utf-8')
+    board=(folder/f'{project}.kicad_pcb').read_text('utf-8')
     state.update(drc=sum(v['severity']!='warning' for v in d['violations']),
                  warns=sum(v['severity']=='warning' for v in ev+d['violations']),
                  open=len(d['unconnected_items']),parity=len(d['schematic_parity']),
@@ -208,12 +208,12 @@ def _num_clean(v):
     v=round(float(v),2)
     return int(v) if v.is_integer() else v
 
-def score(folder,review,state):
+def score(folder,review,state,project='Chase'):
     folder,review=Path(folder),Path(review)
     sch=pcb=net_root=None
-    try:sch=_sch_info(sexp((folder/'Chase.kicad_sch').read_text('utf-8')))
+    try:sch=_sch_info(sexp((folder/f'{project}.kicad_sch').read_text('utf-8')))
     except Exception:pass
-    try:pcb=_pcb_info(sexp((folder/'Chase.kicad_pcb').read_text('utf-8')))
+    try:pcb=_pcb_info(sexp((folder/f'{project}.kicad_pcb').read_text('utf-8')))
     except Exception:pass
     try:net_root=ET.parse(review/'netlist.xml').getroot()
     except Exception:pass
