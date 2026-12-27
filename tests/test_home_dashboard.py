@@ -69,6 +69,15 @@ def http_get(server_address, path, follow=True):
         return e.code, e.headers.get('Location'), e.read()
 
 
+def http_request(server_address, path, headers=None):
+    conn = HTTPConnection(server_address, timeout=10)
+    conn.request('GET', path, headers=headers or {})
+    r = conn.getresponse()
+    out = r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
+    conn.close()
+    return out
+
+
 with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1', 0), arena.Handler) as server:
     server.address = '127.0.0.1:' + str(server.server_port)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -101,12 +110,25 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             # HTTP route and legacy redirect checks.
             code, _, body = http_get(server.address, '/')
             assert code == 200 and b'/assets/home.js' in body and b'data-page="home"' in body and b'id="taskTitle"' not in body
+            assert b'src="/assets/platform.js?v=' in body and b'href="/assets/home.css?v=' in body
             code, _, body = http_get(server.address, '/arena')
             assert code == 200 and b'id="taskTitle"' in body
+            positions = [body.find(x) for x in (b'data-platform-header="arena"', b'src="/assets/platform.js?v=', b'class="platform-main"', b'<main')]
+            assert all(p >= 0 for p in positions) and positions == sorted(positions), positions
             code, _, body = http_get(server.address, '/history-records')
             assert code == 200 and b'/assets/history.js' in body
             code, _, body = http_get(server.address, '/history')
             assert code == 200 and len(json.loads(body)['rounds']) == 7
+            cached_a = arena.build_history()
+            cached_b = arena.build_history()
+            assert cached_a is cached_b
+            _, _, home_html = http_request(server.address, '/')
+            import re
+            asset = re.search(rb'src="(/assets/platform\.js\?v=[^"]+)"', home_html).group(1).decode('ascii')
+            code, headers, asset_body = http_request(server.address, asset)
+            assert code == 200 and 'immutable' in headers['cache-control'] and headers.get('etag')
+            code2, _, body2 = http_request(server.address, asset, {'If-None-Match': headers['etag']})
+            assert code2 == 304 and body2 == b''
             code, loc, _ = http_get(server.address, '/?task_id=timer-led', follow=False)
             assert code == 302 and loc == '/arena?task_id=timer-led&new=1', (code, loc)
             code, loc, _ = http_get(server.address, '/?taskPicker=1', follow=False)
@@ -252,7 +274,12 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert selected2 == fresh, (selected2, fresh)
                     print('clean setup, fresh defaults and task brief ok')
 
-                    # Sidebar persistence, status dialog and sidebar price entry.
+                    # Navigating from the expanded home page keeps the arena sidebar expanded.
+                    assert page.locator('#platformSidebar').bounding_box()['width'] == 220
+                    page.locator('#sidebarToggle').click()
+                    page.wait_for_timeout(250)
+                    assert page.locator('#platformSidebar').bounding_box()['width'] == 64
+                    page.reload(wait_until='domcontentloaded')
                     assert page.locator('#platformSidebar').bounding_box()['width'] == 64
                     page.locator('#sidebarToggle').click()
                     page.wait_for_timeout(250)
@@ -272,21 +299,35 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     print('sidebar persistence and status dialog ok')
                     ctx.close()
 
-                    # Non-arena pages default expanded and keep an independent collapse preference.
+                    # A fresh direct arena visit still defaults collapsed; navigating with an open sidebar keeps it open.
+                    actx = browser.new_context(viewport={'width': 1440, 'height': 960})
+                    ap = actx.new_page()
+                    ap.goto(base + '/arena', wait_until='domcontentloaded')
+                    assert ap.locator('#platformSidebar').bounding_box()['width'] == 64
+                    actx.close()
+
                     sctx = browser.new_context(viewport={'width': 1440, 'height': 960})
                     sp = sctx.new_page()
                     sp.goto(base + '/', wait_until='domcontentloaded')
                     expect(sp.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
                     assert sp.locator('#platformSidebar').bounding_box()['width'] == 220
+                    sp.locator('.platform-nav a[data-nav="arena"]').click()
+                    expect(sp).to_have_url(base + '/arena')
+                    expect(sp.locator('#phaseBadge')).to_have_text('赛后复盘')
+                    sp.wait_for_timeout(150)
+                    assert sp.locator('#platformSidebar').bounding_box()['width'] == 220
                     sp.locator('#sidebarToggle').click()
                     sp.wait_for_timeout(250)
                     assert sp.locator('#platformSidebar').bounding_box()['width'] == 64
+                    sp.locator('.platform-nav a[data-nav="home"]').click()
+                    expect(sp).to_have_url(base + '/')
+                    expect(sp.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                    sp.wait_for_timeout(150)
+                    assert sp.locator('#platformSidebar').bounding_box()['width'] == 64
                     sp.reload(wait_until='domcontentloaded')
                     assert sp.locator('#platformSidebar').bounding_box()['width'] == 64
-                    sp.goto(base + '/arena', wait_until='domcontentloaded')
-                    assert sp.locator('#platformSidebar').bounding_box()['width'] == 64
                     sctx.close()
-                    print('home/sidebar collapse preferences ok')
+                    print('sidebar navigation state preservation ok')
 
                     # Single-group board hides the group picker; empty/failed data has clear states.
                     gctx = browser.new_context(viewport={'width': 1280, 'height': 900})

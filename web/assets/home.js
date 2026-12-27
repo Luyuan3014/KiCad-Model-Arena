@@ -196,6 +196,9 @@
  }
  function renderRecommendations(){
   const box=$('#homeRecommended');
+  if((tasksLoading||stateLoading)&&!tasksList.length){
+   lastRecKey='';box.innerHTML='<p class="home-loading">正在读取推荐赛题…</p>';return;
+  }
   const recKey=[tasksOk,homeStateOk,homeState?.busy?1:0,tasksList.map(t=>t.id).join(',')].join('|');
   if(recKey===lastRecKey)return;
   lastRecKey=recKey;
@@ -242,14 +245,42 @@
   $('#homeRefresh').disabled=true;$('#homeRefresh').classList.add('is-spinning');
   refreshNotice();
   const stateTask=shellState().catch(e=>({ok:false,state:null,error:e?.message||'网络异常'}));
-  const historyTask=fetchJson('/history').then(normalizeHistory);
-  const tasksTask=fetchJson('/tasks').then(d=>{if(!Array.isArray(d))throw Error('题库数据格式无效');return d;});
-  const [sr,hr,tr]=await Promise.allSettled([stateTask,historyTask,tasksTask]);
+  let stateChange={refreshHistory:false};
+  const stateResultTask=stateTask.then(result=>{
+   if(seq===loadSeq){
+    stateChange=applyHomeState(result.ok,result.state);stateLoading=false;
+    renderHero();if(historyOk&&historyData){renderRecent();renderLeaderboard();}renderRecommendations();refreshNotice();
+   }
+   return result;
+  });
+  const historyTask=fetchJson('/history').then(normalizeHistory).then(data=>{
+   if(seq===loadSeq){
+    historyData=data;historyOk=true;historyLoading=false;
+    renderStats();renderHero();renderRecent();renderLeaderboard();refreshNotice();
+   }
+   return data;
+  });
+  const tasksTask=fetchJson('/tasks').then(d=>{if(!Array.isArray(d))throw Error('题库数据格式无效');return d;}).then(data=>{
+   if(seq===loadSeq){
+    tasksList=data;tasksOk=true;tasksLoading=false;
+    renderStats();renderRecommendations();refreshNotice();
+   }
+   return data;
+  });
+  const [sr,hr,tr]=await Promise.allSettled([stateResultTask,historyTask,tasksTask]);
   if(seq!==loadSeq)return;
-  const stateResult=sr.status==='fulfilled'?sr.value:{ok:false,state:null,error:sr.reason?.message||'网络异常'};
-  const stateChange=applyHomeState(stateResult.ok,stateResult.state);
-  historyOk=hr.status==='fulfilled';if(historyOk)historyData=hr.value;historyLoading=false;
-  tasksOk=tr.status==='fulfilled';if(tasksOk)tasksList=tr.value;tasksLoading=false;
+  if(sr.status!=='fulfilled'){
+   stateChange=applyHomeState(false,null);stateLoading=false;
+   renderHero();renderRecommendations();refreshNotice();
+  }
+  if(hr.status!=='fulfilled'){
+   historyOk=false;historyLoading=false;
+   renderStats();renderHero();renderRecent();renderLeaderboard();refreshNotice();
+  }
+  if(tr.status!=='fulfilled'){
+   tasksOk=false;tasksLoading=false;
+   renderStats();renderRecommendations();refreshNotice();
+  }
   loading=false;
   $('#mainContent').setAttribute('aria-busy','false');
   $('#homeRefresh').disabled=false;$('#homeRefresh').classList.remove('is-spinning');

@@ -116,9 +116,10 @@ async function refresh(){
  const seq=++refreshSeq,btn=$('#histRefresh'),main=$('#mainContent');
  btn.disabled=true;main.setAttribute('aria-busy','true');
  try{
-  const [hr,tr,sr]=await Promise.all([fetch('/history',{cache:'no-store'}),fetch('/tasks',{cache:'no-store'}),fetch('/state',{cache:'no-store'})]);
+  const statePromise=window.Platform?.refreshState?window.Platform.refreshState():fetch('/state',{cache:'no-store'}).then(async r=>r.ok?{ok:true,state:await r.json(),error:''}:{ok:false,state:null,error:'HTTP '+r.status}).catch(e=>({ok:false,state:null,error:e?.message||'网络异常'}));
+  const [hr,tr,sr]=await Promise.all([fetch('/history',{cache:'no-store'}),fetch('/tasks',{cache:'no-store'}),statePromise]);
   if(!hr.ok)throw Error('HTTP '+hr.status);
-  const nextData=await hr.json(),nextTasks=tr.ok?await tr.json():null,nextState=sr.ok?await sr.json():null;
+  const nextData=await hr.json(),nextTasks=tr.ok?await tr.json():null,nextState=sr?.ok?sr.state:null;
   if(seq!==refreshSeq)return;
   data=nextData;
   if(Array.isArray(nextTasks)&&nextTasks.length)tasksList=nextTasks;

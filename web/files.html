@@ -23,6 +23,8 @@
 @media(max-width:640px){.files-main{padding-top:16px}.files-actions{width:100%}.files-actions button{flex:1}}
 </style></head><body data-page="files" data-shell-busy="$shell_busy">
 <div data-platform-header="arena"></div>
+<script src="/assets/platform.js"></script>
+<div class="platform-main">
 <main id="mainContent" class="files-main" tabindex="-1">
 <div class="files-head"><div><small class="eyebrow">ROUND ARTIFACTS · 本轮复盘</small><h1>本轮文件 · $task_title</h1><p class="run-id">轮次 $run</p></div>
 <div class="files-actions"><a class="tool-link" href="/rounds/$run">复盘本轮</a><a class="tool-link" href="/history-records">历史战绩</a><button id="open" type="button" class="primary-btn">在资源管理器中打开</button><button id="copy" type="button">复制路径</button></div></div>
@@ -31,7 +33,7 @@
 <article class="file-grid">$listing</article>
 <p class="foot-note">完整工程和其他输出请在资源管理器中查看。日志可能含本机路径等信息，分享前请检查。</p>
 </main>
-<script src="/assets/platform.js"></script>
+</div>
 <script>
 const notice=document.querySelector('#notice');
 document.querySelector('#open').onclick=async()=>{

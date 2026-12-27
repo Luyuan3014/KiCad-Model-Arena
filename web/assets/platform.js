@@ -188,8 +188,6 @@
   const actions=header.querySelector('.shell-actions');
   while(mount.firstChild)actions.append(mount.firstChild);
   if(!actions.querySelector('#link'))actions.insertAdjacentHTML('afterbegin','<span id="link" role="status">连接中…</span>');
-  const main=document.getElementById('mainContent');
-  if(main){const wrap=document.createElement('div');wrap.className='platform-main';main.parentNode.insertBefore(wrap,main);wrap.appendChild(main);}
   mount.insertAdjacentHTML('beforebegin',sidebarHtml);
   mount.replaceWith(header);
   document.body.insertAdjacentHTML('afterbegin','<a class="skip-link" href="#mainContent">跳到主要内容</a>');
@@ -197,9 +195,17 @@
 
   const sidebar=$('#platformSidebar'),toggle=$('#sidebarToggle'),menuBtn=$('#sidebarMenuBtn'),scrim=$('#sidebarScrim');
   const isArena=activeNav==='arena';
-  const storageKey='kicad-model-arena.sidebar.'+(isArena?'arena':'main');
+  const prefKey='kicad-model-arena.sidebar.collapsed';
+  const legacyKeys=['kicad-model-arena.sidebar.'+(isArena?'arena':'main'),'kicad-model-arena.sidebar.'+(isArena?'main':'arena')];
   let collapsed=isArena;
-  try{const saved=localStorage.getItem(storageKey);if(saved==='1'||saved==='0')collapsed=saved==='1';}catch{}
+  try{
+   let saved=localStorage.getItem(prefKey);
+   if(saved!=='1'&&saved!=='0'){
+    for(const key of legacyKeys){const value=localStorage.getItem(key);if(value==='1'||value==='0'){saved=value;break;}}
+   }
+   if(saved==='1'||saved==='0')collapsed=saved==='1';
+  }catch{}
+  const persistSidebar=()=>{try{localStorage.setItem(prefKey,collapsed?'1':'0');}catch{}};
   function applyCollapsed(){
    document.body.classList.toggle('sidebar-collapsed',collapsed);
    toggle.setAttribute('aria-expanded',String(!collapsed));
@@ -208,10 +214,19 @@
    toggle.innerHTML=icon('panel-left')+'<span class="side-label">'+(collapsed?'展开侧边栏':'收起侧边栏')+'</span>';
   }
   applyCollapsed();
-  toggle.onclick=()=>{collapsed=!collapsed;try{localStorage.setItem(storageKey,collapsed?'1':'0');}catch{}applyCollapsed();};
+  toggle.onclick=()=>{collapsed=!collapsed;persistSidebar();applyCollapsed();};
 
   let mobileOpen=false,lastMobileFocus=null;
   const isMobile=()=>window.matchMedia('(max-width:860px)').matches;
+  window.addEventListener('pagehide',()=>{if(!isMobile())persistSidebar();});
+  window.addEventListener('pageshow',e=>{
+   if(!e.persisted)return;
+   try{const saved=localStorage.getItem(prefKey);if(saved==='1'||saved==='0'){collapsed=saved==='1';applyCollapsed();}}catch{}
+  });
+  window.addEventListener('storage',e=>{
+   if(e.key!==prefKey||(e.newValue!=='1'&&e.newValue!=='0'))return;
+   collapsed=e.newValue==='1';applyCollapsed();
+  });
   const focusables=root=>[...root.querySelectorAll('a[href],button:not([disabled]),[tabindex]:not([tabindex="-1"])')].filter(el=>el.offsetParent!==null);
   function syncSidebarA11y(){
    const hidden=isMobile()&&!mobileOpen;

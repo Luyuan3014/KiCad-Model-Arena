@@ -318,6 +318,7 @@ def save_pricing(data):
     tmp=PRICING_FILE.with_name(PRICING_FILE.name+'.tmp')
     tmp.write_text(json.dumps(clean,ensure_ascii=False,indent=2),encoding='utf-8')
     tmp.replace(PRICING_FILE)
+    history_cache['key']=None
     return clean
 
 def token_info(u):
@@ -352,6 +353,8 @@ def _valid_score(v):
     return isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and 0<=v<=100
 
 score_cache={}
+history_cache={'key':None,'data':None}
+history_cache_lock=threading.Lock()
 def lane_task_id(s):
     if not isinstance(s,dict) or 'task_id' not in s:return tasks.DEFAULT_TASK_ID
     tid=s['task_id']
@@ -843,6 +846,7 @@ def race():
             tmp=run_dir/'results.json.tmp'
             tmp.write_text(json.dumps(lanes,ensure_ascii=False,indent=2),encoding='utf8')
             tmp.replace(run_dir/'results.json')
+            history_cache['key']=None
             try:write_report(run_dir,lanes)
             except Exception:(run_dir/'report-error.txt').write_text(traceback.format_exc(),encoding='utf-8')
             with publish_lock:series_state=dict(index=idx,total=total,completed=idx)
@@ -1080,7 +1084,33 @@ def round_drc_report(run,side):
     except ValueError as e:raise RoundReviewError(f'DRC 报告格式错误（{e}）',422)
     return dict(run=run,side=side,**parsed)
 
+def _file_sig(path):
+    try:
+        st=path.stat()
+        return (st.st_mtime_ns,st.st_size)
+    except OSError:
+        return None
+
+def _history_signature():
+    items=[str(RUNS.resolve()),str(PRICING_FILE.resolve()),_file_sig(PRICING_FILE)]
+    try:files=sorted(RUNS.glob('*/results.json'),key=lambda p:p.parent.name,reverse=True)
+    except OSError:files=[]
+    for f in files:
+        folder=f.parent
+        items.append((folder.name,_file_sig(f),_file_sig(folder/'task.json'),_file_sig(folder/'赛后评审.md'),_file_sig(folder)))
+    return tuple(items)
+
 def build_history():
+    key=_history_signature()
+    with history_cache_lock:
+        if history_cache['key']==key and history_cache['data'] is not None:
+            return history_cache['data']
+        data=_build_history_uncached()
+        history_cache['key']=key
+        history_cache['data']=data
+        return data
+
+def _build_history_uncached():
     pricing=load_pricing();rounds=[];agg={}
     for f in sorted(RUNS.glob('*/results.json'),key=lambda p:p.parent.name,reverse=True):
         folder=round_folder(f.parent.name)
@@ -1098,11 +1128,23 @@ def build_history():
             mirror=views[0]['model']==views[1]['model'] and views[0].get('effort')==views[1].get('effort')
             outcome=dict(outcome_version=OUTCOME_VERSION,reason='pending',winner=None,leader=None,counted=False,
                          mirror=mirror,note='复核未结束，暂不判胜')
-        tmeta=round_task(folder,saved)
+        snap_doc=_load_snapshot_doc(folder)
+        snap=_snapshot_parts(snap_doc)
+        if snap:
+            tmeta=_meta_of(DEFAULT_TASK)
+            tmeta.update({k:v for k,v in snap[0].items() if k in tasks.PUBLIC_FIELDS})
+            if type(tmeta.get('limit')) is not int or tmeta['limit']<=0:tmeta['limit']=DEFAULT_LIMIT
+        else:
+            tmeta=round_task(folder,saved)
+        if snap_doc and 'mode' in snap_doc:
+            rmode=snap_doc['mode'] if valid_mode(snap_doc['mode']) else None
+        else:
+            rmode=lane_mode(saved[0])
+        rseries=_clean_series(snap_doc.get('series')) if snap_doc else None
         rounds.append(dict(run=folder.name,lanes=views,**outcome,
                            manual=(folder/'赛后评审.md').is_file(),
                            legacy=any('audit_status' not in s for s in saved),
-                           mode=round_mode(folder,saved),series=round_series(folder),
+                           mode=rmode,series=rseries,
                            task_id=views[0]['task_id'],task_version=views[0]['task_version'],
                            task_title=tmeta.get('title'),task_difficulty=tmeta.get('difficulty') or '',
                            task_level=tmeta.get('level') or ''))
@@ -1271,23 +1313,32 @@ def files_for(project):
 
 FILES=files_for(_meta_of(DEFAULT_TASK)['project'])
 
+ASSET_REF=re.compile(r'((?:href|src)=")/assets/([A-Za-z0-9_-]+\.(?:css|js))(?:\?v=[^"]*)?"')
+def version_assets(html):
+    def repl(m):
+        f=ROOT/'web'/'assets'/m[2]
+        try:st=f.stat()
+        except OSError:return m.group(0)
+        return f'{m[1]}/assets/{m[2]}?v={st.st_mtime_ns:x}-{st.st_size:x}"'
+    return ASSET_REF.sub(repl,html)
+
 def round_page(data,busy=False):
     title=str((data.get('task') or {}).get('title') or '历史轮次')
     raw=(json.dumps(data,ensure_ascii=False).replace('<','\\u003c').replace('>','\\u003e')
          .replace('&','\\u0026').replace('\u2028','\\u2028').replace('\u2029','\\u2029'))
-    return Template((ROOT/'web'/'round.html').read_text('utf-8')).substitute(
+    return version_assets(Template((ROOT/'web'/'round.html').read_text('utf-8')).substitute(
         task_title=escape(title),run=escape(data['run']),round_data=raw,
-        shell_busy='1' if busy else '0')
+        shell_busy='1' if busy else '0'))
 
 def round_error_page(message,busy=False):
-    return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+    return version_assets('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
             '<title>无法打开历史复盘 · KiCad 硬件评测平台</title><link rel="icon" href="data:,">'
             '<link rel="stylesheet" href="/assets/platform.css"><link rel="stylesheet" href="/assets/round.css"></head>'
-            f'<body data-page="round-error" data-shell-busy="{1 if busy else 0}"><div data-platform-header="history"></div>'
+            f'<body data-page="round-error" data-shell-busy="{1 if busy else 0}"><div data-platform-header="history"></div><script src="/assets/platform.js"></script><div class="platform-main">'
             '<main id="mainContent" class="round-main" tabindex="-1"><section class="round-error-card" role="alert">'
             '<small class="eyebrow">ROUND REVIEW · 历史复盘</small><h1>无法打开历史复盘</h1>'
             '<p id="roundError">'+escape(message)+'</p><div class="round-error-actions"><a id="roundErrorBack" class="tool-link" href="/leaderboard">返回排行榜</a><a id="roundErrorHistory" class="tool-link" href="/history-records">返回历史战绩</a></div>'
-            '</section></main><script src="/assets/platform.js"></script></body></html>')
+            '</section></main></div></body></html>')
 
 def file_page(folder,busy=False):
     groups={'本轮汇总':[], 'A 组':[], 'B 组':[]}
@@ -1298,17 +1349,18 @@ def file_page(folder,busy=False):
         groups[group].append(f'<a href="{name}" {action}>{name}</a>')
     listing=''.join(f'<section><h2>{label}</h2>'+(''.join(links) or '暂无文件')+'</section>'
                     for label,links in groups.items())
-    return Template((ROOT/'web'/'files.html').read_text('utf8')).substitute(
+    return version_assets(Template((ROOT/'web'/'files.html').read_text('utf8')).substitute(
         run=folder.name,folder=escape(str(folder)),listing=listing,task_title=escape(str(round_task(folder).get('title') or '当前赛题')),
-        shell_busy='1' if busy else '0')
+        shell_busy='1' if busy else '0'))
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
-    def reply(self,data,kind='text/plain',code=200):
+    def reply(self,data,kind='text/plain',code=200,cache='no-store',etag=None):
         if isinstance(data,str):data=data.encode('utf8')
         self.send_response(code)
         self.send_header('Content-Type',kind+('; charset=utf-8' if kind.startswith('text') else ''))
-        self.send_header('Cache-Control','no-store')
+        self.send_header('Cache-Control',cache)
+        if etag:self.send_header('ETag',etag)
         self.send_header('X-Frame-Options','DENY')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Cross-Origin-Resource-Policy','same-origin')
@@ -1316,6 +1368,25 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         try:self.wfile.write(data)
         except (BrokenPipeError,ConnectionAbortedError,ConnectionResetError):pass
+    def reply_asset(self,path,versioned=False):
+        try:st=path.stat()
+        except OSError:return self.reply('Not found',code=404)
+        etag=f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+        cache='public, max-age=31536000, immutable' if versioned else 'no-cache'
+        if self.headers.get('If-None-Match')==etag:
+            self.send_response(304)
+            self.send_header('Cache-Control',cache)
+            self.send_header('ETag',etag)
+            self.send_header('X-Frame-Options','DENY')
+            self.send_header('X-Content-Type-Options','nosniff')
+            self.send_header('Cross-Origin-Resource-Policy','same-origin')
+            self.send_header('Content-Length','0')
+            self.end_headers()
+            return
+        kind='text/css' if path.suffix=='.css' else 'text/javascript'
+        return self.reply(path.read_bytes(),kind,cache=cache,etag=etag)
+    def reply_html(self,path):
+        return self.reply(version_assets(path.read_text('utf-8')),'text/html')
     def redirect(self,location):
         self.send_response(302)
         self.send_header('Location',location)
@@ -1337,15 +1408,15 @@ class Handler(BaseHTTPRequestHandler):
                 kept=[(k,v) for k in ('task_id','taskPicker') for v in params.get(k,[])]
                 kept.append(('new','1'))
                 return self.redirect('/arena?'+urlencode(kept))
-            return self.reply((ROOT/'web'/'home.html').read_bytes(),'text/html')
-        if path in ('/arena','/arena/'):return self.reply((ROOT/'web'/'index.html').read_bytes(),'text/html')
+            return self.reply_html(ROOT/'web'/'home.html')
+        if path in ('/arena','/arena/'):return self.reply_html(ROOT/'web'/'index.html')
         if path in ('/leaderboard','/leaderboard/','/history-records','/history-records/'):
-            return self.reply((ROOT/'web'/'history.html').read_bytes(),'text/html')
-        if path in ('/task-library','/task-library/'):return self.reply((ROOT/'web'/'task-library.html').read_bytes(),'text/html')
+            return self.reply_html(ROOT/'web'/'history.html')
+        if path in ('/task-library','/task-library/'):return self.reply_html(ROOT/'web'/'task-library.html')
         m=re.fullmatch(r'/assets/([A-Za-z0-9_-]+\.(?:css|js))',path)
         if m:
             f=ROOT/'web'/'assets'/m[1]
-            if f.is_file():return self.reply(f.read_bytes(),'text/css' if f.suffix=='.css' else 'text/javascript')
+            if f.is_file():return self.reply_asset(f,bool(split.query))
             return self.reply('Not found',code=404)
         m=re.fullmatch(r'/rounds/([^/]+)/([^/]+)/drc',path)
         if m:
@@ -1493,6 +1564,11 @@ class Handler(BaseHTTPRequestHandler):
             else:return self.reply('当前状态无法执行',code=409)
         self.reply('OK')
 
+def _warm_history_cache():
+    try:
+        if all((f.parent/'自动评审.md').is_file() for f in RUNS.glob('*/results.json')):build_history()
+    except Exception:pass
+
 if __name__=='__main__':
     address=('127.0.0.1',17851)
     url='http://127.0.0.1:17851/'
@@ -1501,6 +1577,9 @@ if __name__=='__main__':
         if '--silent' not in sys.argv:webbrowser.open(url)
         sys.exit(0)
     server.address=urlsplit(url).netloc
+    try:dependency_status()
+    except Exception:pass
+    threading.Thread(target=_warm_history_cache,daemon=True).start()
     if '--silent' not in sys.argv:webbrowser.open(url)
     print(url,flush=True)
     try:server.serve_forever()

@@ -10,6 +10,8 @@
   <button id="priceBtn" class="icon-btn" type="button" title="Token 单价设置" aria-label="Token 单价设置"><svg class="ico"><use href="#i-sliders"/></svg></button>
   <button id="close" class="icon-btn danger-hover" type="button" title="关闭服务" aria-label="关闭服务"><svg class="ico"><use href="#i-power"/></svg></button>
 </div>
+<script src="/assets/platform.js"></script>
+<div class="platform-main">
 <main id="mainContent" tabindex="-1">
   <section class="arena-overview" id="arenaOverview" aria-label="本轮概览">
     <div class="phase-strip" id="workState" data-phase="setup">
@@ -46,7 +48,7 @@
   </section>
 
   <section class="setup-panel" id="setupPanel" aria-label="赛前赛制与赛题配置">
-    <div class="setup-head"><div><h2>创建比赛</h2><p>选择赛题与赛制，再在下方 A / B 卡片确定模型和思考强度；点「同时开赛」才会调用模型额度。</p></div><div class="setup-head-actions"><div id="setupBriefSlot"></div><span class="setup-tag">未开赛 · 可自由调整</span></div></div>
+    <div class="setup-head"><div><h2>创建比赛</h2><p>选择赛题与赛制，再在下方 A / B 卡片确定模型和思考强度；点「同时开赛」才会调用模型额度。</p></div><div class="setup-head-actions"><div id="setupBriefSlot"><button id="brief" class="tool-btn" type="button"><svg class="ico"><use href="#i-brief"/></svg><span id="briefLabel">赛题</span></button></div><span class="setup-tag">未开赛 · 可自由调整</span></div></div>
     <p class="setup-summary" id="setupSummary"></p>
     <div id="setupRunConfigSlot" class="run-config-slot">
       <div class="run-config-bar" id="runConfigBar">
@@ -64,7 +66,7 @@
     <button id="focusBtn" class="tool-btn on" type="button" title="默认聚焦板框主体；切换完整画布可查看板外走线" aria-pressed="true"><svg class="ico"><use href="#i-focus"/></svg><span>板框聚焦</span></button>
     <span class="sync-hint" title="每 10 秒检查已保存的图纸；滚轮缩放，拖拽平移，点击图纸放大"><i class="sync-dot"></i><span class="sr-only">实时同步预览</span></span>
     <span class="push"></span>
-    <span id="briefToolbarSlot" class="brief-slot"><button id="brief" class="tool-btn" type="button"><svg class="ico"><use href="#i-brief"/></svg><span id="briefLabel">赛题</span></button></span>
+    <span id="briefToolbarSlot" class="brief-slot"></span>
     <a id="files" class="tool-link tool-btn" target="_blank" rel="noopener" aria-disabled="true"><svg class="ico"><use href="#i-file"/></svg>文件</a>
   </div>
 
@@ -101,6 +103,7 @@
   </footer>
 
 </main>
+</div>
 <dialog id="modal" class="dlg" style="width:min(92vw,880px)" aria-labelledby="briefModalTitle"><div class="dlg-head"><h2 id="briefModalTitle">赛题详情</h2><button type="button" class="icon-btn" onclick="this.closest('dialog').close()" aria-label="关闭" title="关闭"><svg class="ico"><use href="#i-close"/></svg></button></div><pre style="padding:16px 22px 22px;margin:0;color:var(--ink)"></pre></dialog>
 
 <dialog id="taskModal" class="dlg task-dlg" aria-labelledby="taskModalTitle">
@@ -128,7 +131,6 @@
 <dialog id="zoom" tabindex="-1"><div class="zoom-head"><b>图纸放大预览</b><span class="muted" style="font-size:12px">滚轮缩放 · 拖拽平移 · 双击复位</span><div class="zoom-ctl push"><button type="button" id="zoomOut" title="缩小" aria-label="缩小">−</button><span id="zoomPct" class="zoom-pct">100%</span><button type="button" id="zoomIn" title="放大" aria-label="放大">+</button><button type="button" id="zoomReset" title="适应窗口" aria-label="适应窗口">适应</button></div><button type="button" onclick="this.closest('dialog').close()" aria-label="关闭放大预览">返回</button></div><div class="zoom-stage" id="zoomStage"><img id="zoomImg" alt="图纸放大预览" draggable="false"></div></dialog>
 <dialog id="scoreModal" class="dlg" aria-labelledby="scoreTitle"><div class="dlg-head"><h2 id="scoreTitle">自动评分明细</h2><button type="button" class="icon-btn" onclick="this.closest('dialog').close()" aria-label="关闭" title="关闭"><svg class="ico"><use href="#i-close"/></svg></button></div><div class="body" id="scoreBody"></div></dialog>
 
-<script src="/assets/platform.js"></script>
 <script src="/assets/task-topology.js"></script>
 <script src="/assets/review-compare.js"></script>
 <script src="/assets/arena.js"></script>
