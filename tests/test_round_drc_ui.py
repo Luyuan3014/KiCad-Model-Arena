@@ -290,6 +290,14 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     zoom = int(page.locator('.round-viewer[data-side="A"] .round-zoom-val').text_content().rstrip('%'))
                     assert zoom >= 240, zoom
                     expect(page.locator('#drcLocateStatus')).to_contain_text('108.73')
+                    ctx_a = page.locator('.round-viewer[data-side="A"] .round-viewer-drc-context')
+                    expect(ctx_a).to_be_visible()
+                    expect(ctx_a).to_contain_text('F.Cu')
+                    expect(ctx_a).to_contain_text('tracks_crossing')
+                    expect(ctx_a).to_contain_text('108.73')
+                    expect(ctx_a).to_contain_text('97.4')
+                    expect(ctx_a).to_contain_text('多层叠图可能遮挡走线')
+                    expect(page.locator('.round-viewer[data-side="B"] .round-viewer-drc-context')).to_be_hidden()
                     # Keyboard continues on the focused PCB viewport; Alt+R returns to the issue.
                     page.keyboard.press('=')
                     assert int(page.locator('.round-viewer[data-side="A"] .round-zoom-val').text_content().rstrip('%')) > zoom
@@ -327,8 +335,20 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert vbb['y'] >= 0 and vbb['y'] + vbb['height'] <= 930, vbb
                     assert 0 <= pcb['x'] <= 1440 and 0 <= pcb['y'] <= 930, pcb
                     assert vpb.evaluate('el => document.activeElement === el') is True
+                    expect(page.locator('.round-viewer[data-side="A"] .round-viewer-drc-context')).to_be_hidden()
+                    ctx_b = page.locator('.round-viewer[data-side="B"] .round-viewer-drc-context')
+                    expect(ctx_b).to_be_visible()
+                    expect(ctx_b).to_contain_text('F.Cu')
+                    expect(ctx_b).to_contain_text('shorting_items')
+                    expect(ctx_b).to_contain_text('110')
+                    expect(ctx_b).to_contain_text('90')
+                    expect(ctx_b).to_contain_text('多层叠图可能遮挡走线')
                     page.locator('.round-viewer[data-side="B"] button[data-act="drc-return"]').click()
                     expect(page.locator('.drc-item[data-item-id="violations:0"] button.drc-locate-btn')).to_be_focused()
+                    # Filter switch clears the selected issue context and highlight.
+                    page.locator('#drcCategoryFilters button[data-category="warning"]').click()
+                    expect(page.locator('.round-viewer-drc-context:visible')).to_have_count(0)
+                    assert page.locator('.round-drc-pin').count() == 0
 
                     # Escape closes and returns focus to the last DRC trigger.
                     page.locator('#drcClose').focus()
@@ -359,6 +379,11 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     pc_a = pin_a_mobile.evaluate("el => { const r=el.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; }")
                     assert 0 <= pc_a['x'] <= 390 and 0 <= pc_a['y'] <= 844, pc_a
                     assert page.locator('.round-viewer[data-side="A"] .round-viewport').evaluate('el => document.activeElement === el') is True
+                    ctx_a_mobile = page.locator('.round-viewer[data-side="A"] .round-viewer-drc-context')
+                    expect(ctx_a_mobile).to_be_visible()
+                    expect(ctx_a_mobile).to_contain_text('F.Cu')
+                    expect(ctx_a_mobile).to_contain_text('tracks_crossing')
+                    expect(ctx_a_mobile).to_contain_text('108.73')
                     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
                     # Narrow-screen B group: filter, locate, keep marker and viewport visible in browser viewport.
                     page.goto(base_url + f'/rounds/{ui_id}', wait_until='domcontentloaded')
@@ -377,6 +402,12 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert vb_b['y'] >= 0 and vb_b['y'] + vb_b['height'] <= 844, vb_b
                     assert vp_b_mobile.evaluate('el => document.activeElement === el') is True
                     expect(page.locator('.round-viewer[data-side="B"] button[data-act="drc-return"]')).to_be_visible()
+                    ctx_b_mobile = page.locator('.round-viewer[data-side="B"] .round-viewer-drc-context')
+                    expect(ctx_b_mobile).to_be_visible()
+                    expect(ctx_b_mobile).to_contain_text('F.Cu')
+                    expect(ctx_b_mobile).to_contain_text('shorting_items')
+                    expect(ctx_b_mobile).to_contain_text('110')
+                    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
                     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
 
                     # Old round without .view.json: readable list, no guessed marker, explicit reason.
@@ -488,6 +519,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.wait_for_timeout(750)
                     assert page.locator('.round-drc-pin').count() == 0
                     expect(page.locator('#drcLocateStatus')).to_contain_text('取消')
+                    expect(page.locator('.round-viewer-drc-context:visible')).to_have_count(0)
                     server.delays.clear()
                     assert errors == [], errors
                 finally:

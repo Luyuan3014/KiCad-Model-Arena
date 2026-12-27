@@ -46,7 +46,24 @@
   const box=$('#drcLocateStatus');if(!box)return;
   box.hidden=!text;box.className='drc-locate-status'+(cls?' '+cls:'');box.textContent=text||'';
  }
- function clearDrcPins(){views.forEach(st=>{if(st){st.drcPoint=null;if(st.renderDrcPin)st.renderDrcPin();}});}
+ function setViewerDrcContext(st,item){
+  if(!st?.drcCtx)return;
+  st.drcCtx.replaceChildren();
+  if(!item){st.drcCtx.hidden=true;return;}
+  st.drcCtx.hidden=false;
+  const head=el('div','round-viewer-drc-head');
+  head.append(el('strong','','已定位问题'));
+  head.append(el('span','drc-badge '+String(item.category||''),DRC_CAT_LABEL[item.category]||'问题'));
+  head.append(el('span','round-viewer-drc-type',item.type||'未指定类型'));
+  st.drcCtx.append(head);
+  const meta=el('div','round-viewer-drc-meta');
+  meta.append(el('span','','图层 '+(item.layer||'未提供')));
+  meta.append(el('span','','坐标 '+fmtCoord(item.pos_mm?.x)+', '+fmtCoord(item.pos_mm?.y)+' mm'));
+  st.drcCtx.append(meta);
+  st.drcCtx.append(el('p','round-viewer-drc-note','多层叠图可能遮挡走线（未提供分层导出）。'));
+ }
+ function clearDrcPins(){views.forEach(st=>{if(st){st.drcPoint=null;st.drcItem=null;setViewerDrcContext(st,null);if(st.renderDrcPin)st.renderDrcPin();}});}
+ function clearDrcSelection(){drcState.locateSeq++;drcState.pendingLocate=false;drcState.activeLocate=null;clearDrcPins();setLocateMessage('');}
  function previewCapability(side){
   const s=lanes['AB'.indexOf(side)]||{},pv=s.previews&&typeof s.previews==='object'?s.previews:null;
   const p=pv&&pv.pcb&&typeof pv.pcb==='object'?pv.pcb:null;
@@ -158,8 +175,10 @@
    card.className='round-viewer';card.dataset.side=side;
    card.innerHTML='<div class="round-viewer-head"><div class="round-viewer-title"><span class="lane-tag '+side.toLowerCase()+'">'+side+'</span><b>'+esc(model)+'</b><span class="round-effort">'+esc(effort)+'</span></div>'+
     '<div class="round-viewer-tools"'+(available?'':' hidden')+'><button type="button" data-act="drc-return" hidden title="返回 DRC 问题（Alt+R）" aria-keyshortcuts="Alt+R">返回问题</button><button type="button" data-act="focus" hidden title="切换板框聚焦/完整画布">完整画布</button><button type="button" data-act="out" title="缩小" aria-label="缩小">−</button><button type="button" data-act="fit" title="适应视图" aria-label="适应视图">适应</button><button type="button" data-act="in" title="放大" aria-label="放大">+</button><span class="round-zoom-val" aria-live="polite">100%</span></div></div>'+
+    '<div class="round-viewer-drc-context" hidden></div>'+
     '<div class="round-viewport" tabindex="0" role="region" aria-label="'+side+' 组'+kindLabel+'预览"></div>';
    const viewport=card.querySelector('.round-viewport'),tools=card.querySelector('.round-viewer-tools'),focusBtn=card.querySelector('[data-act="focus"]');
+   st.drcCtx=card.querySelector('.round-viewer-drc-context');
    if(!available){
     viewport.innerHTML='<div class="round-placeholder">暂无'+kindLabel+'预览</div>';
     host.append(card);return;
@@ -361,7 +380,7 @@
    const b=el('button','',label+' '+n);b.type='button';b.dataset.category=cat;
    b.setAttribute('aria-pressed',String(st.category===cat));
    b.addEventListener('click',()=>{
-    st.category=cat;st.type='';renderDrcPanel();
+    st.category=cat;st.type='';clearDrcSelection();renderDrcPanel();
     const next=document.querySelector('#drcCategoryFilters button[data-category="'+cat+'"]');
     if(next)next.focus({preventScroll:true});
    });
@@ -373,7 +392,7 @@
   const allOpt=el('option','','全部类型');allOpt.value='';typeSel.append(allOpt);
   keys.forEach(k=>{const opt=el('option','',k==='e:'?'未指定类型':k.slice(2));opt.value=k;typeSel.append(opt);});
   typeSel.value=st.type;
-  typeSel.onchange=()=>{st.type=typeSel.value;renderDrcPanel();const next=$('#drcTypeFilter');if(next)next.focus({preventScroll:true});};
+  typeSel.onchange=()=>{st.type=typeSel.value;clearDrcSelection();renderDrcPanel();const next=$('#drcTypeFilter');if(next)next.focus({preventScroll:true});};
   const filtered=byCat.filter(it=>!st.type||drcTypeKey(it)===st.type);
   if(data.zero_issues&&allItems.length===0){itemsHost.append(el('div','drc-state drc-zero','报告有效，未发现 DRC 问题（真正零问题）。'));return;}
   if(!filtered.length){itemsHost.append(el('div','drc-state','当前筛选条件下没有问题；报告共 '+counts.total+' 条。'));return;}
@@ -498,7 +517,7 @@
   if(!Number.isFinite(px)||!Number.isFinite(py)||px<0||py<0||px>st.meta.w||py>st.meta.h){
    setLocateMessage('问题坐标超出当前 PCB 预览范围，已拒绝标点。','warn');return;
   }
-  st.drcPoint={px,py,category:item.category,itemId:item.id};
+  st.drcPoint={px,py,category:item.category,itemId:item.id};st.drcItem=item;setViewerDrcContext(st,item);
   st.z=Math.max(st.z,2.4);st.layout();
   const r=st.focus&&st.meta.focus?st.meta.focus:[0,0,st.meta.w,st.meta.h],S=st.S||1;
   st.px=(r[0]+r[2]/2-px)*S;st.py=(r[1]+r[3]/2-py)*S;st.layout();
