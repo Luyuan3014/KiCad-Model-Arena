@@ -14,6 +14,12 @@ python -B src/arena.py
 
 同一端口只运行一个实例。修改 Python 后，先在空闲时点击「关闭服务」，再从此目录启动。修改页面后刷新浏览器即可。
 
+## 平台外壳与三种工作态
+
+顶部导航在所有页面共用：「竞技场」返回 `/`，「战绩 / 排行榜」进入独立页面 `/leaderboard`（可直接访问与刷新，旧 `/#historyPanel` 自动重定向到该页），「赛题库」进入独立页面 `/task-library`（可直接访问与刷新；竞技场「换题」快捷弹窗与旧 `/?taskPicker=1` 仍兼容）。竞技场按服务端 `/state` 切换赛前配置（`!run`）、赛中观赛（`busy`）与赛后复盘（有 `run` 且非 `busy`）；本轮图纸、标题、模式与判定始终读本轮字段，下轮选题/模式/轮数与卡片内折叠的下轮模型档位互不覆盖。赛前为「创建比赛」视图，隐藏空画布与图纸工具栏；竞技场不再挂载完整战绩表，赛后提供「查看全部战绩」入口。战绩页共用外壳与单价弹窗，承载榜单、轮次、筛选、Token/成本汇总和单价持久化。题库页以卡片网格展示拓扑、难度、规格与摘要，支持难度筛选、搜索、完整题面和失败重试；「选用此题」经 `/?task_id=<id>` 跳转，竞技场按 `/tasks` 校验后只更新拟用题或下一轮设置（`busy` 时禁用并拒绝参数生效），绝不自动开赛。
+
+赛后复盘在双方最终图纸/评分卡之后、下轮配置之前提供「本轮对比」区（判定栏另有「本轮对比」跳转链接）：展示总分差（A−B）与分数较高方、仅由后端 `outcome` 生成的正式判定、`/state.lanes` 的硬门槛结论、五类已有评分子项成对得分/差值/条形与最大分项差值，以及 ERC/DRC/未连接/图板差异/用时/总 Token 差异。正式胜方、passed、outcome 与总分均不在前端重算；双方未通过只展示分项差并标注非正式胜方，复核 pending/unverified、中止或旧字段缺失时标注「数据不完整，仅供定位差异」，缺失显示「—」，结果随赛后轮询更新且不受下轮草稿影响。
+
 ## 选哪种模式
 
 首次使用建议选标准模式和 1 轮。复现旧工具限制时选传统模式。增强模式增加自动布线、仿真和工程分析工具。选择「自主设计 · 宽压指示灯」会切到自主模式，允许自行选择限流位置、阻值和封装。按 Shift+H 可同时选择两个模型各自目录中的最高思考档。历史按模式分榜。
@@ -35,7 +41,7 @@ python -B src/arena.py
 ```text
 ├─ Start.cmd            # 一键启动入口（根目录双击）
 ├─ src/                 # 后端与裁判：arena.py（服务/赛程）、tasks.py（赛题与裁判注册表）、judge.py（五灯 V1）、judge_circuit.py（LED/555 两题评分）、verify.py（路径校验）
-├─ web/                 # 前端页面：index.html、files.html
+├─ web/                 # 前端页面（index.html、history.html、task-library.html、files.html）与共享/页面资源（assets/）
 ├─ task/                # 默认五灯板（task.json、brief.txt、Starter/）及 led-indicator/、timer-led/、repair-led/、open-led/
 ├─ tests/               # 离线测试：test_arena.py、test_judge.py、test_judge_v3.py、test_tasks.py、test_multi_task.py
 ├─ Runs/                # 比赛输出目录（本地生成，Git 忽略）
@@ -46,7 +52,13 @@ python -B src/arena.py
 
 | 修改内容 | 入口 |
 | --- | --- |
-| 模型设置、题库选题、分题战绩筛选、进度与图纸预览 | `web/index.html` |
+| 页面骨架与弹窗结构 | `web/index.html` |
+| 三态工作布局、题库选题、模型/模式设置、图纸与准星、评分明细、复盘入口与轮询 | `web/assets/arena.js`、`web/assets/arena.css` |
+| 赛后「本轮对比」纯展示数据整理与渲染（只读 `/state`，后端 outcome 唯一判定来源） | `web/assets/review-compare.js` |
+| 战绩中心页（`/leaderboard`）结构、样式、筛选/分榜/汇总与历史轮次渲染 | `web/history.html`、`web/assets/history.css`、`web/assets/history.js` |
+| 多页统一顶部导航、公共设计变量/基础样式、图标、格式化/请求工具与共享单价弹窗 | `web/assets/platform.css`、`web/assets/platform.js` |
+| 赛题库独立页（`/task-library`）卡片、筛选/搜索、题面弹窗与忙时锁定 | `web/task-library.html`、`web/assets/task-library.css`、`web/assets/task-library.js` |
+| 共享电路拓扑 SVG（竞技场选题弹窗与题库卡片/题面弹窗共用） | `web/assets/task-topology.js` |
 | 本轮文件页 | `web/files.html` |
 | 模型目录、文件与工具白名单、定时、双路进程、Token 统计、历史战绩、单价配置与本地 HTTP 接口 | `src/arena.py` |
 | 默认题名称与摘要（重启及新轮生效，进行/显示中轮次读快照） | `task/task.json` |
@@ -61,7 +73,10 @@ python -B src/arena.py
 | 本机参赛参数、文件、单价、Token 与历史战绩接口测试（不调用模型） | `python -B tests/test_arena.py` |
 | 赛题注册校验与 `/tasks`、`/brief`、`/state.task` 接口测试（不调用模型） | `python -B tests/test_tasks.py` |
 | 多题开赛、赛程/裁判参数化、白名单、历史分组与重启恢复测试（模拟进程，不调用模型） | `python -B tests/test_multi_task.py` |
-| 题库选题弹窗、分题战绩筛选、手机/键盘/XSS/断网保护 Chromium 离线测试（不调用模型） | `python -B tests/test_web_v3.py` |
+| 题库选题弹窗、赛前/赛中/赛后布局、旧锚点兼容、手机/键盘/XSS/断网保护 Chromium 离线测试（不调用模型） | `python -B tests/test_web_v3.py` |
+| 独立战绩页直达/刷新、筛选/模式分榜/汇总一致性、单价持久化、跨页与旧锚点、XSS、空态与 390px Chromium 测试 | `python -B tests/test_history_page.py` |
+| 独立题库页直达/刷新、共享拓扑、筛选/搜索/零结果、题面失败重试、跨页选用与忙时锁定、参数校验/XSS/390px 测试 | `python -B tests/test_task_library.py` |
+| 赛后对比区成对指标、最大差值、双失败/平局/镜像/pending/unverified/中止/缺失边界、草稿隔离、轮询更新、XSS/390px 测试 | `python -B tests/test_review_compare.py` |
 | 新题正反网表、极性/无极性互换、满分/空板/扣分与陈旧证据防护测试 | `python -B tests/test_judge_v3.py` |
 
 模型与档位来自 Codex 配置的 `model_catalog_json`，更新目录后重启竞技场并刷新页面。题库现有五题：默认 `led-chaser`（工程 `Chase`，2700 秒）、`led-indicator`（工程 `Indicator`，900 秒，3 件 3 网）、`timer-led`（工程 `Timer`，1500 秒，9 件 7 网）、`repair-led` 和 `open-led`（均为 3 件 3 网）；各题时限、工程主名与裁判键集中定义在 `src/tasks.py`，裁判实现集中在 `tasks.JUDGES`。`POST /start` 支持旧数组（默认题）和 `{task_id, lanes}`；页面顶部「题库选题」弹窗可选择任意已注册题目，确认选题不启动比赛，点击开赛才提交 `{task_id, lanes, mode, rounds}`。历史战绩支持按模式、题目与难度筛选。详见 [使用说明](使用说明.md) 的题库与评分口径。
