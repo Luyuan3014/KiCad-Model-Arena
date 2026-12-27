@@ -290,12 +290,8 @@ def _trace_led_drivers(idx, led_index, n_gnd, n_vcc):
 
 
 def _deduce_cycle(idx, rules_by_id):
-    relevant = ('J1.1', 'J1.2', 'U1.3', 'U2.14', 'U2.13', 'U2.15', 'U2.1')
-    relevant += tuple(f'U2.{p}' for p in Q_OUTPUT_PINS)
-    for led_index in range(1, 6):
-        relevant += (f'D{led_index}.1', f'D{led_index}.2')
-    if idx.has_ambiguous(relevant):
-        return _cycle_unknown('关键引脚在网表中归属冲突，无法推断五步循环')
+    if idx.ambiguous_pins:
+        return _cycle_unknown('网表中部分引脚存在重复节点或归属冲突，连接证据自相矛盾，无法推断五步循环')
 
     n_vcc, n_gnd = idx.net_of('J1.1'), idx.net_of('J1.2')
     if n_vcc is None or n_gnd is None:
@@ -311,10 +307,14 @@ def _deduce_cycle(idx, rules_by_id):
     if len(idx.members(n_clk)) <= 1:
         return _cycle_fail('U2.14 时钟脚单独成网悬空，未接时钟驱动', [])
     if rules_by_id['clock_link']['status'] != 'pass':
+        if rules_by_id['clock_link']['status'] == 'unknown':
+            return _cycle_unknown('时钟引脚连接证据不完整或冲突，无法推断有效时钟')
         if idx.net_of('U1.3') == n_clk:
             return _cycle_fail(f'时钟网确证混入其它引脚（{idx.members(n_clk)}），独立时钟驱动被破坏，不能实现五步循环', [])
         return _cycle_unknown(f'U2.14 未由已识别的 U1.3 输出驱动（当前网络引脚={idx.members(n_clk)}），时钟来源拓扑无法推断')
     if rules_by_id['timer_network']['status'] != 'pass':
+        if rules_by_id['timer_network']['status'] == 'unknown':
+            return _cycle_unknown('555 定时网络引脚证据存在冲突，无法推断定时回路状态')
         return _cycle_fail('555 定时网络引脚规则确证失败（定时回路断线、短接或极性错误），不能实现五步循环', [])
 
     n_en = idx.net_of('U2.13')
@@ -384,6 +384,9 @@ def _deduce_cycle(idx, rules_by_id):
     if branch_problems:
         return _cycle_fail('存在已确认的电路连接错误，不能判定为五步循环通过：' + '；'.join(branch_problems), sequence)
 
+    unknown_rules = [r for r in rules_by_id.values() if r['status'] == 'unknown']
+    if unknown_rules:
+        return _cycle_unknown('部分引脚连接规则状态为无法推断（' + '、'.join(r['name'] for r in unknown_rules) + '），五步循环无法推断')
     nonpass_rules = [r for r in rules_by_id.values() if r['status'] != 'pass']
     if sequence == EXPECTED_CYCLE_SEQUENCE and not nonpass_rules:
         return dict(
@@ -450,7 +453,9 @@ def check_functional(root):
     rules = pin_rules + [cycle_rule]
 
     statuses = [r['status'] for r in pin_rules]
-    if 'fail' in statuses:
+    if idx.ambiguous_pins:
+        core_status = 'unknown'
+    elif 'fail' in statuses:
         core_status = 'fail'
     elif 'unknown' in statuses or cycle['status'] == 'unknown':
         core_status = 'unknown'

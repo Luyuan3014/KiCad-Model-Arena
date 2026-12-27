@@ -279,4 +279,17 @@ for ch, q_pin in enumerate(q_pins, 1):
     assert r_short['core_status'] == 'fail' and r_short['cycle']['status'] == 'fail'
     assert f'R{ch + 2}' in r_short['cycle']['explanation'] and '短接' in r_short['cycle']['explanation']
 
+# 8. Self-contradictory pin nodes (duplicate ownership in XML) make evidence unknown, never proven fail.
+for conflict_pin in ('R1.1', 'R4.2', 'C1.1', 'U1.6'):
+    c_root = make_root(BASE_GROUPS)
+    gnd_net = c_root.findall('nets/net')[1]
+    ref_name, p_num = conflict_pin.split('.')
+    ET.SubElement(gnd_net, 'node', ref=ref_name, pin=p_num)
+    c_res = judge_v2.check_functional(c_root)
+    assert c_res['core_status'] == 'unknown', (conflict_pin, c_res['core_status'], c_res['rules'])
+    assert c_res['cycle']['status'] == 'unknown', (conflict_pin, c_res['cycle'])
+    assert '确证' not in c_res['cycle']['explanation'], c_res['cycle']['explanation']
+    failed_rules = [r['rule'] for r in c_res['rules'] if r['status'] == 'fail']
+    assert not failed_rules, (conflict_pin, failed_rules)
+
 print('PASS')
