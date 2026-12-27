@@ -11,12 +11,14 @@ ET = judge.ET
 GROUP_MAX = judge.GROUP_MAX
 JUDGES = [('led-indicator', 'Indicator', judge_circuit.INDICATOR), ('timer-led', 'Timer', judge_circuit.TIMER)]
 
-# 1. Registry: three real tasks, exact params, single judge registry.
-assert tasks.DEFAULT_TASK_ID == 'led-chaser' and len(tasks.REGISTRY) == 3
+# 1. Registry: exact params, single judge registry.
+assert tasks.DEFAULT_TASK_ID == 'led-chaser' and len(tasks.REGISTRY) == 5
 expect_meta = {
     'led-chaser': ('Chase', '中等', 'L3', 2700, 20, 17, tasks.DEFAULT_JUDGE_KEY),
     'led-indicator': ('Indicator', '入门', 'L1', 900, 3, 3, 'led_indicator_v1'),
     'timer-led': ('Timer', '简单', 'L2', 1500, 9, 7, 'timer_led_v1'),
+    'repair-led': ('Indicator', '简单', 'L2', 900, 3, 3, 'led_indicator_v1'),
+    'open-led': ('Indicator', '简单', 'L2', 1200, 3, 3, 'open_led_v1'),
 }
 for tid, (proj, diff, lv, lim, parts, nets, jkey) in expect_meta.items():
     t = tasks.get_task(tid)
@@ -159,6 +161,28 @@ def write_fixture(j, base):
 def strip_pcb_segments(pcb_path):
     lines = [ln for ln in pcb_path.read_text('utf-8').splitlines() if not ln.strip().startswith('(segment ')]
     pcb_path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    base, review = write_fixture(judge_circuit.INDICATOR, Path(tmp))
+    open_led = judge_circuit.OPEN_LED
+    assert open_led.evaluate(base, review)['passed']
+    low_side = [['D1.2','J1.1'], ['D1.1','R1.2'], ['R1.1','J1.2']]
+    for val, ok in [('910', True), ('1k2', True), ('1.2K', True), ('1k', True), ('820', False),
+                    ('1k3', False), ('1e3', False), ('inf', False), ('', False), ('0', False), ('10k', False)]:
+        root = make_netlist_root(judge_circuit.INDICATOR, low_side, {'R1':val},
+                                 {'R1':'Resistor_SMD:R_0603_1608Metric','D1':'LED_THT:LED_D5.0mm'})
+        result = open_led.check(root)
+        assert result['wiring'] and result['bom'] is ok, (val, result)
+    assert not open_led.check(make_netlist_root(judge_circuit.INDICATOR, [swap_pins(g,'D1') for g in low_side]))['wiring']
+    assert not open_led.check(make_netlist_root(judge_circuit.INDICATOR, low_side, fp_override={'D1':'LED_THT:LED_D9.0mm'}))['bom']
+    assert '2.525～3.485' in open_led.evaluate(base, review)['operating_note']
+    for kind, count, expected in [('tracks_crossing',1,88),('shorting_items',1,88),('clearance',1,91),('clearance',3,89)]:
+        drc = dict(violations=[dict(type=kind,severity='error')]*count, unconnected_items=[], schematic_parity=[])
+        (review/'drc.json').write_text(json.dumps(drc), encoding='utf-8')
+        assert not open_led.evaluate(base, review)['passed']
+        assert open_led.score(base, review, {'mode':'engineer'})[0] == expected
+        assert judge_circuit.INDICATOR.score(base, review, {'mode':'legacy'})[0] == 96
 
 
 def drop_symbol(text, ref):

@@ -106,6 +106,9 @@ with tempfile.TemporaryDirectory() as td:
     total,detail=score(folder,review,st)
     assert total==100 and len(detail)==16 and all(i['got']==i['max'] for i in detail),(total,detail)
     assert sum(i['max'] for i in detail)==100 and set(GROUP_MAX)=={i['group'] for i in detail}
+    (review/'drc.json').write_text('{"violations":[{"type":"tracks_crossing","severity":"error"}]}',encoding='utf-8')
+    assert score(folder,review,dict(st,drc=1,mode='standard'))[0]==88
+    assert score(folder,review,dict(st,drc=1))[0]==96
 
     for kw,item_name,expected_total in [
         (dict(width=0.2),'走线与线宽',96),

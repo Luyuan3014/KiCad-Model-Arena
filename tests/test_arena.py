@@ -10,6 +10,15 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'src'))
 import arena, judge
 
+for unit, limit, window, expected in [('bytes',10000,128000,32768),('tokens',10000,128000,10000),
+                                       ('bytes',64000,200000,64000),('bytes',10000,32000,10000)]:
+    config=dict(context_window=window,truncation_policy=dict(mode=unit,limit=limit))
+    with patch.dict(arena.MODELS,{'probe':config}):
+        for mode in ('full','engineer','legacy','standard'):
+            entry=arena.lane_catalog_entry('probe',mode)
+            assert entry['truncation_policy']['limit']==(expected if mode in ('full','engineer') else limit)
+        assert config['truncation_policy']['limit']==limit
+
 def request(path,body=None,auth=True):
     conn=HTTPConnection(server.address,timeout=5)
     headers={'Origin':'http://'+server.address}
@@ -41,6 +50,14 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         for bad in [[],None,[choices[0]],[{},{}],[choices[0],dict(model=model,effort='unknown')],
                     [choices[0],dict(model='../invalid',effort=levels[0])]]:
             assert request('/start',json.dumps(bad))[0]==400
+        for bad_mode in (None,123,'','bogus','STANDARD','standard ',True):
+            assert request('/start',json.dumps({'task_id':'led-chaser','lanes':choices,'mode':bad_mode}))[0]==400, bad_mode
+        for bad_rounds in (None,0,2,4,6,-1,True,False,1.5,'3'):
+            assert request('/start',json.dumps({'task_id':'led-chaser','lanes':choices,'rounds':bad_rounds}))[0]==400, bad_rounds
+        for tid,md in [('open-led','legacy'),('open-led','standard'),('open-led','full'),
+                       ('led-chaser','engineer'),('repair-led','engineer'),('led-indicator','engineer')]:
+            assert request('/start',json.dumps({'task_id':tid,'lanes':choices,'mode':md}))[0]==400,(tid,md)
+            assert request('/start',json.dumps({'task_id':tid,'lanes':choices,'mode':md,'extra':1}))[0]==400
         assert not runs.exists()
         assert json.loads(request('/state')[1])['task']==arena.TASK and arena.TASK['title']
         assert not hasattr(arena,'task_display')
@@ -52,6 +69,10 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         assert json.loads(request('/state')[1])['outcome'] is None
         arena.busy=False
         state=json.loads(request('/state')[1])
+        assert state['mode']=='standard' and state['default_mode']=='standard' and state['series']['total']==1
+        assert all(s['mode']=='standard' for s in state['lanes'])
+        assert set(state['modes'])==set(arena.MODE_IDS) and 'ngspice' in state['dependencies']
+        assert state['task_modes']['open-led']==['engineer'] and state['task_modes']['repair-led']==['legacy','standard','full']
         folder=arena.run_dir
         for side,s,choice in zip('AB',state['lanes'],choices):
             assert s['model']==model and s['effort']==choice['effort']
@@ -303,7 +324,13 @@ def run_lane_case(audit_ok,score_ok=True):
         def _score(*a,**kw):
             if not score_ok:raise RuntimeError('score broken')
             return 96,[dict(group='验证',name='ERC',got=4,max=4,ok=True,note='ok')]
-        with patch.multiple(arena,run_dir=base,lanes=[s,b]), patch('shutil.copytree'), patch('subprocess.run'), \
+        def fake_run_pf(args,**kw):
+            sargs=[str(x) for x in args]
+            if sargs[1].endswith('preflight.py'):
+                fdir=Path(sargs[2]);review=fdir.parent/(fdir.name+'-review');review.mkdir(parents=True,exist_ok=True)
+                (review/'preflight.json').write_text(json.dumps({'mode':sargs[4],'ok':True,'stage':'complete'}),encoding='utf-8')
+            return SimpleNamespace(returncode=0,stdout=b'',stderr=b'')
+        with patch.multiple(arena,run_dir=base,lanes=[s,b]), patch('shutil.copytree'), patch.object(arena.subprocess,'run',side_effect=fake_run_pf), \
              patch('os.listdir',side_effect=lambda d:[str(base/'A'/'api.sock')]), patch.object(arena.subprocess,'Popen',side_effect=fake_popen), \
              patch.object(arena,'render_loop',lambda *a:None), patch.object(arena,'consume',lambda p,st,r:st.update(calls=3)), \
              patch.object(judge,'audit',_audit), patch.object(judge,'score',_score), patch.object(arena,'kill',lambda p:None):
@@ -612,6 +639,160 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         assert st['outcome'] is None
         assert r['reason']=='pending' and r['winner'] is None and r['counted'] is False
         assert 'reason=pending' in rep and '复核未结束，暂不判胜' in rep
+
+        # Mode whitelists, safety boundaries and command wiring.
+        assert arena.MODE_IDS==('legacy','standard','full','engineer') and arena.DEFAULT_MODE=='standard'
+        assert arena.mode_tools('legacy')==arena.LEGACY_TOOLS==arena.TOOLS and 'pcb_delete_items' not in arena.mode_tools('legacy')
+        for extra in ('pcb_delete_items','pcb_delete_object','pcb_begin_commit','pcb_drop_commit','pcb_push_commit','pcb_revert','sch_rollback_plan'):
+            assert extra in arena.mode_tools('standard') and extra not in arena.mode_tools('legacy')
+        for m in ('full','engineer'):
+            assert set(arena.mode_tools('standard'))<set(arena.mode_tools(m)) and 'lib_get_datasheet_url' in arena.mode_tools(m)
+        assert 'lib_get_datasheet_url' not in arena.mode_tools('standard')
+        forbidden_exact={'erc_set_rule_severity','erc_reset_rules','pcb_set_design_rules','sim_add_spice_library',
+                         'kicad_scan_directory','project_embed_file','project_extract_embedded_file','project_import_design_spec','pcb_import_board'}
+        for m,tools in arena.MODE_TOOLS.items():
+            assert len(tools)==len(set(tools))
+            assert not (forbidden_exact & set(tools))
+            assert not any(t.startswith(('drc_rule_','vcs_','mfg_')) for t in tools), m
+        cmd_dir=Path(tmp)/'cmd-probe';cmd_dir.mkdir()
+        for m in arena.MODE_IDS:
+            args=arena.command(cmd_dir,mA,'high',m)
+            cvals=[a for a in args if isinstance(a,str) and a.startswith('mcp_servers.kicad-mcp-pro.')]
+            en=[c.split('=',1)[1] for c in cvals if c.startswith('mcp_servers.kicad-mcp-pro.enabled_tools=')]
+            assert len(en)==1 and json.loads(en[0])==arena.mode_tools(m)
+            approvals=[c.split('=',1)[0] for c in cvals if '.approval_mode=' in c]
+            assert {a[len('mcp_servers.kicad-mcp-pro.tools.'):-len('.approval_mode')] for a in approvals}==set(arena.mode_tools(m))
+            op=[c.split('=',1)[1] for c in cvals if c.startswith('mcp_servers.kicad-mcp-pro.env.KICAD_MCP_OPERATING_MODE=')][0]
+            assert json.loads(op)==('write' if m in ('legacy','standard') else 'experimental')
+        try:arena.command(cmd_dir,mA,'high','bogus');raise AssertionError('invalid mode accepted')
+        except ValueError:pass
+
+        # Cross-mode lanes never produce a winner; missing mode stays compatible with explicit legacy.
+        cross_mode=[lane_rec(mA,90,True,mode='standard'),lane_rec(mB,80,True,mode='legacy')]
+        o=arena.round_outcome(cross_mode)
+        assert (o['reason'],o['counted'])==('unverified',False) and '模式' in o['note']
+        assert arena.round_outcome([lane_rec(mA,90,True),lane_rec(mB,80,True,mode='legacy')])['counted'] is True
+
+        # consume redacted failure/truncation stats: counts & categories only, never raw errors or paths.
+        rev_c=Path(tmp)/'review-consume';rev_c.mkdir()
+        secret='SECRET_TOKEN_9f8e7d'
+        ev=[
+            dict(type='item.started',item=dict(id='t1',type='mcp_tool_call',tool='pcb_delete_items')),
+            dict(type='item.completed',item=dict(id='t1',type='mcp_tool_call',tool='pcb_delete_items',status='failed',error={'message':f'timeout at C:\\Users\\secret\\{secret}'})),
+            dict(type='item.completed',item=dict(id='t1',type='mcp_tool_call',tool='pcb_delete_items',status='failed',error={'message':f'timeout {secret}'})),
+            dict(type='item.started',item=dict(id='t2',type='mcp_tool_call',tool='sch_get_symbols')),
+            dict(type='item.completed',item=dict(id='t2',type='mcp_tool_call',tool='sch_get_symbols',status='completed',result={'content':[{'type':'text','text':'payload '+secret+' ... [truncated]'}]})),
+            dict(type='item.started',item=dict(id='t3',type='mcp_tool_call',tool='sim_run_transient')),
+            dict(type='item.failed',item=dict(id='t3',type='mcp_tool_call',tool='sim_run_transient',status='failed',error={'message':f'permission denied approval {secret}'})),
+        ]
+        sc_lane=arena.fresh([dict(model=mA,effort='high'),dict(model=mB,effort='high')])[0]
+        arena.consume(SimpleNamespace(stdout=io.StringIO('\n'.join(json.dumps(x) for x in ev)+'\n')),sc_lane,rev_c)
+        assert sc_lane['calls']==3 and sc_lane['tool_failures']==2 and sc_lane['truncated_evidence']==1, sc_lane
+        assert sc_lane['tool_failure_kinds']=={'timeout':1,'permission':1}, sc_lane['tool_failure_kinds']
+        sc_lane['tool_failure_kinds']['injected_bad_key']=99  # tampered extra key is stripped by API projection
+        pub_json=json.dumps(arena.state_lane(sc_lane,arena.load_pricing()),ensure_ascii=False)
+        assert secret not in pub_json and 'C:\\\\Users' not in pub_json and 'payload' not in pub_json and 'injected_bad_key' not in pub_json
+        sc_lane['tool_failures']='not-an-int'
+        assert arena.state_lane(sc_lane,arena.load_pricing())['tool_failures'] is None
+
+        # Mode-specific /start snapshots, history boards and reports; legacy records default to legacy mode.
+        assert request('/start',json.dumps({'task_id':'open-led','mode':'standard','lanes':[dict(model=mA,effort='high'),dict(model=mB,effort='high')]}))[0]==400
+        assert request('/start',json.dumps({'task_id':'open-led','mode':'engineer','lanes':[dict(model=mA,effort='high'),dict(model=mB,effort='high')]}))[0]==200
+        arena.busy=False
+        assert json.loads((arena.run_dir/'task.json').read_text('utf-8'))['mode']=='engineer'
+        assert json.loads(request('/state')[1])['mode']=='engineer'
+        assert request('/start',json.dumps({'task_id':'led-chaser','mode':'standard','lanes':[dict(model=mA,effort='high'),dict(model=mB,effort='high')]}))[0]==200
+        arena.busy=False
+        snap_dir=arena.run_dir
+        snap=json.loads((snap_dir/'task.json').read_text('utf-8'))
+        assert snap['mode']=='standard' and json.loads(request('/state')[1])['mode']=='standard'
+        assert all(l['mode']=='standard' for l in arena.lanes)
+        # Seed three same pairing rounds differing only in mode (plus legacy no-mode record).
+        m_mode=mA+'-mode-sep'
+        def m_lane(mode,score=88,extra=None):
+            d=lane_rec(m_mode,score,True,mode=mode) if mode is not None else lane_rec(m_mode,score,True)
+            if mode is not None:d['mode']=mode
+            d['tool_failures']=2;d['truncated_evidence']=1;d['tool_failure_kinds']={'timeout':2}
+            if extra:d.update(extra)
+            return d
+        seeded=[('20261226-150000-000001',None),('20261226-150000-000002','standard'),('20261226-150000-000003','full')]
+        for rid,md in seeded:
+            d=runs2/rid;d.mkdir(parents=True,exist_ok=True)
+            la=m_lane(md);lb=m_lane(md,70)
+            lb['model']=mB
+            if md is None:
+                la.pop('mode',None);lb.pop('mode',None)
+            la['preflight']={'ok':False,'mode':md or 'legacy','stage':'pcb_delete_items','missing':['pcb_begin_commit'],'raw_error':'SECRET_PF_ERR'}
+            (d/'results.json').write_text(json.dumps([la,lb],ensure_ascii=False),encoding='utf-8')
+            if md=='standard':
+                (d/'A-review').mkdir()
+                (d/'A-review'/'preflight.json').write_text(json.dumps(la['preflight']),encoding='utf-8')
+        h=json.loads(request('/history')[1])
+        mrows=[s for s in h['stats'] if s['model']==m_mode]
+        assert {s['mode'] for s in mrows}=={'legacy','standard','full'} and len(mrows)==3, [(s['mode'],s['rounds']) for s in mrows]
+        for s in mrows:
+            assert s['rounds']==1 and s['tool_failures']==2 and s['truncated_evidence']==1
+            assert len(h['boards'][s['mode']])>=1 and all(x['mode']==s['mode'] for x in h['boards'][s['mode']])
+        rstd=next(r for r in h['rounds'] if r['run']=='20261226-150000-000002')
+        rleg=next(r for r in h['rounds'] if r['run']=='20261226-150000-000001')
+        assert rstd['mode']=='standard' and rleg['mode']=='legacy' and rstd['lanes'][0]['mode']=='standard'
+        rep_std=(runs2/'20261226-150000-000002'/'自动评审.md').read_text('utf-8')
+        assert 'standard' in rep_std and '运行模式' in rep_std and 'pcb_begin_commit' in rep_std and '工具失败' in rep_std
+        assert 'SECRET_PF_ERR' not in rep_std
+        assert request('/files/20261226-150000-000002/A-review/preflight.json')[0]==200
+        assert request('/files/20261226-150000-000002/'+quote('task.json'))[0]==404  # no task.json snapshot in hand-seeded round
+        assert request('/files/'+snap_dir.name+'/'+quote('task.json'))[0]==200
+
+        # isError/is_error and explicit MCP error text on item.completed count as tool failures (redacted).
+        rev_c2=Path(tmp)/'review-consume2';rev_c2.mkdir()
+        ev2=[
+            dict(type='item.started',item=dict(id='a',type='mcp_tool_call',tool='pcb_delete_items')),
+            dict(type='item.completed',item=dict(id='a',type='mcp_tool_call',tool='pcb_delete_items',status='completed',result={'isError':True,'content':[{'type':'text','text':'MCP rejected '+secret}]})),
+            dict(type='item.started',item=dict(id='b',type='mcp_tool_call',tool='pcb_begin_commit')),
+            dict(type='item.completed',item=dict(id='b',type='mcp_tool_call',tool='pcb_begin_commit',result={'is_error':True,'content':[{'type':'text','text':'ngspice missing '+secret}]})),
+            dict(type='item.started',item=dict(id='c',type='mcp_tool_call',tool='pcb_drop_commit')),
+            dict(type='item.completed',item=dict(id='c',type='mcp_tool_call',tool='pcb_drop_commit',status='completed',result={'content':[{'type':'text','text':'Failed to delete items: C:\\Users\\'+secret+' timed out'}]})),
+            dict(type='item.completed',item=dict(id='c',type='mcp_tool_call',tool='pcb_drop_commit',status='completed',result={'content':[{'type':'text','text':'Error: duplicate event'}]})),
+        ]
+        s_err=arena.fresh([dict(model=mA,effort='high'),dict(model=mB,effort='high')])[0]
+        arena.consume(SimpleNamespace(stdout=io.StringIO('\n'.join(json.dumps(x) for x in ev2))),s_err,rev_c2)
+        assert s_err['calls']==3 and s_err['tool_failures']==3, (s_err['calls'],s_err['tool_failures'])
+        assert s_err['tool_failure_kinds']=={'other':1,'dependency':1,'timeout':1}, s_err['tool_failure_kinds']
+        dump_all=json.dumps(s_err,ensure_ascii=False)
+        assert secret not in dump_all and 'Failed to delete items' not in dump_all and 'MCP rejected' not in dump_all
+        # Non-error JSON result mentioning failed keys is NOT treated as text error.
+        ev3=[dict(type='item.completed',item=dict(id='ok1',type='mcp_tool_call',tool='pcb_get_board_summary',status='completed',result={'content':[{'type':'text','text':'{"failed_items": 0, "errors": []}'}]}))]
+        arena.consume(SimpleNamespace(stdout=io.StringIO(json.dumps(ev3[0])+'\n')),s_err,rev_c2)
+        assert s_err['tool_failures']==3
+
+        # ensure_score cache keys include mode (missing mode shares legacy, unknown mode separate).
+        arena.score_cache.clear()
+        calls_mode=[]
+        def sc_by_mode(f,review,st,project='Chase'):
+            m=st.get('mode','legacy')
+            calls_mode.append(m)
+            return ({'legacy':71,'standard':82,'full':93}.get(m,55)),[]
+        with patch.object(judge,'score',side_effect=sc_by_mode):
+            base_s={'score':None,'task_id':'led-chaser','score_version':1}
+            r1=arena.ensure_score(folder,'A',dict(base_s))
+            r2=arena.ensure_score(folder,'A',dict(base_s,mode='legacy'))
+            r3=arena.ensure_score(folder,'A',dict(base_s,mode='standard'))
+            r4=arena.ensure_score(folder,'A',dict(base_s,mode='standard'))
+            r5=arena.ensure_score(folder,'A',dict(base_s,mode='bogus'))
+        assert (r1[0],r2[0],r3[0],r4[0],r5[0])==(71,71,82,82,55) and calls_mode==['legacy','standard','bogus'], calls_mode
+        arena.score_cache.clear()
+
+        # Unknown explicit mode is never mapped to legacy or admitted to formal stats buckets.
+        assert arena.lane_mode({})=='legacy' and arena.lane_mode({'mode':None}) is None and arena.lane_mode({'mode':'weird'}) is None
+        assert arena.round_mode(runs2/'20261226-150000-000002')=='standard'
+        unk_dir=runs2/'20261226-160000-000099';unk_dir.mkdir()
+        unk_ls=[lane_rec('m_unknown_x',99,True,mode='weird'),lane_rec('m_unknown_y',60,False,mode='weird')]
+        (unk_dir/'results.json').write_text(json.dumps(unk_ls),encoding='utf-8')
+        h_unk=json.loads(request('/history')[1])
+        u_row=next(r for r in h_unk['rounds'] if r['run']=='20261226-160000-000099')
+        assert u_row['reason']=='unverified' and u_row['counted'] is False and '模式未知' in u_row['note']
+        assert u_row['mode'] is None
+        assert all(s['mode'] in arena.MODE_IDS and s['model'] not in ('m_unknown_x','m_unknown_y') for s in h_unk['stats'])
     server.shutdown()
 
 print('PASS')
