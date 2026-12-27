@@ -22,6 +22,8 @@ python -B src/arena.py
 
 历史轮次只读复盘页 `GET /rounds/<run>` 可由排行榜「复盘」直达和刷新，展示题目与冻结题面、运行模式、双方模型档位、统一判定、逐项评分明细、用时/工具调用/Token，以及原理图/PCB 切换与缩放；支持上一轮（更早有效轮次）、下一轮（更晚有效轮次）、返回榜单和本轮文件。数据只来自该轮 `results.json`、`task.json` 快照和受限预览路由 `GET /rounds/<run>/previews/<A|B>/<sch|pcb>.png`，复用 `history_lane`、`round_outcome` 与 `review-compare.js`，不读取 `/state`、不轮询、不创建或改写比赛；前后轮会跳过缺失或损坏的记录。非法轮次/路径返回 404，结果缺失或损坏、快照损坏返回明确错误页。旧轮无快照或无 `.view.json` 时按完整原图降级并保留缩放，缺图显示占位；旧记录只有总分而缺逐项明细时，分项显示缺失（`—`）并标注「数据不完整」，不按 0 分比较。
 
+历史复盘页的双方 DRC 数字按需调用 `GET /rounds/<run>/<A|B>/drc`，只读取该席固定 `drc.json`（复用轮次/路径校验；缺失 404，损坏或格式错误 422，有效空数组返回 200 并标为真正零问题）。接口保留 `violations`、`unconnected_items`、`schematic_parity` 原数组及索引、类型、原文、图层、坐标、对象 UUID，按错误、警告、未连接、图板差异独立汇总，首版每条独立不合并；仅使用问题自身 `pos` 和已识别单位（`mm`/`mil`/`inch`/`in`，统一换算为毫米）计算定位坐标。页面支持类别/类型筛选、展开原始证据、A/B 对照与键盘操作；可定位项切换到对应 PCB，在同一图上高亮居中并聚焦视口，支持 `+/-` 缩放、方向键平移、`Alt+R` 或「返回问题」回到清单。无图/缺变换提前标为仅查看坐标，缺坐标、未知单位、图尺寸不匹配、越界或过期请求不绘制猜测标点并说明原因。
+
 ## 选哪种模式
 
 首次使用建议选标准模式和 1 轮。复现旧工具限制时选传统模式。增强模式增加自动布线、仿真和工程分析工具。选择「自主设计 · 宽压指示灯」会切到自主模式，允许自行选择限流位置、阻值和封装。按 Shift+H 可同时选择两个模型各自目录中的最高思考档。历史按模式分榜。
@@ -58,7 +60,7 @@ python -B src/arena.py
 | 三态工作布局、题库选题、模型/模式设置、图纸与准星、评分明细、复盘入口与轮询 | `web/assets/arena.js`、`web/assets/arena.css` |
 | 赛后/历史复盘共用的「本轮对比」纯展示数据整理与渲染（后端 outcome 唯一判定来源） | `web/assets/review-compare.js`、`web/assets/review-compare.css` |
 | 战绩中心页（`/leaderboard`）结构、样式、筛选/分榜/汇总与历史轮次渲染 | `web/history.html`、`web/assets/history.css`、`web/assets/history.js` |
-| 历史轮次只读复盘页（`/rounds/<run>`）直达/刷新、前后轮导航、评分明细与图纸缩放 | `web/round.html`、`web/assets/round.css`、`web/assets/round.js` |
+| 历史轮次只读复盘页（`/rounds/<run>`）直达/刷新、前后轮导航、评分明细、图纸缩放与 DRC 诊断定位 | `web/round.html`、`web/assets/round.css`、`web/assets/round.js` |
 | 多页统一顶部导航、公共设计变量/基础样式、图标、格式化/请求工具与共享单价弹窗 | `web/assets/platform.css`、`web/assets/platform.js` |
 | 赛题库独立页（`/task-library`）卡片、筛选/搜索、题面弹窗与忙时锁定 | `web/task-library.html`、`web/assets/task-library.css`、`web/assets/task-library.js` |
 | 共享电路拓扑 SVG（竞技场选题弹窗与题库卡片/题面弹窗共用） | `web/assets/task-topology.js` |
@@ -68,7 +70,7 @@ python -B src/arena.py
 | 赛题注册、定义与三件套校验、公开元数据、唯一裁判注册表 `JUDGES` | `src/tasks.py` |
 | 分模式工具配置、独立工程预检、LED 双工况仿真 | `src/arena_tools.py`、`src/preflight.py`、`src/led_spice.py` |
 | 参赛提示和初始工程 | `task/brief.txt`、`task/Starter/` |
-| 引脚网络、器件规则、预览导出、ERC/DRC 和 100 分制自动评分 | `src/judge.py` |
+| 引脚网络、器件规则、预览导出、DRC 解析、ERC/DRC 和 100 分制自动评分 | `src/judge.py` |
 | 后台 KiCad 版本与工程路径校验 | `src/verify.py` |
 | 离线网表判定与自动评分回归测试 | `python -B tests/test_judge.py` |
 | 预览坐标映射 sidecar、背景色裁切与真实 KiCad 十字标校准（≤3px，无 CLI 自动跳过实机项） | `python -B tests/test_preview_view.py` |
@@ -79,6 +81,8 @@ python -B src/arena.py
 | 题库选题弹窗、赛前/赛中/赛后布局、旧锚点兼容、手机/键盘/XSS/断网保护 Chromium 离线测试（不调用模型） | `python -B tests/test_web_v3.py` |
 | 独立战绩页直达/刷新、复盘入口、筛选/模式分榜/汇总一致性、单价持久化、跨页与旧锚点、XSS、空态与 390px Chromium 测试 | `python -B tests/test_history_page.py` |
 | 历史轮次只读复盘后端/浏览器回归：磁盘隔离、前后轮跳过坏记录、旧轮缺明细/无变换、缺图、坏数据、XSS 与 390px | `python -B tests/test_round_review.py` |
+| 历史轮次 DRC 解析与 `/rounds/<run>/<A|B>/drc` 固定文件接口回归：四类统计、自身坐标/单位、零问题/缺失/损坏/格式错误与越界路径 | `python -B tests/test_round_drc_backend.py` |
+| 历史复盘 DRC 诊断 Chromium 回归：按需加载、筛选、原始证据、PCB 高亮居中、键盘/返回问题、旧轮无图无变换、过期请求、XSS 与窄屏 B 组 | `python -B tests/test_round_drc_ui.py` |
 | 独立题库页直达/刷新、共享拓扑、筛选/搜索/零结果、题面失败重试、跨页选用与忙时锁定、参数校验/XSS/390px 测试 | `python -B tests/test_task_library.py` |
 | 赛后对比区成对指标、最大差值、双失败/平局/镜像/pending/unverified/中止/缺失边界、草稿隔离、轮询更新、XSS/390px 测试 | `python -B tests/test_review_compare.py` |
 | 新题正反网表、极性/无极性互换、满分/空板/扣分与陈旧证据防护测试 | `python -B tests/test_judge_v3.py` |
