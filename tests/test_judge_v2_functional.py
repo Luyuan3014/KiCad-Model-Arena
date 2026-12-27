@@ -241,4 +241,42 @@ res_omit = judge_v2.check_functional(make_root(BASE_GROUPS, omit_pins=('U2.14',)
 r_omit = by_rule(res_omit)['clock_link']
 assert r_omit['status'] == 'fail' and 'U2.14' in r_omit['actual']
 
+# 7. Merging valid nets: Q outputs tied to VCC/GND or shorting their series resistor are proven cycle failures.
+active_idx = [i for i, g in enumerate(BASE_GROUPS) if len(g.split()) > 1]
+assert len(active_idx) == 17
+from itertools import combinations
+for i, j in combinations(active_idx, 2):
+    lists = [g.split() for g in BASE_GROUPS]
+    lists[i].extend(lists[j])
+    merged_groups = as_strings([g for k, g in enumerate(lists) if k != j and g])
+    m_res = judge_v2.check_functional(make_root(merged_groups))
+    assert m_res['core_status'] != 'pass' and m_res['cycle']['status'] != 'pass', (i, j, m_res)
+
+vcc_idx, gnd_idx = 0, 1
+q_pins = (3, 2, 4, 7, 10)
+for ch, q_pin in enumerate(q_pins, 1):
+    q_net_idx = next(i for i, g in enumerate(BASE_GROUPS) if f'U2.{q_pin}' in g.split())
+    an_pin = f'D{ch}.2'
+    an_net_idx = next(i for i, g in enumerate(BASE_GROUPS) if an_pin in g.split())
+
+    r_vcc = judge_v2.check_functional(make_root(move_pin(BASE_GROUPS, f'U2.{q_pin}', vcc_idx)))
+    assert by_rule(r_vcc)[f'output_{ch}']['status'] == 'fail'
+    assert r_vcc['core_status'] == 'fail' and r_vcc['cycle']['status'] == 'fail'
+    assert '电源' in r_vcc['cycle']['explanation'] and f'U2.{q_pin}' in r_vcc['cycle']['explanation']
+
+    r_gnd = judge_v2.check_functional(make_root(move_pin(BASE_GROUPS, f'U2.{q_pin}', gnd_idx)))
+    assert by_rule(r_gnd)[f'output_{ch}']['status'] == 'fail'
+    assert r_gnd['core_status'] == 'fail' and r_gnd['cycle']['status'] == 'fail'
+    assert ('地' in r_gnd['cycle']['explanation'] or 'GND' in r_gnd['cycle']['explanation'])
+    assert f'U2.{q_pin}' in r_gnd['cycle']['explanation']
+
+    # Merge the whole Q output net into the LED anode net -> series resistor bypassed.
+    lists = [g.split() for g in BASE_GROUPS]
+    lists[an_net_idx].extend(lists[q_net_idx])
+    short_r_groups = as_strings([g for k, g in enumerate(lists) if k != q_net_idx and g])
+    r_short = judge_v2.check_functional(make_root(short_r_groups))
+    assert by_rule(r_short)[f'output_{ch}']['status'] == 'fail'
+    assert r_short['core_status'] == 'fail' and r_short['cycle']['status'] == 'fail'
+    assert f'R{ch + 2}' in r_short['cycle']['explanation'] and '短接' in r_short['cycle']['explanation']
+
 print('PASS')

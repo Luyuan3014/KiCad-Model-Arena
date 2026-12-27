@@ -280,7 +280,7 @@ def _trace_led_drivers(idx, led_index, n_gnd, n_vcc):
             p_key = f'{r_ref}.{pin_num}'
             if idx.net_of(p_key) == n_an:
                 other_net = idx.net_of(f'{r_ref}.{3 - pin_num}')
-                if other_net is not None:
+                if other_net is not None and other_net not in (n_gnd, n_vcc):
                     for q_pin in Q_OUTPUT_PINS:
                         if idx.net_of(f'U2.{q_pin}') == other_net:
                             drivers.add(q_pin)
@@ -311,9 +311,11 @@ def _deduce_cycle(idx, rules_by_id):
     if len(idx.members(n_clk)) <= 1:
         return _cycle_fail('U2.14 时钟脚单独成网悬空，未接时钟驱动', [])
     if rules_by_id['clock_link']['status'] != 'pass':
-        return _cycle_unknown(f'U2.14 时钟网组成（{idx.members(n_clk)}）非已识别的独立 U1.3→U2.14 拓扑，无法推断有效时钟')
+        if idx.net_of('U1.3') == n_clk:
+            return _cycle_fail(f'时钟网确证混入其它引脚（{idx.members(n_clk)}），独立时钟驱动被破坏，不能实现五步循环', [])
+        return _cycle_unknown(f'U2.14 未由已识别的 U1.3 输出驱动（当前网络引脚={idx.members(n_clk)}），时钟来源拓扑无法推断')
     if rules_by_id['timer_network']['status'] != 'pass':
-        return _cycle_unknown('U1.3 虽接至 U2.14，但 555 定时网络连接失败，振荡时钟无法推断')
+        return _cycle_fail('555 定时网络引脚规则确证失败（定时回路断线、短接或极性错误），不能实现五步循环', [])
 
     n_en = idx.net_of('U2.13')
     if n_en is None or idx.members(n_en) == ['U2.13']:
@@ -354,6 +356,19 @@ def _deduce_cycle(idx, rules_by_id):
                 lit.append(f'D{led_index}')
         sequence.append('+'.join(lit) if lit else '无灯亮')
 
+    branch_problems = []
+    for channel, q_pin in enumerate((3, 2, 4, 7, 10), 1):
+        r_ref, led = f'R{channel + 2}', f'D{channel}'
+        n_q, n_an = idx.net_of(f'U2.{q_pin}'), idx.net_of(f'{led}.2')
+        if n_q is not None and n_q == n_vcc:
+            branch_problems.append(f'Q{channel - 1}(U2.{q_pin}) 输出直接并到电源轨（确证短接电源）')
+        elif n_q is not None and n_q == n_gnd:
+            branch_problems.append(f'Q{channel - 1}(U2.{q_pin}) 输出直接并到地轨 GND（确证短接地）')
+        elif n_q is not None and n_an is not None and n_q == n_an:
+            branch_problems.append(f'限流电阻 {r_ref} 被短接/旁路（U2.{q_pin} 输出网与 {led}.2 阳极网同网）')
+        elif rules_by_id[f'output_{channel}']['status'] == 'fail':
+            branch_problems.append(f'{led} 支路引脚规则确证失败（{rules_by_id[f"output_{channel}"]["name"]} 不满足）')
+
     if reset_mode == 'grounded':
         q5_note = (f'同时 Q5(U2.1) 未接至 RESET（{idx.describe("U2.1")}）。'
                    if idx.net_of('U2.1') != n_rst else 'Q5(U2.1) 也落在地网上。')
@@ -362,9 +377,15 @@ def _deduce_cycle(idx, rules_by_id):
             f'{"→".join(sequence)}），第 6–10 拍五灯均不亮；{q5_note}'
             'RESET 接地是 ERC 允许的合法静态电平，因此即使 ERC 为 0 也不能证明实现了五拍循环'
         )
+        if branch_problems:
+            explanation += '；此外存在已确认支路错误: ' + '；'.join(branch_problems)
         return _cycle_fail(explanation, sequence)
 
-    if sequence == EXPECTED_CYCLE_SEQUENCE:
+    if branch_problems:
+        return _cycle_fail('存在已确认的电路连接错误，不能判定为五步循环通过：' + '；'.join(branch_problems), sequence)
+
+    nonpass_rules = [r for r in rules_by_id.values() if r['status'] != 'pass']
+    if sequence == EXPECTED_CYCLE_SEQUENCE and not nonpass_rules:
         return dict(
             status='pass', ok=True, sequence=sequence, expected_sequence='D1→D2→D3→D4→D5→D1',
             explanation=('U2.13 接地允许计数，U1 无稳态经 U1.3→U2.14 提供时钟，U2.1(Q5)→U2.15(RESET) '
@@ -372,10 +393,10 @@ def _deduce_cycle(idx, rules_by_id):
             scope_note=SCOPE_NOTE,
         )
 
-    bad_branches = [f'output_{i}' for i in range(1, 6) if rules_by_id[f'output_{i}']['status'] != 'pass']
+    failed_desc = '、'.join(f'{r["name"]}({r["status"]})' for r in nonpass_rules) or '无'
     explanation = (
-        f'Q5→RESET 反馈拓扑成立，但实际推演稳定点亮序列为 {"→".join(sequence)}，'
-        f'与期望 D1→D2→D3→D4→D5 不符（未通过支路规则: {", ".join(bad_branches) or "无，需核对支路共享/极性"}）'
+        f'Q5→RESET 反馈拓扑存在，但已核对的引脚连接规则未全部通过（{failed_desc}），不能声称五拍循环通过；'
+        f'实际推演稳定点亮序列为 {"→".join(sequence)}'
     )
     return _cycle_fail(explanation, sequence)
 
