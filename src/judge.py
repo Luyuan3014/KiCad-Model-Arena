@@ -1,7 +1,7 @@
 from collections import Counter
 from pathlib import Path
 from xml.etree import ElementTree as ET
-import json, subprocess, re, math
+import hashlib, json, subprocess, re, math
 import pymupdf as fitz
 from PIL import Image, ImageChops
 
@@ -42,7 +42,7 @@ def run(cli,folder,out,*args):
     subprocess.run([cli,*args[:-1],'-o',out,args[-1]],cwd=folder,capture_output=True,check=True,timeout=45,creationflags=subprocess.CREATE_NO_WINDOW)
 
 PT_PER_MM=72/25.4
-VIEW_VERSION=1
+VIEW_VERSION=2
 
 def _page_bg(img):
     w,h=img.size;pts=[]
@@ -70,10 +70,17 @@ def preview_view(kind,crop,scale,pix_x,pix_y,w,h,edge=None):
 
 def preview(cli,folder,review,kind,project='Chase'):
     pdf=review/(kind+'.pdf')
+    board_path=Path(folder)/f'{project}.kicad_pcb'
+    board_sha=None
     if kind=='sch':
         run(cli,folder,pdf,'sch','export','pdf','--exclude-drawing-sheet',f'{project}.kicad_sch')
     else:
+        try:board_sha=hashlib.sha256(board_path.read_bytes()).hexdigest()
+        except OSError:return False
         run(cli,folder,pdf,'pcb','export','pdf','--mode-single','--layers','F.Cu,B.Cu,F.Silkscreen,Edge.Cuts',f'{project}.kicad_pcb')
+        try:board_after=hashlib.sha256(board_path.read_bytes()).hexdigest()
+        except OSError:return False
+        if board_after!=board_sha:return False
     with fitz.open(pdf) as doc:
         page=doc[0]
         if page.rect.width>1500 or page.rect.height>1500:raise ValueError('纸张过大')
@@ -88,12 +95,26 @@ def preview(cli,folder,review,kind,project='Chase'):
         out=page.get_pixmap(matrix=fitz.Matrix(scale,scale),clip=crop,alpha=False)
         edge=None
         if kind=='pcb':
-            try:edge=_pcb_info(sexp((Path(folder)/f'{project}.kicad_pcb').read_text('utf-8')))['edge']
+            try:board_bytes=board_path.read_bytes()
+            except OSError:return False
+            if hashlib.sha256(board_bytes).hexdigest()!=board_sha:return False
+            try:edge=_pcb_info(sexp(board_bytes.decode('utf-8')))['edge']
             except Exception:edge=None
         meta=preview_view(kind,crop,scale,out.x,out.y,out.width,out.height,edge)
         dest=review/(kind+'.png')
         tmp=review/(kind+'.part.png')
         out.save(tmp)
+        if kind=='pcb':
+            try:
+                if hashlib.sha256(board_path.read_bytes()).hexdigest()!=board_sha:
+                    tmp.unlink(missing_ok=True)
+                    return False
+            except OSError:
+                tmp.unlink(missing_ok=True)
+                return False
+        png_bytes=tmp.read_bytes()
+        meta.update(png_sha256=hashlib.sha256(png_bytes).hexdigest(),png_bytes=len(png_bytes))
+        if kind=='pcb':meta['board_sha256']=board_sha
         tmp.replace(dest)
         mtmp=review/(kind+'.view.json.part')
         mtmp.write_text(json.dumps(meta,ensure_ascii=False),encoding='utf-8')

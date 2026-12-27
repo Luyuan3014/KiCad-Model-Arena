@@ -1,6 +1,7 @@
 """Offline preview coordinate transform, crop background and sidecar exposure tests."""
-import json, math, sys, tempfile, uuid
+import hashlib, json, math, sys, tempfile, uuid
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'src'))
@@ -13,6 +14,7 @@ def test_pure_transform():
     scale = 2.0
     m = judge.preview_view('pcb', crop, scale, 200, 400, 800, 600, (120, 110, 150, 130))
     k = judge.PT_PER_MM * scale
+    assert judge.VIEW_VERSION == 2 and m['v'] == 2
     assert abs(m['k'] - k) < 1e-5 and m['ox'] == -200 and m['oy'] == -400
     fx, fy, fw, fh = m['focus']
     assert 0 <= fx and 0 <= fy and fx + fw <= m['w'] and fy + fh <= m['h']
@@ -39,11 +41,31 @@ def test_sidecar_loading_and_state_lane():
         s = arena.fresh()[0]
         lane0 = arena.state_lane(s, {'currency': '¥', 'models': {}}, rev)
         assert 'previews' not in lane0 and 'previews' not in s
+        assert lane0['drc_report'] == {'available': False, 'sig': None}
+        Image.new('RGB', (800, 600), (244, 244, 239)).save(rev/'pcb.png')
+        png = (rev/'pcb.png').read_bytes()
+        meta.update(png_sha256=hashlib.sha256(png).hexdigest(), png_bytes=len(png))
         (rev/'pcb.view.json').write_text(json.dumps(meta), encoding='utf-8')
         views = arena._load_preview_views(rev)
-        assert 'pcb' in views and views['pcb']['w'] == 800
+        assert 'pcb' in views and views['pcb']['w'] == 800 and views['pcb']['png_sha256'] == meta['png_sha256']
         lane1 = arena.state_lane(s, {'currency': '¥', 'models': {}}, rev)
         assert lane1['previews']['pcb']['focus'] == meta['focus']
+        assert lane1['previews']['pcb']['png_sha256'] == meta['png_sha256']
+        (rev/'drc.json').write_text('{}', encoding='utf-8')
+        report_state = arena.state_lane(s, {'currency': '¥', 'models': {}}, rev)['drc_report']
+        assert report_state['available'] is True and isinstance(report_state['sig'], str) and report_state['sig']
+        # Old v1 sidecars are readable evidence but are not a verified transform.
+        (rev/'pcb.view.json').write_text(json.dumps(dict(meta, v=1)), encoding='utf-8')
+        assert arena._load_preview_views(rev) == {}
+        # Sidecar must match the exact published PNG bytes and dimensions.
+        (rev/'pcb.view.json').write_text(json.dumps(meta), encoding='utf-8')
+        Image.new('RGB', (800, 600), (10, 20, 30)).save(rev/'pcb.png')
+        assert arena._load_preview_views(rev) == {}
+        png2 = (rev/'pcb.png').read_bytes()
+        (rev/'pcb.view.json').write_text(json.dumps(dict(meta, png_sha256=hashlib.sha256(png2).hexdigest(), png_bytes=len(png2), w=801)), encoding='utf-8')
+        assert arena._load_preview_views(rev) == {}
+        (rev/'pcb.view.json').write_text(json.dumps(dict(meta, png_sha256=hashlib.sha256(png2).hexdigest(), png_bytes=len(png2))), encoding='utf-8')
+        assert 'pcb' in arena._load_preview_views(rev)
         (rev/'pcb.view.json').write_text(json.dumps(dict(meta, k=float('nan'))), encoding='utf-8')
         assert arena._load_preview_views(rev) == {}
         (rev/'sch.view.json').write_text(json.dumps(dict(meta, v=99)), encoding='utf-8')
@@ -89,6 +111,11 @@ def test_real_kicad_calibration():
             (t/f'Chase.{ext}').write_text(body, encoding='utf-8')
             assert judge.preview(cli, t, rev, kind, project='Chase') is True
             meta = json.loads((rev/f'{kind}.view.json').read_text('utf-8'))
+            raw = (rev/f'{kind}.png').read_bytes()
+            assert meta['v'] == 2 and meta['png_sha256'] == hashlib.sha256(raw).hexdigest() and meta['png_bytes'] == len(raw)
+            if kind == 'pcb':
+                assert meta['board_sha256'] == hashlib.sha256((t/'Chase.kicad_pcb').read_bytes()).hexdigest()
+            assert arena._load_preview_views(rev)[kind]['png_sha256'] == meta['png_sha256']
             img = Image.open(rev/f'{kind}.png').convert('RGB')
             assert (img.width, img.height) == (meta['w'], meta['h'])
             bg = judge._page_bg(img)
@@ -101,9 +128,31 @@ def test_real_kicad_calibration():
     print(f'real KiCad calibration max pixel error: {max_err:.3f}px (limit 3px)')
 
 
+def test_preview_rejects_board_change_during_export():
+    cli = arena.CLI
+    if not cli or not Path(cli).is_file():
+        print('SKIP real kicad-cli board-stability check (CLI not found)')
+        return
+    with tempfile.TemporaryDirectory() as td:
+        t = Path(td); rev = t/'review'; rev.mkdir()
+        body = (ROOT/'task'/'Starter'/'Chase.kicad_pcb').read_text(encoding='utf-8').rstrip()[:-1]
+        body += '\n  (gr_line (start 20 20) (end 30 20) (stroke (width 0.2) (type solid)) (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-000000000001"))\n)\n'
+        (t/'Chase.kicad_pcb').write_text(body, encoding='utf-8')
+        original_run = judge.run
+        def mutate_after_export(run_cli, folder, out, *args):
+            original_run(run_cli, folder, out, *args)
+            if args and args[0] == 'pcb':
+                board = Path(folder)/'Chase.kicad_pcb'
+                board.write_bytes(board.read_bytes() + b'\n')
+        with patch.object(judge, 'run', side_effect=mutate_after_export):
+            assert judge.preview(cli, t, rev, 'pcb', project='Chase') is False
+        assert not (rev/'pcb.png').exists() and not (rev/'pcb.view.json').exists()
+
+
 if __name__ == '__main__':
     test_pure_transform()
     test_page_bg_ignores_single_stray_corner()
     test_sidecar_loading_and_state_lane()
     test_real_kicad_calibration()
+    test_preview_rejects_board_change_during_export()
     print('PASS')

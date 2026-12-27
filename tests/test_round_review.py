@@ -1,14 +1,20 @@
 """Offline backend + Chromium checks for read-only historical round review."""
-import base64, hashlib, json, re, sys, tempfile, threading
+import hashlib, io, json, re, sys, tempfile, threading
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'src'))
 import arena, tasks
 
-PNG_1PX = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==')
+def make_png(w=320, h=240):
+    buf = io.BytesIO()
+    Image.new('RGB', (w, h), (244, 244, 239)).save(buf, 'PNG')
+    return buf.getvalue()
+
+PNG_320 = make_png()
 GROUP_MAX = list(arena.GROUP_MAX.items())
 MODELS = list(arena.OPTIONS)
 mA = MODELS[0]
@@ -52,13 +58,16 @@ def write_snapshot(folder, tid, mode, brief='冻结题面', series=None, task_ov
 def write_png(folder, side, kind):
     review = folder/(side+'-review')
     review.mkdir(exist_ok=True)
-    (review/(kind+'.png')).write_bytes(PNG_1PX)
+    (review/(kind+'.png')).write_bytes(PNG_320)
 
 
 def write_view(folder, side, kind, focus=None):
     review = folder/(side+'-review')
     review.mkdir(exist_ok=True)
-    meta = dict(v=1, kind=kind, w=320, h=240, k=2.0, ox=10, oy=10,
+    meta = dict(v=2, kind=kind, w=320, h=240, k=2.0, ox=10, oy=10,
+                png_sha256=hashlib.sha256(PNG_320).hexdigest(), png_bytes=len(PNG_320),
+                crop=[0, 0, 320, 240], layers=['sch'] if kind == 'sch' else ['F.Cu'],
+                board=None if kind == 'sch' else [10, 10, 150, 110],
                 focus=focus or [0, 0, 320, 240])
     (review/(kind+'.view.json')).write_text(json.dumps(meta), encoding='utf-8')
 
@@ -222,6 +231,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             assert data['lanes'][0]['model'] == mA and data['lanes'][0]['effort'] == eA
             assert data['lanes'][0]['previews']['pcb']['available'] is True
             assert data['lanes'][0]['previews']['pcb']['meta']['focus'] == [20, 15, 200, 160]
+            assert data['lanes'][0]['previews']['pcb']['meta']['v'] == 2
+            pcb_token = data['lanes'][0]['previews']['pcb']['meta']['png_sha256']
             assert data['lanes'][1]['previews']['pcb']['available'] is True
             assert data['lanes'][1]['previews']['pcb']['meta'] is None
             assert data['models'][mA]['name'] == arena.OPTIONS[mA]['name']
@@ -299,7 +310,25 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
             # Restricted preview route serves only exact round/side/kind files.
             code, kind, body = http_request(server.address, f'/rounds/{older_id}/previews/A/pcb.png')
-            assert code == 200 and kind == 'image/png' and body == PNG_1PX
+            assert code == 200 and kind == 'image/png' and body == PNG_320
+            code, kind, body = http_request(server.address, f'/rounds/{older_id}/previews/A/pcb.png?pv={pcb_token}')
+            assert code == 200 and kind == 'image/png' and body == PNG_320
+            png_path = older/'A-review'/'pcb.png'
+            reads = []
+            original_read = Path.read_bytes
+            def flaky_read(self):
+                if Path(self) == png_path:
+                    reads.append(1)
+                    return PNG_320 if len(reads) == 1 else b'changed-after-validation'
+                return original_read(self)
+            with patch.object(Path, 'read_bytes', flaky_read):
+                code, kind, body = http_request(server.address, f'/rounds/{older_id}/previews/A/pcb.png?pv={pcb_token}')
+            assert code == 200 and kind == 'image/png' and body == PNG_320 and len(reads) == 1, (code, len(reads), body[:20])
+            for bad_token in ('0' * 64, pcb_token[:-1]):
+                code, _, _ = http_request(server.address, f'/rounds/{older_id}/previews/A/pcb.png?pv={bad_token}')
+                assert code == 409, (bad_token, code)
+            code, _, _ = http_request(server.address, f'/rounds/{older_id}/previews/B/pcb.png?pv={pcb_token}')
+            assert code == 409
             for bad_path in (
                 f'/rounds/{middle_id}/previews/B/pcb.png',
                 f'/rounds/{older_id}/previews/A/sch.txt',

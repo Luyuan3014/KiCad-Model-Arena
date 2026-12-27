@@ -1,5 +1,5 @@
 """Offline Chromium checks for UI-P0/P1 visual layout, focus mode and pin overlays."""
-import json, sys, tempfile, threading
+import hashlib, json, sys, tempfile, threading
 from pathlib import Path
 from unittest.mock import patch
 
@@ -52,12 +52,18 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
     write_png(folder/'B-review'/'pcb.png', 1200, 840, (250, 250, 248), (80, 80, 900, 700))
     write_png(folder/'B-review'/'sch.png', 1200, 840, (244, 244, 239))
     for side in 'AB':
+        (folder/side/'Chase.kicad_pcb').write_text('(kicad_pcb (version 1))\n', encoding='utf-8')
         for kind in 'sch', 'pcb':
-            meta = dict(v=1, kind=kind, w=1200, h=840, k=6.0 if kind == 'pcb' else 5.0, ox=-50 if kind == 'pcb' else 0, oy=-30 if kind == 'pcb' else 0,
+            png = (folder/f'{side}-review'/(kind+'.png')).read_bytes()
+            meta = dict(v=2, kind=kind, w=1200, h=840, k=6.0 if kind == 'pcb' else 5.0, ox=-50 if kind == 'pcb' else 0, oy=-30 if kind == 'pcb' else 0,
                         crop=[0, 0, 200, 140], focus=[100, 90, 600, 420] if kind == 'pcb' else [0, 0, 1200, 840],
-                        board=[100, 80, 160, 118] if kind == 'pcb' else None, layers=['sch'] if kind == 'sch' else ['F.Cu'])
+                        board=[100, 80, 160, 118] if kind == 'pcb' else None, layers=['sch'] if kind == 'sch' else ['F.Cu'],
+                        png_sha256=hashlib.sha256(png).hexdigest(), png_bytes=len(png))
+            if kind == 'pcb':
+                meta['board_sha256'] = hashlib.sha256((folder/f'{side}/Chase.kicad_pcb').read_bytes()).hexdigest()
             (folder/f'{side}-review'/f'{kind}.view.json').write_text(json.dumps(meta), encoding='utf-8')
     (folder/'A-review'/'drc.json').write_text(json.dumps({
+        'coordinate_units': 'mm',
         'violations': [
             {'severity': 'error', 'type': 'tracks_crossing', 'description': 'Tracks crossing', 'layer': 'F.Cu', 'pos': {'x': 110, 'y': 90}, 'items': [{'description': '走线 [+5V]'}]},
             {'severity': 'error', 'type': 'clearance', 'description': 'Clearance violation', 'layer': 'B.Cu', 'pos': {'x': 130, 'y': 100}, 'items': []},
@@ -71,9 +77,16 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         {'severity': 'error', 'type': 'pin_not_connected', 'description': 'Pin not connected', 'pos': {'x': 80, 'y': 60}},
         {'severity': 'warning', 'type': 'power', 'description': 'Power warning', 'pos': {'x': 90, 'y': 60}},
     ]}]}), encoding='utf-8')
-    (folder/'B-review'/'drc.json').write_text(json.dumps({'violations': [
+    (folder/'B-review'/'drc.json').write_text(json.dumps({'coordinate_units': 'mm', 'violations': [
         {'severity': 'error', 'type': 'tracks_crossing', 'description': 'B cross', 'layer': 'F.Cu', 'pos': {'x': 112, 'y': 92}, 'items': []},
-    ], 'unconnected_items': []}), encoding='utf-8')
+    ], 'unconnected_items': [], 'schematic_parity': []}), encoding='utf-8')
+    for side in 'AB':
+        review = folder/f'{side}-review'
+        meta_pcb = json.loads((review/'pcb.view.json').read_text('utf-8'))
+        binding = dict(v=1, run=run_id, side=side, project='Chase', kind='pcb', preview_v=2,
+                       png_sha256=meta_pcb['png_sha256'], board_sha256=meta_pcb['board_sha256'],
+                       drc_sha256=hashlib.sha256((review/'drc.json').read_bytes()).hexdigest(), ok=True, reason='')
+        (review/'drc.binding.json').write_text(json.dumps(binding), encoding='utf-8')
     (folder/'B-review'/'erc.json').write_text(json.dumps({'sheets': []}), encoding='utf-8')
 
     t = arena.DEFAULT_TASK

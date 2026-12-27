@@ -1,5 +1,5 @@
 """Offline Chromium tests for round-page DRC diagnosis and PCB locating."""
-import hashlib, json, sys, tempfile, threading, time
+import hashlib, io, json, sys, tempfile, threading, time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -77,7 +77,14 @@ def write_png(folder, side, kind, w=320, h=240):
 def write_meta(folder, side, kind, *, w=320, h=240, k=2.0, ox=10.0, oy=10.0, focus=None):
     review = folder/(side+'-review')
     review.mkdir(parents=True, exist_ok=True)
-    meta = dict(v=1, kind=kind, w=w, h=h, k=k, ox=ox, oy=oy, focus=focus or [0, 0, w, h])
+    raw = (review/(kind+'.png')).read_bytes()
+    meta = dict(v=2, kind=kind, w=w, h=h, k=k, ox=ox, oy=oy, focus=focus or [0, 0, w, h],
+                png_sha256=hashlib.sha256(raw).hexdigest(), png_bytes=len(raw),
+                crop=[0, 0, w, h], layers=['sch'] if kind == 'sch' else ['F.Cu'])
+    if kind == 'pcb':
+        board = folder/side/'Chase.kicad_pcb'
+        meta['board_sha256'] = hashlib.sha256(board.read_bytes()).hexdigest()
+        meta['board'] = [100, 80, 160, 118]
     (review/(kind+'.view.json')).write_text(json.dumps(meta), encoding='utf-8')
 
 
@@ -101,20 +108,32 @@ def setup_round(runs, rid, a_report, b_report, *, a_drc=1, b_drc=0, a_open=0, a_
     if task_json:
         write_snapshot(folder)
     for side, images, meta, size in (('A', images_a, meta_a, png_a), ('B', images_b, meta_b, png_b)):
+        (folder/side).mkdir(parents=True, exist_ok=True)
+        (folder/side/'Chase.kicad_pcb').write_text('(kicad_pcb (version 1))\n', encoding='utf-8')
         for kind in images:
             write_png(folder, side, kind, *size)
         if 'pcb' in images:
-            if meta == 'match':
+            if meta in ('match', 'mismatch'):
                 write_meta(folder, side, 'pcb', w=size[0], h=size[1],
-                           focus=[20, 15, 200, 160] if side == 'A' else [0, 0, size[0], size[1]])
-            elif meta == 'mismatch':
-                write_meta(folder, side, 'pcb', w=400, h=300, focus=[0, 0, 400, 300])
+                           focus=[20, 15, 200, 160] if side == 'A' and size[0] >= 240 and size[1] >= 200 else [0, 0, size[0], size[1]])
         if 'sch' in images and meta in ('match', 'mismatch'):
             write_meta(folder, side, 'sch', w=size[0], h=size[1])
     if a_report is not None:
         write_drc(folder, 'A', a_report)
     if b_report is not None:
         write_drc(folder, 'B', b_report)
+    for side in 'AB':
+        review = folder/(side+'-review')
+        meta_pcb = arena._load_preview_views(review).get('pcb')
+        drc_path = review/'drc.json'
+        if meta_pcb and drc_path.is_file():
+            board = folder/side/'Chase.kicad_pcb'
+            drc_raw = drc_path.read_bytes()
+            binding = dict(v=1, run=folder.name, side=side, project='Chase', kind='pcb', preview_v=2,
+                           png_sha256=meta_pcb['png_sha256'], board_sha256=hashlib.sha256(board.read_bytes()).hexdigest(),
+                           drc_sha256=hashlib.sha256(drc_raw).hexdigest(), ok=True, reason='')
+            (review/'drc.binding.json').write_text(json.dumps(binding), encoding='utf-8')
+            arena._write_preview_final(review, {'pcb': {'ok': True, 'token': meta_pcb['png_sha256']}})
     return folder
 
 
@@ -433,6 +452,10 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert page.locator('.round-drc-pin').count() == 0
 
                     # Image natural size differs from sidecar: reject marker and explain.
+                    mismatch_buf = io.BytesIO()
+                    Image.new('RGB', (400, 300), (240, 240, 240)).save(mismatch_buf, 'PNG')
+                    page.route(f'**/rounds/{mismatch_id}/previews/A/pcb.png*',
+                               lambda route: route.fulfill(status=200, content_type='image/png', body=mismatch_buf.getvalue()))
                     page.goto(base_url + f'/rounds/{mismatch_id}', wait_until='domcontentloaded')
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
                     page.locator('button.round-drc-btn[data-side="A"]').click()

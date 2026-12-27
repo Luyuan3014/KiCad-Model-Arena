@@ -1,4 +1,4 @@
-import os, sys, json, tomllib, subprocess, time, threading, shutil, re, math, statistics
+import os, sys, json, tomllib, subprocess, time, threading, shutil, re, math, statistics, hashlib
 from html import escape
 from string import Template
 from pathlib import Path
@@ -127,7 +127,7 @@ def command(folder,model,effort,mode=DEFAULT_MODE):
 
 import webbrowser, psutil, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from judge import GROUP_MAX, parse_drc_report
+from judge import GROUP_MAX, VIEW_VERSION, parse_drc_report
 from datetime import datetime
 from urllib.parse import urlsplit, unquote, parse_qs, urlencode
 import tasks
@@ -593,26 +593,36 @@ def render_loop(folder,review,s,done):
     if not project or not j:return
     while True:
         final=done.is_set()
+        final_kinds={}
         for k in ['sch','pcb']:
             try:
                 path=folder/f'{project}.kicad_{k}'
                 stamp=path.stat().st_mtime_ns
-                if stamps.get(k)==stamp:continue
+                if not final and stamps.get(k)==stamp:continue
                 raw=path.read_text('utf-8')
                 if k=='sch':
                     s['parts']=len(set(re.findall(r'\(property "Reference" "([UCJDR]\d+)"',raw)))
                 else:
                     s['footprints']=len(re.findall(r'(?m)^\s*\(footprint\s+"',raw))
-                if j.preview(CLI,folder,review,k,project=project):
+                ok=bool(j.preview(CLI,folder,review,k,project=project))
+                if ok:
                     s[k]=time.time_ns()//1000000
                 else:s[k]=0
                 if k=='sch' and not final and s.get('parts'):
                     try:s['nets']=j.netlist(CLI,folder,review,project=project)['nets']
                     except Exception:s['nets']=None
                 stamps[k]=stamp
+                if final:
+                    meta=_load_preview_views(review).get(k) if ok else None
+                    final_kinds[k]=dict(ok=True,token=meta.get('png_sha256')) if meta else dict(ok=False,token=None,reason='invalid_preview')
             except Exception as e:
-                if final:event(s,'预览失败 '+k+' '+type(e).__name__)
-        if final:return
+                if final:
+                    final_kinds[k]=dict(ok=False,token=None,reason=type(e).__name__)
+                    event(s,'预览失败 '+k+' '+type(e).__name__)
+        if final:
+            try:_write_preview_final(review,final_kinds)
+            except Exception:pass
+            return
         done.wait(10)
 
 def consume(p,s,review):
@@ -767,12 +777,18 @@ def lane(index,barrier):
         s['status']='独立复核中'
         done.set()
         renderer.join()
+        board_before=_pcb_sha256(run_dir,folder.name,project)
         try:
             j.audit(CLI,folder,review,s,project=project)
             audit_ok=True
         except Exception:
             (review/'audit-error.txt').write_text(traceback.format_exc(),encoding='utf-8')
             event(s,'复核未完成，详见 audit-error.txt')
+        board_after=_pcb_sha256(run_dir,folder.name,project)
+        try:
+            _write_drc_binding(folder,review,run_dir.name,folder.name,project,board_before,board_after,audit_ok)
+        except Exception:
+            event(s,'定位绑定未建立')
         s['status']=status
     except Exception as e:
         barrier.abort()
@@ -880,21 +896,134 @@ def _audit_status(s,score):
     if st=='pending':return st
     return 'complete' if st=='complete' and _evidence_valid(s,score) else 'failed'
 
+def _sha256_file(path):
+    try:
+        h=hashlib.sha256()
+        with Path(path).open('rb') as f:
+            for chunk in iter(lambda:f.read(1024*1024),b''):h.update(chunk)
+        return h.hexdigest()
+    except OSError:return None
+
+def _png_size(data):
+    if len(data)<24 or data[:8]!=b'\x89PNG\r\n\x1a\n' or data[12:16]!=b'IHDR':return None
+    w,h=int.from_bytes(data[16:20],'big'),int.from_bytes(data[20:24],'big')
+    return (w,h) if w>0 and h>0 else None
+
+def _atomic_json(path,data):
+    path=Path(path);tmp=path.with_name(path.name+'.tmp')
+    tmp.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8')
+    tmp.replace(path)
+
+def _pcb_sha256(folder,side,project):
+    if not isinstance(project,str) or not tasks.PROJECT_RE.fullmatch(project):return None
+    f=_round_file(folder,f'{side}/{project}.kicad_pcb')
+    return _sha256_file(f) if f else None
+
+def _preview_meta_valid(kind,m,raw):
+    fin=lambda v:isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v)
+    if not isinstance(m,dict) or m.get('v')!=VIEW_VERSION or m.get('kind')!=kind:return False
+    if not (fin(m.get('k')) and m['k']>0 and fin(m.get('ox')) and fin(m.get('oy'))):return False
+    w,h=m.get('w'),m.get('h')
+    if not (type(w) is int and w>0 and type(h) is int and h>0):return False
+    if m.get('png_sha256')!=hashlib.sha256(raw).hexdigest() or m.get('png_bytes')!=len(raw):return False
+    if _png_size(raw)!=(w,h):return False
+    f=m.get('focus')
+    if not (isinstance(f,list) and len(f)==4 and all(fin(v) for v in f) and f[2]>0 and f[3]>0):return False
+    if f[0]<0 or f[1]<0 or f[0]+f[2]>w+0.5 or f[1]+f[3]>h+0.5:return False
+    crop=m.get('crop')
+    if crop is not None and not (isinstance(crop,list) and len(crop)==4 and all(fin(v) for v in crop)):return False
+    layers=m.get('layers')
+    if layers is not None and not (isinstance(layers,list) and layers and all(isinstance(v,str) and v for v in layers)):return False
+    board=m.get('board')
+    if board is not None and not (isinstance(board,list) and len(board)==4 and all(fin(v) for v in board)):return False
+    bs=m.get('board_sha256')
+    if bs is not None and not (isinstance(bs,str) and re.fullmatch(r'[0-9a-f]{64}',bs)):return False
+    return True
+
+def _read_preview_view(review,kind):
+    base=Path(review)
+    sf=base/f'{kind}.view.json';pf=base/f'{kind}.png'
+    if sf.is_symlink() or pf.is_symlink():return None,None
+    try:raw=pf.read_bytes()
+    except OSError:return None,None
+    try:m=json.loads(sf.read_text('utf-8'))
+    except (OSError,UnicodeError,ValueError):return raw,None
+    return raw,(m if _preview_meta_valid(kind,m,raw) else None)
+
 def _load_preview_views(review):
     out={}
     if not review:return out
-    fin=lambda v:isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v)
     for kind in ('sch','pcb'):
-        f=Path(review)/f'{kind}.view.json'
-        if f.is_symlink():continue
-        try:m=json.loads(f.read_text('utf-8'))
-        except (OSError,ValueError):continue
-        if not isinstance(m,dict) or m.get('v')!=1 or m.get('kind')!=kind:continue
-        if not (fin(m.get('k')) and m['k']>0 and fin(m.get('ox')) and fin(m.get('oy'))):continue
-        if not (isinstance(m.get('w'),(int,float)) and m['w']>0 and isinstance(m.get('h'),(int,float)) and m['h']>0):continue
-        f=m.get('focus')
-        if isinstance(f,list) and len(f)==4 and all(fin(v) for v in f) and f[2]>0 and f[3]>0:out[kind]=m
+        _,m=_read_preview_view(review,kind)
+        if m:out[kind]=m
     return out
+
+def _write_preview_final(review,kinds):
+    data=dict(v=1,kinds=kinds)
+    _atomic_json(Path(review)/'preview.final.json',data)
+    return data
+
+def _write_drc_binding(folder,review,run,side,project,board_before,board_after,audit_ok=True):
+    review=Path(review)
+    try:
+        final=json.loads((review/'preview.final.json').read_text('utf-8'))
+    except (OSError,UnicodeError,ValueError):final=None
+    kinds=final.get('kinds') if isinstance(final,dict) and final.get('v')==1 and isinstance(final.get('kinds'),dict) else {}
+    pcb_final=kinds.get('pcb') if isinstance(kinds.get('pcb'),dict) else None
+    meta=_load_preview_views(review).get('pcb')
+    drc_path=review/'drc.json'
+    drc_sha=None if drc_path.is_symlink() else _sha256_file(drc_path)
+    reason=''
+    if not audit_ok:reason='audit_failed'
+    elif pcb_final is None:reason='preview_missing'
+    elif pcb_final.get('ok') is not True:reason='preview_failed'
+    elif not meta:reason='preview_invalid'
+    elif pcb_final.get('token')!=meta.get('png_sha256'):reason='preview_changed'
+    elif not isinstance(board_before,str) or not board_before:reason='board_missing'
+    elif meta.get('board_sha256')!=board_before:reason='board_changed_before_audit'
+    elif board_after!=board_before:reason='board_changed_during_audit'
+    elif not drc_sha:reason='report_missing'
+    record=dict(v=1,run=run,side=side,project=project,kind='pcb',preview_v=VIEW_VERSION,
+                png_sha256=meta.get('png_sha256') if meta else None,
+                board_sha256=board_after if not reason else (board_before or board_after),
+                board_sha256_before=board_before,board_sha256_after=board_after,
+                drc_sha256=drc_sha,ok=not reason,reason=reason)
+    _atomic_json(review/'drc.binding.json',record)
+    return record
+
+def _validate_drc_binding(folder,run,side,raw,meta=None):
+    if meta is None:meta=_load_preview_views(Path(folder)/(side+'-review')).get('pcb')
+    token=meta.get('png_sha256') if meta else None
+    bfile=_round_file(folder,f'{side}-review/drc.binding.json')
+    if not bfile:return False,'missing_binding',token
+    try:b=json.loads(bfile.read_text('utf-8'),parse_constant=_reject_json_constant)
+    except (OSError,UnicodeError,ValueError):return False,'binding_invalid',token
+    if not isinstance(b,dict) or b.get('v')!=1 or b.get('run')!=run or b.get('side')!=side or b.get('kind')!='pcb':
+        return False,'binding_mismatch',token
+    if b.get('ok') is not True:
+        reason=b.get('reason')
+        return False,(reason if isinstance(reason,str) and reason else 'binding_failed'),token
+    if b.get('preview_v')!=VIEW_VERSION:return False,'preview_version',token
+    if b.get('drc_sha256')!=hashlib.sha256(raw).hexdigest():return False,'report_changed',token
+    if not meta:return False,'preview_invalid',token
+    if b.get('png_sha256')!=meta.get('png_sha256') or not b.get('board_sha256') or b.get('board_sha256')!=meta.get('board_sha256'):
+        return False,'preview_changed',token
+    project=b.get('project')
+    if not isinstance(project,str) or not tasks.PROJECT_RE.fullmatch(project):return False,'binding_mismatch',token
+    if _pcb_sha256(folder,side,project)!=b.get('board_sha256'):return False,'board_changed',token
+    return True,'',token
+
+def _drc_report_state(review):
+    if not review:return {'available':False,'sig':None}
+    f=Path(review)/'drc.json'
+    if f.is_symlink() or not f.is_file():return {'available':False,'sig':None}
+    sig=_sha256_file(f)
+    return {'available':sig is not None,'sig':sig}
+
+def _preview_token(split):
+    vals=parse_qs(split.query,keep_blank_values=True).get('pv')
+    if vals is None:return None,True
+    return (vals[0] if len(vals)==1 else None),len(vals)==1
 
 def state_lane(s,pricing,review=None):
     t=token_info(s.get('usage'))
@@ -904,6 +1033,7 @@ def state_lane(s,pricing,review=None):
              score_version=_rule_ver(s,'score_version'),task_version=_rule_ver(s,'task_version'),**clean_evidence_stats(s))
     views=_load_preview_views(review) if review else {}
     if views:out['previews']=views
+    if review is not None:out['drc_report']=_drc_report_state(review)
     return out
 
 def history_lane(folder,side,s,pricing):
@@ -1078,11 +1208,15 @@ def round_drc_report(run,side):
     if not target.exists():raise RoundReviewError('DRC 报告不存在',404)
     f=_round_file(folder,rel)
     if not f:raise RoundReviewError('DRC 报告路径无效',422)
-    try:data=json.loads(f.read_text('utf-8'),parse_constant=_reject_json_constant)
+    try:
+        raw=f.read_bytes()
+        data=json.loads(raw.decode('utf-8'),parse_constant=_reject_json_constant)
     except (OSError,UnicodeError,ValueError):raise RoundReviewError('DRC 报告损坏（JSON 无法解析）',422)
     try:parsed=parse_drc_report(data)
     except ValueError as e:raise RoundReviewError(f'DRC 报告格式错误（{e}）',422)
-    return dict(run=run,side=side,**parsed)
+    meta=_load_preview_views(folder/(side+'-review')).get('pcb')
+    binding_ok,binding_reason,preview_token=_validate_drc_binding(folder,run,side,raw,meta)
+    return dict(run=run,side=side,**parsed,binding=dict(ok=binding_ok,reason=binding_reason),preview_token=preview_token)
 
 def _file_sig(path):
     try:
@@ -1428,7 +1562,12 @@ class Handler(BaseHTTPRequestHandler):
             folder=round_folder(m[1])
             f=_round_file(folder,f'{m[2]}-review/{m[3]}.png') if folder else None
             if not f:return self.reply('预览文件不存在',code=404)
-            return self.reply(f.read_bytes(),'image/png')
+            raw,meta=_read_preview_view(folder/(m[2]+'-review'),m[3])
+            if raw is None:return self.reply('预览文件不存在',code=404)
+            pv,ok=_preview_token(split)
+            if not ok:return self.reply('预览版本不匹配',code=409)
+            if pv is not None and (not meta or meta.get('png_sha256')!=pv):return self.reply('预览版本不匹配',code=409)
+            return self.reply(raw,'image/png')
         if path.startswith('/rounds/') and '/previews/' in path:
             return self.reply('预览文件不存在',code=404)
         m=re.fullmatch(r'/rounds/('+RUN_ID+r')/?',path)
@@ -1450,14 +1589,14 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/state':
             pricing=load_pricing()
             with publish_lock:
-                cur_dir,cur_lanes,cur_busy=run_dir,lanes,busy
+                cur_dir,cur_lanes,cur_busy=run_dir,[dict(s) for s in lanes],busy
                 cur_series_running=bool(cur_busy and series_state and series_state.get('total',1)>1)
                 cur_series_completed=series_state.get('completed') if (cur_busy and series_state) else None
-                views=[state_lane(s,pricing,(cur_dir/(side+'-review')) if cur_dir else None) for side,s in zip('AB',cur_lanes)]
                 meta=round_task(cur_dir,cur_lanes)
                 rmode=round_mode(cur_dir,cur_lanes) if cur_dir else DEFAULT_MODE
                 rseries=round_series(cur_dir) if cur_dir else None
                 fresh_lanes=[dict(model=s['model'],effort=s['effort']) for s in fresh()]
+            views=[state_lane(s,pricing,(cur_dir/(side+'-review')) if cur_dir else None) for side,s in zip('AB',cur_lanes)]
             return self.reply(json.dumps(dict(busy=cur_busy,lanes=views,outcome=round_outcome(views) if cur_dir and not cur_busy else None,models=OPTIONS,
                                               pricing=pricing,run=cur_dir.name if cur_dir else '',limit=meta.get('limit',DEFAULT_LIMIT),task=meta,
                                               default_task=tasks.DEFAULT_TASK_ID,mode=rmode,
@@ -1483,8 +1622,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(f.read_bytes(),kind)
         m=re.fullmatch(r'/([AB])/(sch|pcb)\.png',path)
         if run_dir and m:
-            f=run_dir/(m[1]+'-review')/(m[2]+'.png')
-            if f.exists():return self.reply(f.read_bytes(),'image/png')
+            f=_round_file(run_dir,f'{m[1]}-review/{m[2]}.png')
+            if f:
+                raw,meta=_read_preview_view(run_dir/(m[1]+'-review'),m[2])
+                if raw is None:return self.reply('预览文件不存在',code=404)
+                pv,ok=_preview_token(split)
+                if not ok:return self.reply('预览版本不匹配',code=409)
+                if pv is not None and (not meta or meta.get('png_sha256')!=pv):return self.reply('预览版本不匹配',code=409)
+                return self.reply(raw,'image/png')
         self.reply('Not found',code=404)
     def do_POST(self):
         global lanes,busy,run_dir,start_time,round_ctx,series_plan,series_state,series_stop_reason
