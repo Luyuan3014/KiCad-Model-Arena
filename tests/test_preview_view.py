@@ -42,6 +42,7 @@ def test_sidecar_loading_and_state_lane():
         lane0 = arena.state_lane(s, {'currency': '¥', 'models': {}}, rev)
         assert 'previews' not in lane0 and 'previews' not in s
         assert lane0['drc_report'] == {'available': False, 'sig': None}
+        assert lane0['drc_binding'] == {'available': False, 'sig': None}
         Image.new('RGB', (800, 600), (244, 244, 239)).save(rev/'pcb.png')
         png = (rev/'pcb.png').read_bytes()
         meta.update(png_sha256=hashlib.sha256(png).hexdigest(), png_bytes=len(png))
@@ -54,6 +55,10 @@ def test_sidecar_loading_and_state_lane():
         (rev/'drc.json').write_text('{}', encoding='utf-8')
         report_state = arena.state_lane(s, {'currency': '¥', 'models': {}}, rev)['drc_report']
         assert report_state['available'] is True and isinstance(report_state['sig'], str) and report_state['sig']
+        (rev/'drc.binding.json').write_text('{"ok":true}', encoding='utf-8')
+        binding_state = arena.state_lane(s, {'currency': '¥', 'models': {}}, rev)
+        assert binding_state['drc_binding']['available'] is True and isinstance(binding_state['drc_binding']['sig'], str)
+        assert binding_state['drc_report']['sig'] == report_state['sig']
         # Old v1 sidecars are readable evidence but are not a verified transform.
         (rev/'pcb.view.json').write_text(json.dumps(dict(meta, v=1)), encoding='utf-8')
         assert arena._load_preview_views(rev) == {}

@@ -78,16 +78,18 @@ function gateBadge(s,compact){
   :'<span class="gate-tag no" title="未过硬门槛"><svg class="ico" style="width:14px;height:14px"><use href="#i-shield-no"/></svg><span>'+(compact?'门槛未过':'未过硬门槛')+'</span></span>';
 }
 
-const laneUi=[0,1].map(()=>({z:1,px:0,py:0,issues:[],issueKey:'',issueSeq:0,sel:-1,skipped:0,loaded:false}));
+let drcCtl=null;
+const laneUi=[0,1].map(()=>({z:1,px:0,py:0,issues:[],issueKey:'',issueSeq:0,sel:-1,skipped:0,loaded:false,
+ loadedPreviewKey:'',previewError:'',expectedSrc:'',drcSelected:null,previewWaiters:[]}));
 
 for(let i=0;i<2;i++){
  const card=document.createElement('article');
  card.innerHTML='<div class="top"><div class="badge">'+('AB'[i])+'</div><div class="lane-title"><h2></h2><div class="subline"><code></code><span class="effort-tag"></span></div></div><span class="push status"></span><button type="button" class="issue-btn" title="在图上显示错误位置 / 打开问题列表">'+icon('pin')+'<b></b></button></div>'
-    +'<div class="view"><div class="stage-world"><img hidden alt="KiCad 图纸预览" tabindex="0" role="button"><svg class="pins-svg" aria-label="错误位置标注"></svg></div>'
+    +'<div class="view" tabindex="-1"><div class="stage-world"><img hidden alt="KiCad 图纸预览" tabindex="0" role="button"><svg class="pins-svg" aria-label="错误位置标注"></svg><svg class="drc-selected-svg" aria-hidden="true"></svg></div>'
   +'<div class="placeholder"><div><svg width="220" height="86" viewBox="0 0 245 96" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="15" y="6" width="215" height="82" rx="6"/><g opacity=".7"><path d="M46 26v14l24 24h17M122 26v14l-6 6v14M198 26v16l-17 17h-23"/></g><rect x="87" y="49" width="71" height="23" rx="2" fill="#0D1219"/>'+[46,84,122,160,198].map((x,j)=>'<circle cx="'+x+'" cy="24" r="6" fill="'+(j===0?'#34D399':'#0D1219')+'"/>').join('')+'</svg><span></span></div></div>'
   +'<div class="report"></div><div class="metrics"></div>'
   +'<div class="zoom-tools"><button type="button" data-z="in" title="放大" aria-label="放大">+</button><button type="button" data-z="out" title="缩小" aria-label="缩小">−</button><button type="button" data-z="fit" class="zoom-val" title="复位到当前视图" aria-label="复位视图">适应</button><button type="button" data-z="full" title="全屏放大预览" aria-label="全屏放大">'+icon('expand')+'</button></div>'
-  +'<div class="issue-pop" hidden></div></div>';
+  +'<div class="drc-stage-context" hidden></div><div class="issue-pop" hidden></div></div>';
  card.insertAdjacentHTML('beforeend',
   '<div class="scorebar"><div class="score-num"><svg class="score-ring" viewBox="0 0 46 46" aria-hidden="true"><circle class="track" cx="23" cy="23" r="20"/><circle class="val" cx="23" cy="23" r="20"/></svg><div class="score-val-txt"><strong></strong><small>/ 100</small></div></div><div class="groups"></div><div class="gate-slot"></div><button class="score-btn push" type="button">'+icon('bars')+'明细</button></div>'
   +'<div class="tokenbar"></div>'
@@ -119,7 +121,7 @@ for(let i=0;i<2;i++){
  },{passive:false});
  let drag=null;
  view.addEventListener('pointerdown',e=>{
-  if(e.button!==0||e.target.closest('.pin,button,.report,.metrics,.issue-pop'))return;
+  if(e.button!==0||e.target.closest('.pin,button,.report,.metrics,.issue-pop,.drc-stage-context'))return;
   if(card.querySelector('img').hidden)return;
   drag={x:e.clientX,y:e.clientY,px:laneUi[i].px,py:laneUi[i].py,moved:false};
   try{view.setPointerCapture(e.pointerId)}catch(_){}
@@ -138,8 +140,32 @@ for(let i=0;i<2;i++){
  };
  view.addEventListener('pointerup',endDrag);
  view.addEventListener('pointercancel',endDrag);
- card.querySelector('img').addEventListener('load',()=>layoutStage(i));
+  card.querySelector('img').addEventListener('load',()=>{
+   const img=card.querySelector('img');
+   if(img.getAttribute('src')!==laneUi[i].expectedSrc){layoutStage(i);return;}
+   const meta=currentViewMeta(i),key=previewKeyFor(i,mode);
+   if(img.dataset.previewKey!==key){notifyPreviewWaiters(i);layoutStage(i);return;}
+   if(meta&&(img.naturalWidth!==meta.w||img.naturalHeight!==meta.h)){
+    laneUi[i].previewError='预览图尺寸与坐标变换不一致';laneUi[i].loadedPreviewKey='';clearArenaDrcMarker(i);
+   }else{laneUi[i].previewError='';laneUi[i].loadedPreviewKey=key;}
+   notifyPreviewWaiters(i);layoutStage(i);
+  });
+  card.querySelector('img').addEventListener('error',()=>{
+   const img=card.querySelector('img');
+   if(img.getAttribute('src')!==laneUi[i].expectedSrc)return;
+   laneUi[i].previewError='PCB 预览图加载失败';laneUi[i].loadedPreviewKey='';clearArenaDrcMarker(i);notifyPreviewWaiters(i);layoutStage(i);
+  });
  card.querySelector('img').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();openZoom(i)}});
+  view.addEventListener('keydown',e=>{
+   const st=laneUi[i];
+   if(e.key==='+'||e.key==='='){e.preventDefault();zoomBy(i,1.25);}
+   else if(e.key==='-'){e.preventDefault();zoomBy(i,0.8);}
+   else if(e.key==='0'){e.preventDefault();resetStage(i);}
+   else if(e.key==='ArrowLeft'){e.preventDefault();st.px+=40;layoutStage(i);}
+   else if(e.key==='ArrowRight'){e.preventDefault();st.px-=40;layoutStage(i);}
+   else if(e.key==='ArrowUp'){e.preventDefault();st.py+=40;layoutStage(i);}
+   else if(e.key==='ArrowDown'){e.preventDefault();st.py-=40;layoutStage(i);}
+  });
  card.querySelector('.pins-svg').addEventListener('click',e=>{
   const g=e.target.closest('.pin');if(!g)return;
   e.stopPropagation();const ids=(g.dataset.indices||g.dataset.idx||'').split(',').map(Number).filter(n=>Number.isInteger(n));if(!ids.length)return;const cur=ids.indexOf(laneUi[i].sel);selectIssue(i,ids[(cur+1)%ids.length],false);
@@ -215,7 +241,16 @@ function setEfforts(card,previous){
  select.value=option.efforts.includes(previous)?previous:option.default;
 }
 function choices(){return cards.map(card=>({model:card.querySelector('.model').value,effort:card.querySelector('.effort').value}));}
-function currentViewMeta(i){return cleanSetupView?null:state?.lanes?.[i]?.previews?.[mode]||null;}
+function previewMetaFor(i,kind){return cleanSetupView?null:window.DrcDiagnosis.validPreviewMeta(state?.lanes?.[i]?.previews?.[kind],kind);}
+function currentViewMeta(i){return previewMetaFor(i,mode);}
+function previewKeyFor(i,kind=mode){
+ const s=state?.lanes?.[i],meta=previewMetaFor(i,kind);
+ return (state?.run||'')+'|'+'AB'[i]+'|'+kind+'|'+(meta?.png_sha256||'')+'|'+(s?.[kind]||0);
+}
+function imageSrcFor(i,kind,s){
+ const meta=previewMetaFor(i,kind),pv=meta?.png_sha256;
+ return '/'+('AB'[i])+'/'+kind+'.png?v='+encodeURIComponent(s?.[kind]||'')+(pv?'&pv='+encodeURIComponent(pv):'');
+}
 function stageGeom(i){
  const meta=currentViewMeta(i),img=cards[i].querySelector('img');
  const w=meta?.w||img.naturalWidth||1600,h=meta?.h||img.naturalHeight||1120;
@@ -248,46 +283,92 @@ const posOf=o=>{
  for(const p of cands)if(p&&Number.isFinite(p.x)&&Number.isFinite(p.y))return {x:p.x,y:p.y};
  return null;
 };
-function parseIssues(data,m,meta){
+function renderReportChips(card,i,s){
+ const host=card.querySelector('.report');
+ if(!host._chips){
+  host.replaceChildren();const chips={};
+  [['erc','ERC','ERC 错误'],['drc','DRC','DRC 错误'],['open','未连','未连接'],['parity','差异','图板差异'],['warns','警告','警告']].forEach(([k,label,full])=>{
+   const node=document.createElement(k==='drc'?'button':'span'),b=document.createElement('b');
+   if(k==='drc'){
+    node.type='button';node.className='round-drc-btn';node.dataset.side='AB'[i];node.setAttribute('aria-controls','roundDrcPanel');node.setAttribute('aria-expanded',String(!!drcCtl?.isOpen()));
+   }
+   node.append(document.createTextNode(label),b);host.append(node);chips[k]={el:node,b,full};
+  });
+  host._chips=chips;
+ }
+ Object.entries(host._chips).forEach(([k,entry])=>{
+  const v=s[k],has=!!v;entry.el.classList.toggle('bad-chip',has);entry.b.classList.toggle('bad',has);
+  entry.b.textContent=v??'—';entry.el.title=entry.full+(k==='drc'?'（点击打开 DRC 诊断清单）':'');
+  if(k==='drc')entry.el.setAttribute('aria-expanded',String(!!drcCtl?.isOpen()));
+ });
+}
+
+function applyArenaDrcPins(i){
+ if(!drcCtl)return;
+ const side='AB'[i],meta=previewMetaFor(i,'pcb'),st=drcCtl.getSide(side),report=st?.status==='ok'?st.data:null;
+ const list=[];let skipped=0;
+ if(meta&&report&&report.binding?.ok===true&&report.preview_token===meta.png_sha256){
+  for(const it of (report.items||[])){
+   if(it.category!=='error'&&it.category!=='unconnected')continue;
+   if(!it.locatable||!it.pos_mm)continue;
+   const px=it.pos_mm.x*meta.k+meta.ox,py=it.pos_mm.y*meta.k+meta.oy;
+   if(!Number.isFinite(px)||!Number.isFinite(py)||px<0||py<0||px>meta.w||py>meta.h){skipped++;continue;}
+   const un=it.category==='unconnected';
+   const desc=it.description||(Array.isArray(it.items)?it.items.map(x=>x?.description).filter(Boolean).join(' ↔ '):'');
+   list.push({id:it.id,kind:un?'open':'drc',tag:un?'未连接':'DRC',type:it.type||(un?'未连接 (ratsnest)':'DRC'),desc,
+    layer:it.layer||'',pos:{x:it.pos_mm.x,y:it.pos_mm.y},extra:un?'':(it.items||[]).map(x=>x?.description).filter(Boolean).slice(0,2).join('；'),px,py});
+   if(list.length>=300)break;
+  }
+ }
+ laneUi[i].issues=list;laneUi[i].skipped=skipped;laneUi[i].loaded=!!meta&&!!st&&st.status!=='loading'&&st.status!=='idle';
+ if(laneUi[i].sel>=list.length)laneUi[i].sel=-1;
+}
+
+function parseErcIssues(data,meta){
  if(!meta||!meta.k)return {list:[],skipped:0};
  const raw=[];
- if(m==='pcb'){
-  for(const v of (data.violations||[]))if(v&&v.severity!=='warning')raw.push({kind:'drc',tag:'DRC',type:v.type||'DRC',desc:v.description||'',layer:v.layer||'',pos:posOf(v),extra:(v.items||[]).map(it=>it?.description).filter(Boolean).slice(0,2).join('；')});
-  for(const v of (data.unconnected_items||[]))raw.push({kind:'open',tag:'未连接',type:'未连接 (ratsnest)',desc:(v.items||[]).map(it=>it?.description).filter(Boolean).join(' ↔ ')||v.description||'未布通连接',layer:v.layer||'',pos:posOf(v),extra:''});
- }else{
-  for(const s of (data.sheets||[]))for(const v of (s.violations||[]))if(v&&v.severity!=='warning')raw.push({kind:'erc',tag:'ERC',type:v.type||'ERC',desc:v.description||'',layer:'原理图',pos:posOf(v),extra:''});
- }
+ for(const s of (data.sheets||[]))for(const v of (s.violations||[]))if(v&&v.severity!=='warning')
+  raw.push({kind:'erc',tag:'ERC',type:v.type||'ERC',desc:v.description||'',layer:'原理图',pos:posOf(v),extra:''});
  const list=[];let skipped=0;
  for(const it of raw){
   if(!it.pos)continue;
   const px=it.pos.x*meta.k+meta.ox,py=it.pos.y*meta.k+meta.oy;
   if(px<0||py<0||px>meta.w||py>meta.h){skipped++;continue;}
-  list.push({...it,px,py});
-  if(list.length>=300)break;
+  list.push({...it,px,py});if(list.length>=300)break;
  }
  return {list,skipped};
 }
 
 async function syncIssues(i,force=false){
- if(cleanSetupView){
+ if(cleanSetupView||!state?.run){
   laneUi[i].issueKey='';laneUi[i].issues=[];laneUi[i].sel=-1;laneUi[i].skipped=0;laneUi[i].loaded=false;
   updateIssueUI(i);renderPins(i);renderIssuePop(i);return;
  }
- const s=state?.lanes?.[i],meta=currentViewMeta(i);
- const key=s&&state?.run&&meta?`${state.run}|${i}|${mode}|${s[mode]||0}|${s.drc??''}|${s.erc??''}|${s.open??''}`:'';
+ const s=state.lanes[i];
+ if(mode==='pcb'){
+  const meta=previewMetaFor(i,'pcb'),sig=(s.drc_report?.sig||'')+':'+(s.drc_binding?.sig||'');
+  const key=meta?`${state.run}|${i}|pcb|${meta.png_sha256}|${sig}`:'';
+  if(force||laneUi[i].issueKey!==key){
+   laneUi[i].issueKey=key;laneUi[i].issueSeq++;laneUi[i].sel=-1;laneUi[i].skipped=0;laneUi[i].loaded=false;laneUi[i].issues=[];
+  }
+  if(meta&&drcCtl){drcCtl.ensure('AB'[i]);applyArenaDrcPins(i);}
+  else{laneUi[i].issues=[];laneUi[i].skipped=0;laneUi[i].loaded=true;}
+  updateIssueUI(i);renderPins(i);renderIssuePop(i);return;
+ }
+ const meta=currentViewMeta(i);
+ const key=s&&meta?`${state.run}|${i}|sch|${meta.png_sha256}|${s.sch||0}|${s.erc??''}`:'';
  if(!force&&laneUi[i].issueKey===key)return;
  laneUi[i].issueKey=key;
  const seq=++laneUi[i].issueSeq;
  if(!key){
-  laneUi[i].issues=[];laneUi[i].sel=-1;laneUi[i].skipped=0;laneUi[i].loaded=false;
+  laneUi[i].issues=[];laneUi[i].sel=-1;laneUi[i].skipped=0;laneUi[i].loaded=true;
   updateIssueUI(i);renderPins(i);renderIssuePop(i);return;
  }
- const file=mode==='pcb'?'drc.json':'erc.json',url='/files/'+encodeURIComponent(state.run)+'/'+('AB'[i])+'-review/'+file;
+ const url='/files/'+encodeURIComponent(state.run)+'/'+('AB'[i])+'-review/erc.json';
  try{
-  const r=await fetch(url,{cache:'no-store'});
-  const data=r.ok?await r.json():{};
-  if(seq!==laneUi[i].issueSeq)return;
-  const parsed=parseIssues(data,mode,meta);
+  const r=await fetch(url,{cache:'no-store'}),data=r.ok?await r.json():{};
+  if(seq!==laneUi[i].issueSeq||laneUi[i].issueKey!==key)return;
+  const parsed=parseErcIssues(data,meta);
   laneUi[i].issues=parsed.list;laneUi[i].skipped=parsed.skipped;laneUi[i].loaded=true;
   if(laneUi[i].sel>=laneUi[i].issues.length)laneUi[i].sel=-1;
  }catch(_){
@@ -296,7 +377,6 @@ async function syncIssues(i,force=false){
  }
  updateIssueUI(i);renderPins(i);renderIssuePop(i);
 }
-
 function updateIssueUI(i){
  const s=state?.lanes?.[i],btn=cards[i].querySelector('.issue-btn'),count=laneUi[i].issues.length;
  const hasErr=s&&(mode==='pcb'?(s.drc>0||s.open>0):(s.erc>0));
@@ -308,7 +388,8 @@ function updateIssueUI(i){
 
 function renderPins(i){
  const card=cards[i],svg=card.querySelector('.pins-svg'),meta=currentViewMeta(i),view=card.querySelector('.view');
- if(!meta||card.querySelector('img').hidden){svg.innerHTML='';return;}
+ const ready=laneUi[i].loadedPreviewKey===previewKeyFor(i,mode)&&!laneUi[i].previewError;
+ if(!meta||card.querySelector('img').hidden||!ready){svg.innerHTML='';renderArenaDrcSelected(i);return;}
  const {w,h,r}=stageGeom(i),vw=view.clientWidth||1,vh=view.clientHeight||1;
  const S=(Math.min(vw/r[2],vh/r[3])*0.94)*laneUi[i].z,ms=Math.max(S,0.05);
  const clusters=[];
@@ -342,6 +423,101 @@ function renderPins(i){
   out+='</g>';
  }
  svg.innerHTML=out;
+ renderArenaDrcSelected(i);
+}
+
+function renderArenaDrcSelected(i){
+ const card=cards[i],svg=card.querySelector('.drc-selected-svg'),sel=laneUi[i].drcSelected,meta=currentViewMeta(i),img=card.querySelector('img');
+ if(!sel||!meta||mode!=='pcb'||sel.side!=='AB'[i]||sel.key!==previewKeyFor(i,'pcb')||laneUi[i].loadedPreviewKey!==sel.key||laneUi[i].previewError||img.hidden){svg.innerHTML='';return;}
+ const {w,h}=stageGeom(i),view=card.querySelector('.view'),vw=view.clientWidth||1,vh=view.clientHeight||1;
+ const S=(Math.min(vw/stageGeom(i).r[2],vh/stageGeom(i).r[3])*0.94)*laneUi[i].z,ms=Math.max(S,0.05),rad=11/ms;
+ svg.setAttribute('viewBox','0 0 '+w+' '+h);
+ svg.innerHTML='<g class="drc-selected-pin" data-item-id="'+esc(sel.item.id)+'" transform="translate('+sel.px.toFixed(2)+' '+sel.py.toFixed(2)+')">'
+  +'<circle class="drc-selected-pin-hit" r="'+(rad*1.6).toFixed(2)+'"/>'
+  +'<circle class="drc-selected-pin-ring" r="'+rad.toFixed(2)+'"/>'
+  +'<path class="drc-selected-pin-cross" d="M '+(-rad*0.6).toFixed(2)+' 0 H '+(rad*0.6).toFixed(2)+' M 0 '+(-rad*0.6).toFixed(2)+' V '+(rad*0.6).toFixed(2)+'"/></g>';
+}
+
+function renderArenaDrcContext(i){
+ const box=cards[i].querySelector('.drc-stage-context'),sel=laneUi[i].drcSelected,meta=currentViewMeta(i);
+ box.replaceChildren();
+ if(!sel||!meta){box.hidden=true;return;}
+ box.hidden=false;
+ const mk=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};
+ const head=mk('div','ctx-head'),item=sel.item;
+ head.append(mk('span','','已定位 DRC · '+(item.type||'未指定类型')));box.append(head);
+ box.append(mk('div','ctx-meta','图层 '+(item.layer||'未提供')+' · 坐标 '+item.pos_mm.x+', '+item.pos_mm.y+' mm'));
+ box.append(mk('div','ctx-legend','图例：十字环为当前定位点；导出图层 '+((meta.layers||[]).join('、')||item.layer||'未提供')+'。多层叠图可能遮挡走线。'));
+ const acts=mk('div','drc-context-acts'),btn=(text,key,val)=>{const b=mk('button','',text);b.type='button';b.dataset[key]=val;b.dataset.drcSide=sel.side;return b;};
+ acts.append(btn('上一处','drcStep','-1'),btn('下一处','drcStep','1'),btn('复位视图','drcReset',''),btn('返回问题','drcReturn',''));
+ box.append(acts);
+}
+
+function clearArenaDrcMarker(i){
+ laneUi[i].drcSelected=null;
+ const svg=cards[i].querySelector('.drc-selected-svg'),box=cards[i].querySelector('.drc-stage-context');
+ svg.innerHTML='';box.hidden=true;box.replaceChildren();
+}
+
+function notifyPreviewWaiters(i){
+ const st=laneUi[i],ws=st.previewWaiters.splice(0);
+ ws.forEach(w=>{clearTimeout(w.timer);w.resolve(st.loadedPreviewKey===w.key&&!st.previewError);});
+}
+function rejectPreviewWaiters(i){
+ const ws=laneUi[i].previewWaiters.splice(0);
+ ws.forEach(w=>{clearTimeout(w.timer);w.resolve(false);});
+}
+function waitArenaPreview(i,key){
+ const st=laneUi[i];
+ if(st.loadedPreviewKey===key&&!st.previewError)return Promise.resolve(true);
+ if(st.previewError)return Promise.resolve(false);
+ return new Promise(resolve=>{
+  const rec={key,resolve,timer:null};
+  rec.timer=setTimeout(()=>{st.previewWaiters=st.previewWaiters.filter(x=>x!==rec);resolve(false);},10000);
+  st.previewWaiters.push(rec);
+ });
+}
+
+function setArenaMode(k,fromLocate=false){
+ k=k==='pcb'?'pcb':'sch';mode=k;
+ document.querySelectorAll('#mode button').forEach(x=>{const on=x.dataset.k===k;x.classList.toggle('on',on);x.setAttribute('aria-pressed',String(on));});
+ laneUi.forEach((_,i)=>{closeIssuePop(i);resetStage(i);rejectPreviewWaiters(i);});
+ if(!fromLocate){laneUi.forEach((_,i)=>clearArenaDrcMarker(i));drcCtl?.clearLocate('','');}
+ render();
+}
+
+function arenaPreviewCapability(side){
+ const i='AB'.indexOf(side),s=state?.lanes?.[i],meta=previewMetaFor(i,'pcb');
+ const available=!!(state?.run&&!cleanSetupView&&(meta||s?.pcb));
+ return {available,meta,reason:available?(meta?'':'缺少坐标变换或有效绑定（.view.json）'):'缺少 PCB 预览图'};
+}
+
+async function locateArenaDrc(side,item,ctx){
+ const i='AB'.indexOf(side);
+ if(!state?.run||cleanSetupView)return {ok:false,message:'当前没有可定位的轮次。',cls:'warn'};
+ const metaBefore=previewMetaFor(i,'pcb');
+ if(!metaBefore||metaBefore.png_sha256!==ctx.previewToken||!ctx.isCurrent())return {ok:false,message:'预览版本或绑定已变化，无法定位。',cls:'warn'};
+ if(mode!=='pcb')setArenaMode('pcb',true);
+ const expectedKey=previewKeyFor(i,'pcb');
+ const loaded=await waitArenaPreview(i,expectedKey);
+ if(!ctx.isCurrent())return {ok:false,cancelled:true};
+ if(!loaded)return {ok:false,message:laneUi[i].previewError||'PCB 预览图加载失败，无法定位。',cls:'warn'};
+ const meta=previewMetaFor(i,'pcb'),img=cards[i].querySelector('img');
+ if(!meta||meta.png_sha256!==ctx.previewToken||previewKeyFor(i,'pcb')!==expectedKey||laneUi[i].loadedPreviewKey!==expectedKey)
+  return {ok:false,message:'预览版本已变化，已拒绝定位。',cls:'warn'};
+ if(img.naturalWidth!==meta.w||img.naturalHeight!==meta.h)
+  return {ok:false,message:'PCB 预览图尺寸与坐标变换不一致，已拒绝标点。',cls:'warn'};
+ const x=item.pos_mm?.x,y=item.pos_mm?.y;
+ if(!Number.isFinite(x)||!Number.isFinite(y))return {ok:false,message:'缺少问题自身坐标，无法定位。',cls:'warn'};
+ const px=x*meta.k+meta.ox,py=y*meta.k+meta.oy;
+ if(!Number.isFinite(px)||!Number.isFinite(py)||px<0||py<0||px>meta.w||py>meta.h)
+  return {ok:false,message:'问题坐标超出当前 PCB 预览范围，已拒绝标点。',cls:'warn'};
+ const st=laneUi[i];st.drcSelected={item,px,py,key:expectedKey,side};
+ st.z=Math.max(st.z,2.4);layoutStage(i);
+ const view=cards[i].querySelector('.view'),{r}=stageGeom(i),base=Math.min(view.clientWidth/r[2],view.clientHeight/r[3])*0.94,S=base*st.z;
+ st.px=(r[0]+r[2]/2-px)*S;st.py=(r[1]+r[3]/2-py)*S;layoutStage(i);renderArenaDrcContext(i);
+ view.scrollIntoView({block:'center',inline:'nearest'});view.focus({preventScroll:true});
+ return {ok:true,message:'已定位到 '+side+' 组 PCB：'+item.id+(item.type?' '+item.type:'')+'（'+x+', '+y+' mm）。',cls:'ok'};
 }
 
 function renderIssuePop(i){
@@ -376,7 +552,7 @@ async function toggleCardIssues(i){
  if(laneUi[i].issues.length){selectIssue(i,0,false);return;}
  laneUi[i].sel=-1;
  const pop=cards[i].querySelector('.issue-pop');
- pop.innerHTML='<div class="issue-pop-head"><b>图上错误标注</b><button type="button" class="icon-btn" data-act="close" title="关闭">'+icon('close')+'</button></div><div class="issue-pop-desc">暂无可定位的坐标标注。旧轮缺少预览变换文件时不会猜测标点，可在「完整画布」下对照报告查看数值位置。</div>';
+  pop.innerHTML='<div class="issue-pop-head"><b>图上错误标注</b><button type="button" class="icon-btn" data-act="close" title="关闭">'+icon('close')+'</button></div><div class="issue-pop-desc">暂无可定位的坐标标注。缺少可验证的预览变换或报告绑定时不会猜测标点，可点击 DRC 数字查看原始证据。</div>';
  pop.hidden=false;
 }
 document.addEventListener('keydown',e=>{if(e.key==='Escape')cards.forEach((_,i)=>closeIssuePop(i));});
@@ -449,6 +625,7 @@ function render(){
  const useRun=!!run&&!cleanSetup;
  const showReview=useRun&&!busy;
  cleanSetupView=!useRun;
+ if(drcCtl)drcCtl.sync();
  const phase=busy?'live':(showReview?'review':'setup');
  const selTask=taskById(selectedTaskId),curTask=state.task||null;
  const viewTask=useRun?(curTask||selTask):selTask;
@@ -520,14 +697,19 @@ function render(){
   q('code').title=model+' · '+effort;
   q('.effort-tag').textContent=effort;
   q('.status').textContent=s.status;q('.status').title=s.status;
-  const img=q('img'), src='/'+('AB'[i])+'/'+mode+'.png?v='+s[mode];
-  if(!useRun){img.hidden=true;img.removeAttribute('src');q('.pins-svg').innerHTML='';}
-  else if(s[mode]&&img.getAttribute('src')!==src){st.z=1;st.px=0;st.py=0;img.src=src;}
+  const img=q('img'),src=imageSrcFor(i,mode,s);
+  if(!useRun||!s[mode]){
+   img.hidden=true;if(img.getAttribute('src')){img.removeAttribute('src');rejectPreviewWaiters(i);}
+   st.expectedSrc='';st.loadedPreviewKey='';st.previewError='';clearArenaDrcMarker(i);q('.pins-svg').innerHTML='';
+  }else if(img.getAttribute('src')!==src){
+   clearArenaDrcMarker(i);rejectPreviewWaiters(i);st.z=1;st.px=0;st.py=0;st.loadedPreviewKey='';st.previewError='';
+   st.expectedSrc=src;img.dataset.previewKey=previewKeyFor(i,mode);img.src=src;
+  }
   img.hidden=useRun?!s[mode]:true;q('.placeholder').hidden=useRun?!!s[mode]:false;
-  q('.metrics').hidden=!s[mode];q('.report').hidden=!s[mode];q('.zoom-tools').hidden=!s[mode];
+  q('.metrics').hidden=!s[mode];q('.report').hidden=!useRun;q('.zoom-tools').hidden=!s[mode];
   q('.placeholder span').textContent=!useRun?'赛题示意 · 等待开赛':busy?'等待保存图纸':'暂无可显示的图纸';
   q('.metrics').innerHTML=[['原理图器件',s.parts??0,viewTask?.parts],['匹配网络',s.nets??'—',viewTask?.nets],['PCB 封装',s.footprints??0,viewTask?.parts],['MCP 调用',s.calls]].map(([label,num,total])=>'<div><small>'+label+'</small><strong>'+esc(num)+(Number.isFinite(total)?'<small> / '+total+'</small>':'')+'</strong></div>').join('');
-  q('.report').innerHTML=[['ERC',s.erc,'ERC 错误'],['DRC',s.drc,'DRC 错误'],['未连',s.open,'未连接'],['差异',s.parity,'图板差异'],['警告',s.warns,'警告']].map(([short,v,full])=>'<span class="'+(v?'bad-chip':'')+'" title="'+full+'">'+short+'<b class="'+(v?'bad':'')+'">'+(v??'—')+'</b></span>').join('');
+  renderReportChips(card,i,s);
   const has=hasScore(s);
   q('.score-num strong').textContent=has?s.score:(s.status==='独立复核中'?'…':'—');
   const ringVal=q('.score-ring .val');
@@ -803,7 +985,7 @@ $('#brief').onclick=async()=>{
 };
 document.querySelectorAll('#mode button').forEach(b=>{
  b.innerHTML=icon(b.dataset.k==='sch'?'sch':'pcb')+'<span>'+(b.dataset.k==='sch'?'原理图':'PCB')+'</span>';
- b.onclick=()=>{mode=b.dataset.k;document.querySelectorAll('#mode button').forEach(x=>{const on=x===b;x.classList.toggle('on',on);x.setAttribute('aria-pressed',String(on));});laneUi.forEach((_,i)=>{closeIssuePop(i);resetStage(i)});render();};
+ b.onclick=()=>setArenaMode(b.dataset.k,false);
 });
 $('#focusBtn').onclick=()=>{
  focusMode=!focusMode;
@@ -856,6 +1038,33 @@ function applyTaskParam(id){
  if(!state||!connected||!tasksReady||!id||!taskById(id)){taskErr='链接指定的赛题无效或题库未就绪，已保持原选题且不会自动开赛。';syncErrors();return false;}
  selectedTaskId=id;ensureModeForTask();taskErr='';syncErrors();syncCleanSetupState();render();return true;
 }
+
+drcCtl=window.DrcDiagnosis.create({
+ run:()=>cleanSetupView?'':(state?.run||''),
+ lanes:()=>state?.lanes||[],
+ modelName:side=>{const s=state?.lanes?.['AB'.indexOf(side)]||{},m=s.model;return state?.models?.[m]?.name||m||side;},
+ previewCapability:arenaPreviewCapability,
+ reportSignature:side=>{
+  const l=state?.lanes?.['AB'.indexOf(side)]||{};
+  return (l.drc_report?.sig||'')+':'+(l.drc_binding?.sig||'');
+ },
+ reportAvailable:side=>state?.lanes?.['AB'.indexOf(side)]?.drc_report?.available,
+ isBusy:()=>!!state?.busy,
+ missingMode:'missing',
+ onClear:()=>laneUi.forEach((_,i)=>clearArenaDrcMarker(i)),
+ onLocate:(side,item,ctx)=>locateArenaDrc(side,item,ctx),
+ onResetView:side=>{const i='AB'.indexOf(side);if(i>=0)resetStage(i);},
+ onUpdate:side=>{
+  if(mode==='pcb'){
+   const idxs=side==='A'?[0]:side==='B'?[1]:[0,1];
+   idxs.forEach(i=>{applyArenaDrcPins(i);updateIssueUI(i);renderPins(i);renderIssuePop(i);});
+  }
+ },
+ validateLocate:(side,itemId)=>{
+  const i='AB'.indexOf(side),sel=laneUi[i].drcSelected;
+  return !!(sel&&String(sel.item.id)===String(itemId)&&mode==='pcb'&&sel.key===previewKeyFor(i,'pcb')&&laneUi[i].loadedPreviewKey===sel.key);
+ }
+});
 
 window.addEventListener('platform:pricing-saved',()=>{if(state)poll();});
 if(!window.__platformRedirect){

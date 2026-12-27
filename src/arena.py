@@ -1020,6 +1020,15 @@ def _drc_report_state(review):
     sig=_sha256_file(f)
     return {'available':sig is not None,'sig':sig}
 
+def _drc_binding_state(review):
+    if not review:return {'available':False,'sig':None}
+    f=Path(review)/'drc.binding.json'
+    try:
+        if f.is_symlink() or not f.is_file():return {'available':False,'sig':None}
+        st=f.stat()
+        return {'available':True,'sig':f'{st.st_mtime_ns:x}:{st.st_size:x}'}
+    except OSError:return {'available':False,'sig':None}
+
 def _preview_token(split):
     vals=parse_qs(split.query,keep_blank_values=True).get('pv')
     if vals is None:return None,True
@@ -1033,7 +1042,9 @@ def state_lane(s,pricing,review=None):
              score_version=_rule_ver(s,'score_version'),task_version=_rule_ver(s,'task_version'),**clean_evidence_stats(s))
     views=_load_preview_views(review) if review else {}
     if views:out['previews']=views
-    if review is not None:out['drc_report']=_drc_report_state(review)
+    if review is not None:
+        out['drc_report']=_drc_report_state(review)
+        out['drc_binding']=_drc_binding_state(review)
     return out
 
 def history_lane(folder,side,s,pricing):
