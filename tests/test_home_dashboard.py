@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'src'))
-import arena, tasks
+import arena, tasks, judge_v2
 
 MODELS = list(arena.OPTIONS)
 mA = MODELS[0]
@@ -31,7 +31,7 @@ def lane(model, effort, score, passed, tid, mode, seconds, usage_in):
         usage=dict(input_tokens=usage_in, cached_input_tokens=usage_in//2,
                    output_tokens=usage_in//4, reasoning_output_tokens=usage_in//10),
         score_detail=[dict(group=g, name='项', got=mx, max=mx, ok=True, note='离线')
-                      for g, mx in arena.GROUP_MAX.items()],
+                      for g, mx in (judge_v2.GROUP_MAX if t['score_version'] == 2 else arena.GROUP_MAX).items()]
     )
 
 

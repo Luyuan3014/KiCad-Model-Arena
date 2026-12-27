@@ -47,8 +47,10 @@ default = tasks.get_task(tasks.DEFAULT_TASK_ID)
 assert default and default['id'] == 'led-chaser' and tasks.DEFAULT_TASK_ID == 'led-chaser'
 assert default['brief_path'] == (ROOT/'task'/'brief.txt').resolve()
 assert default['starter_dir'] == (ROOT/'task'/'Starter').resolve()
-assert default['judge'] is tasks.JUDGES['led_chaser_v1']
-assert default['judge'] is judge and default['score_version'] == 1 and default['version'] == 1
+assert default['judge'] is tasks.JUDGES['led_chaser_v2'] and default['judge_key'] == 'led_chaser_v2'
+assert default['score_version'] == 2 and default['version'] == 1 and default['task_version'] == 1
+assert tasks.JUDGES['led_chaser_v1'] is judge and arena.lane_judge({'task_id': 'led-chaser', 'score_version': 1}) is judge
+assert arena.lane_judge({'task_id': 'led-chaser', 'score_version': 2}) is tasks.JUDGES['led_chaser_v2']
 pub = tasks.public_task(default)
 assert_public(pub)
 meta_on_disk = json.loads((ROOT/'task'/'task.json').read_text('utf-8'))

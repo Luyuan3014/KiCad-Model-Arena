@@ -1252,6 +1252,7 @@ class ChaserV2Judge:
         res = score_v2(folder, review, state, project=project)
         state.update(passed=res['passed'], raw_score=res['raw_score'], score_caps=res['score_caps'],
                      functional_checks=res['functional_checks'], audit_status=res['audit_status'],
+                     passed_reasons=res['passed_reasons'],
                      rule_status=res['rule_status'], evidence_complete=res['evidence_complete'])
         return None
 
@@ -1260,6 +1261,7 @@ class ChaserV2Judge:
         if isinstance(state, dict):
             state.update(raw_score=res['raw_score'], score_caps=res['score_caps'],
                          functional_checks=res['functional_checks'], passed=res['passed'],
+                         passed_reasons=res['passed_reasons'],
                          audit_status=res['audit_status'], rule_status=res['rule_status'],
                          evidence_complete=res['evidence_complete'])
         return res['score'], res['score_detail']

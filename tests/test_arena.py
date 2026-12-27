@@ -8,7 +8,7 @@ from urllib.parse import quote
 import sys
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'src'))
-import arena, judge
+import arena, judge, judge_v2
 
 for unit, limit, window, expected in [('bytes',10000,128000,32768),('tokens',10000,128000,10000),
                                        ('bytes',64000,200000,64000),('bytes',10000,32000,10000)]:
@@ -95,9 +95,10 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         folder=arena.run_dir
         for side,s,choice in zip('AB',state['lanes'],choices):
             assert s['model']==model and s['effort']==choice['effort']
-            assert s['tokens'] is None and s['cost'] is None and set(s['groups'])==set(arena.GROUP_MAX)
+            assert s['tokens'] is None and s['cost'] is None and s['score_version']==2 and set(s['groups'])==set(judge_v2.GROUP_MAX)
             args=arena.command(folder/side,s['model'],s['effort'])
             assert args[args.index('-m')+1]==model and args[args.index('--effort')+1]==choice['effort']
+        assert set(arena.state_lane(dict(score=50, score_detail=[], score_version=1), arena.load_pricing())['groups'])==set(arena.GROUP_MAX)
         assert state['pricing']['currency']=='¥'
         url='/files/'+state['run']+'/'
         code,file_html=request(url)

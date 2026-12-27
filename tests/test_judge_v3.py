@@ -14,19 +14,21 @@ JUDGES = [('led-indicator', 'Indicator', judge_circuit.INDICATOR), ('timer-led',
 # 1. Registry: exact params, single judge registry.
 assert tasks.DEFAULT_TASK_ID == 'led-chaser' and len(tasks.REGISTRY) == 5
 expect_meta = {
-    'led-chaser': ('Chase', '中等', 'L3', 2700, 20, 17, tasks.DEFAULT_JUDGE_KEY),
-    'led-indicator': ('Indicator', '入门', 'L1', 900, 3, 3, 'led_indicator_v1'),
-    'timer-led': ('Timer', '简单', 'L2', 1500, 9, 7, 'timer_led_v1'),
-    'repair-led': ('Indicator', '简单', 'L2', 900, 3, 3, 'led_indicator_v1'),
-    'open-led': ('Indicator', '简单', 'L2', 1200, 3, 3, 'open_led_v1'),
+    'led-chaser': ('Chase', '中等', 'L3', 2700, 20, 17, 'led_chaser_v2', 2),
+    'led-indicator': ('Indicator', '入门', 'L1', 900, 3, 3, 'led_indicator_v1', 1),
+    'timer-led': ('Timer', '简单', 'L2', 1500, 9, 7, 'timer_led_v1', 1),
+    'repair-led': ('Indicator', '简单', 'L2', 900, 3, 3, 'led_indicator_v1', 1),
+    'open-led': ('Indicator', '简单', 'L2', 1200, 3, 3, 'open_led_v1', 1),
 }
-for tid, (proj, diff, lv, lim, parts, nets, jkey) in expect_meta.items():
+for tid, (proj, diff, lv, lim, parts, nets, jkey, sv) in expect_meta.items():
     t = tasks.get_task(tid)
     assert t and (t['project'], t['difficulty'], t['level'], t['limit'], t['parts'], t['nets']) == (proj, diff, lv, lim, parts, nets)
-    assert t['version'] == 1 and t['score_version'] == 1 and t['judge_key'] == jkey and t['judge_key'] in tasks.JUDGES
+    assert t['version'] == 1 and t['score_version'] == sv and t['judge_key'] == jkey and t['judge_key'] in tasks.JUDGES
 assert tasks.get_task('led-indicator')['judge'] is judge_circuit.INDICATOR
 assert tasks.get_task('timer-led')['judge'] is judge_circuit.TIMER
-assert tasks.get_task('led-chaser')['judge'] is judge and not hasattr(tasks, 'JUDGE_IMPL')
+assert tasks.JUDGES['led_chaser_v1'] is judge and tasks.get_task('led-chaser')['judge'] is tasks.JUDGES['led_chaser_v2']
+assert arena.lane_judge({'task_id': 'led-chaser'}) is judge and arena.lane_judge({'task_id': 'led-chaser', 'score_version': 1}) is judge
+assert not hasattr(tasks, 'JUDGE_IMPL')
 assert not hasattr(arena, 'JUDGE_IMPL')
 assert arena.lane_judge({'task_id': 'led-indicator', 'task_version': 1, 'score_version': 1}) is judge_circuit.INDICATOR
 

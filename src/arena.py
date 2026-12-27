@@ -1,4 +1,4 @@
-import os, sys, json, tomllib, subprocess, time, threading, shutil, re, math, statistics, hashlib
+import os, sys, json, tomllib, subprocess, time, threading, shutil, re, math, statistics, hashlib, copy
 from html import escape
 from string import Template
 from pathlib import Path
@@ -130,6 +130,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from judge import GROUP_MAX, VIEW_VERSION, parse_drc_report
 from datetime import datetime
 from urllib.parse import urlsplit, unquote, parse_qs, urlencode
+import judge_v2
 import tasks
 
 DEFAULT_TASK=tasks.get_task(tasks.DEFAULT_TASK_ID)
@@ -342,12 +343,15 @@ def lane_cost(model,t,pricing):
     rc=rates.get('cached',rin)
     return round(((t['input']-t['cached'])*rin+t['cached']*rc+t['output']*rout)/1e6,6)
 
-def groups_of(items):
-    groups={g:[0,m] for g,m in GROUP_MAX.items()}
+def groups_of(items,score_version=1):
+    gmax=judge_v2.GROUP_MAX if score_version==2 else GROUP_MAX
+    groups={g:[0,m] for g,m in gmax.items()}
     for it in items or []:
         g=it.get('group') if isinstance(it,dict) else None
-        if g in groups and isinstance(it.get('got'),(int,float)):groups[g][0]+=it['got']
+        if g in groups and isinstance(it.get('got'),(int,float)) and not isinstance(it.get('got'),bool):
+            groups[g][0]+=it['got']
     return {g:[_clean_num(v[0]),v[1]] for g,v in groups.items()}
+
 
 def _valid_score(v):
     return isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and 0<=v<=100
@@ -369,8 +373,11 @@ def lane_task(s):
     t=lane_base_task(s)
     if not t:return None
     tv=s['task_version'] if 'task_version' in s else t['version']
-    sv=s['score_version'] if 'score_version' in s else t['score_version']
-    return t if type(tv) is int and type(sv) is int and tv==t['version'] and sv==t['score_version'] else None
+    sv=s['score_version'] if 'score_version' in s else 1  # 无评分版本的旧记录按 V1 处理
+    if type(tv) is not int or type(sv) is not int or tv!=t['version']:return None
+    if t['id']==tasks.DEFAULT_TASK_ID:return t if sv in tasks.CHASER_JUDGE_KEYS else None
+    return t if sv==t['score_version'] else None
+
 
 def lane_project(s):
     if not isinstance(s,dict):return None
@@ -388,7 +395,13 @@ def lane_limit(s):
 
 def lane_judge(s):
     t=lane_task(s)
-    return tasks.JUDGES.get(t['judge_key']) if t else None
+    if not t:return None
+    if t['id']==tasks.DEFAULT_TASK_ID:
+        sv=s['score_version'] if 'score_version' in s else 1
+        key=tasks.CHASER_JUDGE_KEYS.get(sv)
+        return tasks.JUDGES.get(key) if key else None
+    return tasks.JUDGES.get(t['judge_key'])
+
 
 def _read_trio(t):
     trio={}
@@ -441,24 +454,28 @@ def _round_lanes(folder,lanes_data=None):
     except (OSError,ValueError):return None
 
 def round_task(folder,lanes_data=None):
+    if folder is None:return _meta_of(DEFAULT_TASK)
+    ls=_round_lanes(folder,lanes_data)
+    s0=ls[0] if ls and isinstance(ls[0],dict) else None
     snap=load_round_snapshot(folder)
     if snap:
         base=_meta_of(DEFAULT_TASK)
         base.update({k:v for k,v in snap[0].items() if k in tasks.PUBLIC_FIELDS})
         if type(base.get('limit')) is not int or base['limit']<=0:base['limit']=DEFAULT_LIMIT
+        sv=snap[0].get('score_version')
+        if not (type(sv) is int and sv>0):sv=(_rule_ver(s0,'score_version') if s0 else None) or 1
+        base['score_version']=sv
         return base
-    if folder is None and not lanes:return _meta_of(DEFAULT_TASK)
-    ls=_round_lanes(folder,lanes_data)
-    s0=ls[0] if ls and isinstance(ls[0],dict) else None
     if not s0:return _meta_of(DEFAULT_TASK)
     t=lane_base_task(s0)
     meta=_meta_of(t) if t else dict(_meta_of(None),id=str(lane_task_id(s0)))
-    if s0:
-        meta['project']=lane_project(s0)
-        if type(s0.get('limit')) is int and s0['limit']>0:meta['limit']=s0['limit']
-        if type(s0.get('task_version')) is int and s0['task_version']>0:meta['version']=meta['task_version']=s0['task_version']
-        if type(s0.get('score_version')) is int and s0['score_version']>0:meta['score_version']=s0['score_version']
+    meta['project']=lane_project(s0)
+    if type(s0.get('limit')) is int and s0['limit']>0:meta['limit']=s0['limit']
+    if type(s0.get('task_version')) is int and s0['task_version']>0:meta['version']=meta['task_version']=s0['task_version']
+    sv=s0['score_version'] if 'score_version' in s0 else 1
+    meta['score_version']=sv if type(sv) is int and sv>0 else None
     return meta
+
 
 def round_project(folder,lanes_data=None):
     p=round_task(folder,lanes_data).get('project')
@@ -500,6 +517,50 @@ def lane_runtime(s):
         brief=data.decode('utf-8') if data else ''
     return trio,brief
 
+V2_LANE_META_KEYS=('raw_score','score_caps','functional_checks','passed','passed_reasons','audit_status','rule_status','evidence_complete')
+
+def _apply_v2_backfill_meta(s,meta):
+    """Apply recomputed V2 metadata onto original s without upgrading stored failed/aborted review."""
+    if not isinstance(s,dict) or not isinstance(meta,dict):return
+    orig_audit=s.get('audit_status') if 'audit_status' in s else None
+    orig_pass=s.get('passed') if 'passed' in s else None
+    orig_status=s.get('status')
+    out={k:meta[k] for k in V2_LANE_META_KEYS if k in meta}
+    reasons=[x for x in out.get('passed_reasons',[]) if isinstance(x,str)] if isinstance(out.get('passed_reasons'),list) else []
+    preserved=False
+
+    if 'audit_status' in s:
+        if orig_audit in ('failed','pending'):
+            out['audit_status']=orig_audit
+            preserved=True
+        elif orig_audit!='complete':
+            out['audit_status']='failed'
+            preserved=True
+        else:  # original complete: recompute may only keep complete or downgrade to failed
+            out['audit_status']='complete' if meta.get('audit_status')=='complete' else 'failed'
+    else:
+        out['audit_status']=meta.get('audit_status','failed') if orig_status in (None,'已交卷') else 'failed'
+
+    want_pass=bool(meta.get('passed'))
+    if 'passed' in s and orig_pass is not True and want_pass:
+        want_pass=False
+        preserved=True
+    if orig_status is not None and orig_status!='已交卷':
+        if want_pass or out['audit_status']=='complete':
+            preserved=True
+        want_pass=False
+        out['audit_status']='failed' if out['audit_status']=='complete' else out['audit_status']
+    if out['audit_status']!='complete' and want_pass:
+        want_pass=False
+    out['passed']=want_pass
+
+    if preserved:
+        note=f'补算分数仅作展示：保留原复核状态（原 audit_status={orig_audit}，status={orig_status}），不改判通过或胜场'
+        if note not in reasons:reasons.append(note)
+        out['passed_reasons']=reasons
+    s.update(out)
+
+
 def ensure_score(folder,side,s):
     if s.get('score') is not None:
         det=s.get('score_detail')
@@ -507,20 +568,33 @@ def ensure_score(folder,side,s):
     j=lane_judge(s)
     project=lane_project(s)
     if not j or not project:return None,[]  # Unknown task/score version: never borrow another judge to recompute.
+    is_v2=getattr(j,'score_version',1)==2
     review=folder/(side+'-review')
     sig=[]
-    for f in (folder/side/f'{project}.kicad_sch',folder/side/f'{project}.kicad_pcb',review/'netlist.xml',
-              review/'erc.json',review/'drc.json'):
+    files=[folder/side/f'{project}.kicad_sch',folder/side/f'{project}.kicad_pcb',review/'netlist.xml',
+           review/'erc.json',review/'drc.json']
+    if is_v2:files.append(folder/side/f'{project}.kicad_pro')  # V2 规则判定依赖工程规则配置，纳入缓存签名
+    for f in files:
         try:sig.append(f.stat().st_mtime_ns)
         except OSError:sig.append(0)
     sig=tuple(sig+[s.get(k) for k in ('nets','erc','drc','open','parity')])
     key=(str(folder),side,lane_task_id(s),s.get('task_version',1),s.get('score_version',1),lane_mode(s),project)
     hit=score_cache.get(key)
-    if hit and hit[0]==sig:return hit[1],hit[2]
-    sc,det=j.score(folder/side,review,s,project=project)
+    if hit and hit[0]==sig:
+        if is_v2:_apply_v2_backfill_meta(s,hit[3])
+        return hit[1],hit[2]
+    # Score on an isolated deep copy so adapter state writes never overwrite stored review state in s.
+    work_s=copy.deepcopy(s) if isinstance(s,dict) else s
+    sc,det=j.score(folder/side,review,work_s,project=project)
+    if is_v2 and isinstance(s,dict) and isinstance(work_s,dict):
+        meta={k:work_s[k] for k in V2_LANE_META_KEYS if k in work_s}
+        _apply_v2_backfill_meta(s,meta)
+    else:
+        meta=None
     if len(score_cache)>1000:score_cache.clear()
-    score_cache[key]=(sig,sc,det)
+    score_cache[key]=(sig,sc,det,meta)
     return sc,det
+
 
 RUN_ID=r'\d{8}-\d{6}-\d{6}'
 def round_folder(name):
@@ -799,6 +873,7 @@ def lane(index,barrier):
         done.set()
         kill(proc)
         kill(api)
+        is_v2_j=getattr(j,'score_version',1)==2 if j else False
         s.setdefault('passed',False)
         score_ok=False
         try:
@@ -809,7 +884,20 @@ def lane(index,barrier):
             review.mkdir(parents=True,exist_ok=True)
             (review/'score-error.txt').write_text(traceback.format_exc(),encoding='utf-8')
             event(s,'自动评分未完成，详见 score-error.txt')
-        s['audit_status']='complete' if audit_ok and score_ok else 'failed'
+        if is_v2_j:
+            ok_all=audit_ok and score_ok and s.get('audit_status')=='complete' and s.get('status')=='已交卷'
+            s['audit_status']='complete' if ok_all else 'failed'
+            s['passed']=bool(s.get('passed')) if ok_all else False
+            reasons=[x for x in s.get('passed_reasons',[]) if isinstance(x,str)] if isinstance(s.get('passed_reasons'),list) else []
+            if not ok_all:
+                note=f"独立复核未完整完成或非正常交卷（audit_ok={audit_ok}，score_ok={score_ok}，status={s.get('status')}），分数不作为通过依据"
+                if note not in reasons:reasons.append(note)
+            s['passed_reasons']=reasons
+            s.setdefault('task_id',lane_task_id(s))
+            s.setdefault('task_version',_rule_ver(s,'task_version') or 1)
+            s['score_version']=2
+        else:
+            s['audit_status']='complete' if audit_ok and score_ok else 'failed'
         if project:
             for file in [folder/f'~{project}.kicad_pro.lck',folder.parent/(folder.name+'.catalog.json')]:
                 file.unlink(missing_ok=True)
@@ -1036,10 +1124,18 @@ def _preview_token(split):
 
 def state_lane(s,pricing,review=None):
     t=token_info(s.get('usage'))
-    out=dict(s,task_id=lane_task_id(s),limit=lane_limit(s),score=_clean_score(s.get('score')),audit_status=_audit_status(s,s.get('score')),tokens=t,
+    sv=_rule_ver(s,'score_version')
+    gsv=sv if sv is not None else 1
+    preasons=[x for x in s.get('passed_reasons',[]) if isinstance(x,str)] if isinstance(s.get('passed_reasons'),list) else []
+    out=dict(s,task_id=lane_task_id(s),limit=lane_limit(s),score=_clean_score(s.get('score')),
+             raw_score=_clean_score(s.get('raw_score')),audit_status=_audit_status(s,s.get('score')),tokens=t,
              mode=lane_mode(s),preflight=clean_preflight_info(s.get('preflight')),
-             cost=lane_cost(s.get('model'),t,pricing),groups=groups_of(s.get('score_detail')),
-             score_version=_rule_ver(s,'score_version'),task_version=_rule_ver(s,'task_version'),**clean_evidence_stats(s))
+             cost=lane_cost(s.get('model'),t,pricing),groups=groups_of(s.get('score_detail'),gsv),
+             score_caps=s.get('score_caps') if isinstance(s.get('score_caps'),list) else [],
+             functional_checks=s.get('functional_checks') if isinstance(s.get('functional_checks'),list) else [],
+             passed_reasons=preasons,
+             rule_status=s.get('rule_status') if isinstance(s.get('rule_status'),str) else None,
+             score_version=sv,task_version=_rule_ver(s,'task_version'),**clean_evidence_stats(s))
     views=_load_preview_views(review) if review else {}
     if views:out['previews']=views
     if review is not None:
@@ -1047,19 +1143,28 @@ def state_lane(s,pricing,review=None):
         out['drc_binding']=_drc_binding_state(review)
     return out
 
+
 def history_lane(folder,side,s,pricing):
     try:sc,det=ensure_score(folder,side,s)
     except Exception:
         sc=s.get('score') if isinstance(s.get('score'),(int,float)) else None
         det=s.get('score_detail') if isinstance(s.get('score_detail'),list) else []
     t=token_info(s.get('usage'))
+    sv=_rule_ver(s,'score_version')
+    preasons=[x for x in s.get('passed_reasons',[]) if isinstance(x,str)] if isinstance(s.get('passed_reasons'),list) else []
     return dict(model=s.get('model'),effort=s.get('effort','high'),status=s.get('status'),task_id=lane_task_id(s),
-                task_version=_rule_ver(s,'task_version'),score_version=_rule_ver(s,'score_version'),limit=lane_limit(s),
-                score=_clean_score(sc),passed=s.get('passed'),audit_status=_audit_status(s,sc),
+                task_version=_rule_ver(s,'task_version'),score_version=sv,limit=lane_limit(s),
+                score=_clean_score(sc),raw_score=_clean_score(s.get('raw_score')),
+                score_caps=s.get('score_caps') if isinstance(s.get('score_caps'),list) else [],
+                functional_checks=s.get('functional_checks') if isinstance(s.get('functional_checks'),list) else [],
+                passed_reasons=preasons,
+                rule_status=s.get('rule_status') if isinstance(s.get('rule_status'),str) else None,
+                passed=s.get('passed'),audit_status=_audit_status(s,sc),
                 seconds=s.get('seconds') or 0,calls=s.get('calls') or 0,
                 nets=s.get('nets'),erc=s.get('erc'),drc=s.get('drc'),open=s.get('open'),parity=s.get('parity'),
                 mode=lane_mode(s),preflight=clean_preflight_info(s.get('preflight')),
-                tokens=t,cost=lane_cost(s.get('model'),t,pricing),groups=groups_of(det),**clean_evidence_stats(s))
+                tokens=t,cost=lane_cost(s.get('model'),t,pricing),groups=groups_of(det,sv if sv is not None else 1),**clean_evidence_stats(s))
+
 
 OUTCOME_VERSION=2
 
@@ -1281,6 +1386,7 @@ def _build_history_uncached():
             if type(tmeta.get('limit')) is not int or tmeta['limit']<=0:tmeta['limit']=DEFAULT_LIMIT
         else:
             tmeta=round_task(folder,saved)
+        if type(views[0].get('score_version')) is int:tmeta['score_version']=views[0]['score_version']
         if snap_doc and 'mode' in snap_doc:
             rmode=snap_doc['mode'] if valid_mode(snap_doc['mode']) else None
         else:
@@ -1291,6 +1397,7 @@ def _build_history_uncached():
                            legacy=any('audit_status' not in s for s in saved),
                            mode=rmode,series=rseries,
                            task_id=views[0]['task_id'],task_version=views[0]['task_version'],
+                           score_version=views[0]['score_version'],
                            task_title=tmeta.get('title'),task_difficulty=tmeta.get('difficulty') or '',
                            task_level=tmeta.get('level') or ''))
         for i,v in enumerate(views):
@@ -1393,9 +1500,23 @@ def write_report(folder,lanes):
     md=lambda v:str(v).replace('|','/').replace('\n',' ')
     fmt_cost=lambda c,has_t:(cur+f'{c:.4f}') if c is not None else ('未设单价' if has_t else '无数据')
     wtext={'A':'A 组胜','B':'B 组胜','tie':'平局',None:'无正式胜方'}[outcome['winner']]
-    lines=[f'# 自动评分报告 · {meta["title"]} · {folder.name}','',
-           '> 本报告按固定规则生成，保留独立的人工评审记录。传统模式沿用原有评分。其他模式另按 DRC 错误扣减走线与布通分。','',
-           f"- 赛题：{md(meta['title'])}（ID {md(meta['id'])}，题目版本 {meta.get('task_version',meta.get('version',1))}，评分版本 {meta.get('score_version',1)}，限时 {meta.get('limit')} 秒）",
+    v2_uniform=all(v.get('score_version')==2 for v in views)
+    uniform_groups=all(list(v['groups'].keys())==list(views[0]['groups'].keys()) for v in views)
+    if uniform_groups:
+        gkeys=list(views[0]['groups'].keys())
+        gh=[f"{g}/{views[0]['groups'][g][1]}" if views[0]['groups'][g][1] is not None else g for g in gkeys]
+    else:
+        gkeys=[]
+        for v in views:
+            for g in v['groups']:
+                if g not in gkeys:gkeys.append(g)
+        gh=list(gkeys)
+    score_cols=['最终分','原始分'] if v2_uniform else ['总分']
+    hdr=['组','模型','档位','状态','passed']+score_cols+gh+['用时(s)','MCP 调用','输入 Token','缓存 Token','输出 Token','估算成本','工具失败','截断证据']
+    note_line=('> 本报告按 V2 规则生成，保留独立的人工评审记录。六项合计为原始分（raw_score），最终分（score）取原始分与适用上限的最小值；passed 硬门槛独立判定，分数不能替代硬门槛。'
+               if v2_uniform else '> 本报告按固定规则生成，保留独立的人工评审记录。传统模式沿用原有评分。其他模式另按 DRC 错误扣减走线与布通分。')
+    lines=[f'# 自动评分报告 · {meta["title"]} · {folder.name}','',note_line,'',
+           f"- 赛题：{md(meta['title'])}（ID {md(meta['id'])}，题目版本 {meta.get('task_version',meta.get('version',1))}，评分版本 {views[0].get('score_version')}，限时 {meta.get('limit')} 秒）",
            f"- 运行模式：{md(minfo['label'])}（{rmode}，工具白名单 {minfo['tools']} 项）",
            (f"- 重复对测：第 {rseries['index']} / {rseries['total']} 轮（系列 {rseries['id']}）" if rseries else '- 重复对测：单轮'),'',
            f'- **胜负结论**：{outcome["note"]}',
@@ -1403,17 +1524,19 @@ def write_report(folder,lanes):
            '- **胜负规则**：仅两侧正常交卷且独立复核完整（`audit_status=complete`）才判胜；依次排除未正常交卷、复核证据无效或评分版本不一致、同模型同档位镜像对局；双方均未通过只标分项领先者（`leader`），不产生正式胜方；仅一方通过则通过方胜；双方均通过再比总分，同分为正式平局。',
            '- **战绩口径**：`only_pass`、`higher_score`、`draw` 计入胜-负-平；通过率分母为正常交卷且复核完整的席位（含双失败与镜像），胜率分母为胜-负-平之和。',
            '- **评分边界**：模型文字自报不参与判分。电路与器件核对网表，验证核对 kicad-cli 的 ERC/DRC/图板一致性，可读性与 PCB 布局项按源文件几何与丝印规则自动判定，属可复算代理指标，仍建议人工复核图纸。','',
-           '## 总览','',
-            '| 组 | 模型 | 档位 | 状态 | passed | 总分 | 电路/34 | 元件/10 | 原理图/20 | PCB/24 | 验证/12 | 用时(s) | MCP 调用 | 输入 Token | 缓存 Token | 输出 Token | 估算成本 | 工具失败 | 截断证据 |',
-            '|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
+           '## 总览','', '| '+' | '.join(hdr)+' |', '|'+'|'.join(['---']*len(hdr))+'|']
     for side,v in zip('AB',views):
         g=v['groups'];t=v['tokens']
         passed_text='未确认' if v['audit_status']!='complete' else ('是' if v['passed'] else '否')
-        row=[side,f"`{md(v['model'])}`",v['effort'],v['status'],passed_text,v['score'],
-             g['电路连接'][0],g['元件与封装'][0],g['原理图可读性'][0],g['PCB'][0],g['验证'][0],
+        scells=[v['score'],v.get('raw_score') if v.get('raw_score') is not None else '—'] if v2_uniform else [v['score']]
+        if uniform_groups:
+            gcells=[g[k][0] for k in gkeys]
+        else:
+            gcells=[(f"{g[k][0]}/{g[k][1]}" if k in g else '—') for k in gkeys]
+        row=[side,f"`{md(v['model'])}`",v['effort'],v['status'],passed_text]+scells+gcells+[
              v['seconds'],v['calls'],f"{t['input']:,}" if t else '—',f"{t['cached']:,}" if t else '—',f"{t['output']:,}" if t else '—',
-              fmt_cost(v['cost'],bool(t)),v['tool_failures'] if v['tool_failures'] is not None else '—',
-              v['truncated_evidence'] if v['truncated_evidence'] is not None else '—']
+             fmt_cost(v['cost'],bool(t)),v['tool_failures'] if v['tool_failures'] is not None else '—',
+             v['truncated_evidence'] if v['truncated_evidence'] is not None else '—']
         lines.append('| '+' | '.join(map(str,row))+' |')
     lines+=['','## 运行模式、赛前预检与脱敏统计','',
             f"- 模式说明：{md(minfo['description'])}",
@@ -1436,6 +1559,41 @@ def write_report(folder,lanes):
         a=da[i] if i<len(da) else {};b=db[i] if i<len(db) else {}
         ref=a or b
         lines.append(f"| {md(ref.get('group',''))} | {md(ref.get('name',''))} | {ref.get('max','')} | {a.get('got','—')} | {md(a.get('note','—'))} | {b.get('got','—')} | {md(b.get('note','—'))} |")
+    if any(v.get('score_version')==2 for v in views):
+        st_label={'pass':'通过','fail':'失败','unknown':'无法推断'}
+        lines+=['','## 封顶原因、未通过原因与规则检查','']
+        for side,v in zip('AB',views):
+            lines.append(f"### {side} 组（评分版本 v{v.get('score_version')}，原始分 {v.get('raw_score')}，最终分 {v.get('score')}）")
+            caps=v.get('score_caps') or []
+            if caps:
+                for c in caps:
+                    if not isinstance(c,dict):continue
+                    tag='生效上限' if c.get('effective') else '同时触发但未生效'
+                    rs='；'.join(md(x) for x in (c.get('reasons') or []))
+                    ev='；'.join(md(x) for x in (c.get('evidence') or [])[:3])
+                    lines.append(f"- 上限 {c.get('limit')} 分（{tag}）：{rs}"+(f"；证据：{ev}" if ev else ''))
+            else:
+                lines.append('- 未触发 49/59/79 分上限。')
+            pr=v.get('passed_reasons') or []
+            if pr:
+                lines.append('- 未通过/未确认原因（passed_reasons）：')
+                for reason in pr:lines.append(f'  - {md(reason)}')
+            else:
+                lines.append('- 未通过原因：无（passed=True）。')
+            lines.append(f"- 规则检查状态：`{md(v.get('rule_status') or '—')}`，复核状态：`{md(v.get('audit_status'))}`")
+        lines+=['','## 五拍循环与引脚功能核对','']
+        for side,v in zip('AB',views):
+            fchecks=v.get('functional_checks') or []
+            cyc=next((r for r in fchecks if isinstance(r,dict) and r.get('rule')=='five_step_cycle'),None)
+            lines.append(f"### {side} 组五拍推演")
+            if cyc:
+                lines.append(f"- 结论状态：{st_label.get(cyc.get('status'),cyc.get('status'))}；{md(cyc.get('actual',''))}")
+            lines.append(f"- 范围说明：{md(judge_v2.SCOPE_NOTE)}（不替代 SPICE 仿真或实物验证）")
+            lines+=['','| 规则 | 状态 | 满足 | 期望连接 | 实际连接 | 影响 |','|---|---|---|---|---|---|']
+            for r in fchecks:
+                if not isinstance(r,dict):continue
+                lines.append(f"| {md(r.get('name',''))} | {st_label.get(r.get('status'),r.get('status'))} | {'是' if r.get('ok') else '否'} | {md(r.get('expected',''))} | {md(r.get('actual',''))} | {md(r.get('impact',''))} |")
+            lines.append('')
     lines+=['','## Token 与成本口径','',
             '- `turn.completed` 累计上报 `input_tokens`（已含缓存输入）与 `output_tokens`（已含推理输出）；进程在回合结束前被停止时 CLI 不上报用量，显示为无数据而非 0。',
             '- 估算公式：`((输入 - 缓存) × 输入单价 + 缓存 × 缓存单价 + 输出 × 输出单价) / 1,000,000`。缓存单价未填时按输入单价计。',
@@ -1444,6 +1602,7 @@ def write_report(folder,lanes):
         rates=pricing.get('models',{}).get(v['model']) or pricing.get('default')
         lines.append(f"- {side} 组 `{v['model']}` 适用单价："+(f"输入 {rates['input']}、缓存 {rates.get('cached',rates['input'])}、输出 {rates['output']}（{cur}/1M Tokens）" if rates else '未配置'))
     (folder/'自动评审.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
+
 
 def files_for(project):
     names=['task.json','results.json','赛后评审.md','自动评审.md','report-error.txt']

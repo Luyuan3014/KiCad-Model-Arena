@@ -1,7 +1,7 @@
 """Local task registry, definition validation and public metadata."""
 import json, re, sys
 from pathlib import Path
-import judge, judge_circuit
+import judge, judge_circuit, judge_v2
 
 ROOT = Path(__file__).resolve().parent.parent
 TASK_ROOT = ROOT/'task'
@@ -10,17 +10,20 @@ ID_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 LEVEL_RE = re.compile(r'L[1-9]\d*')
 PROJECT_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
 DEFAULT_JUDGE_KEY = 'led_chaser_v1'
+V2_CHASER_JUDGE_KEY = 'led_chaser_v2'
 JUDGES = {DEFAULT_JUDGE_KEY: judge,
+          V2_CHASER_JUDGE_KEY: judge_v2.JUDGE,
           'led_indicator_v1': judge_circuit.INDICATOR,
           'timer_led_v1': judge_circuit.TIMER,
           'open_led_v1': judge_circuit.OPEN_LED}
+CHASER_JUDGE_KEYS = {1: DEFAULT_JUDGE_KEY, 2: V2_CHASER_JUDGE_KEY}
 PUBLIC_FIELDS = ('id','title','summary','difficulty','level','limit','parts','nets','version','task_version','score_version','project')
 TRIO_EXTS = ('pro','sch','pcb')
 
 # Paths are relative to TASK_ROOT; judge names a key in JUDGES, never a script or command.
 DEFINITIONS = (
     dict(id='led-chaser', difficulty='中等', level='L3', limit=45*60, parts=20, nets=17,
-         version=1, score_version=1, project='Chase', judge=DEFAULT_JUDGE_KEY,
+         version=1, score_version=2, project='Chase', judge=V2_CHASER_JUDGE_KEY,
          meta='task.json', brief='brief.txt', starter='Starter'),
     dict(id='led-indicator', difficulty='入门', level='L1', limit=900, parts=3, nets=3,
          version=1, score_version=1, project='Indicator', judge='led_indicator_v1',

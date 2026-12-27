@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'src'))
-import arena, judge, judge_circuit, tasks
+import arena, judge, judge_circuit, judge_v2, tasks
 
 real_listdir = os.listdir
 
@@ -156,6 +156,12 @@ def simulated_env(runs_dir, pricing_file, project, parts, nets, judge_obj=judge)
         state['scores'].append((Path(folder).name, project))
         sc = 88 if Path(folder).name == 'A' else 77
         return sc, [dict(group='验证', name='ERC 无错误', got=4, max=4, ok=True, note='模拟评分')]
+    def fake_score_v2(folder, review, s, project='Chase'):
+        state['scores'].append((Path(folder).name, project))
+        sc = 88 if Path(folder).name == 'A' else 77
+        det = [dict(group=g, name='模拟项', got=sc if g == '电路功能' else 0, max=mx, ok=False, note='模拟V2') for g, mx in judge_v2.GROUP_MAX.items()]
+        s.update(raw_score=sc, score_caps=[], functional_checks=[], passed_reasons=[], audit_status='complete')
+        return sc, det
     cm = patch.multiple(arena, RUNS=runs_dir, PRICING_FILE=pricing_file, busy=False, run_dir=None, lanes=[],
                         round_ctx=None, start_time=None)
     ctxs = [cm,
@@ -167,6 +173,11 @@ def simulated_env(runs_dir, pricing_file, project, parts, nets, judge_obj=judge)
             patch.object(judge_obj, 'netlist', side_effect=fake_netlist),
             patch.object(judge_obj, 'audit', side_effect=fake_audit),
             patch.object(judge_obj, 'score', side_effect=fake_score)]
+    if judge_obj is judge:
+        ctxs += [patch.object(judge_v2.JUDGE, 'preview', side_effect=fake_preview),
+                 patch.object(judge_v2.JUDGE, 'netlist', side_effect=fake_netlist),
+                 patch.object(judge_v2.JUDGE, 'audit', side_effect=fake_audit),
+                 patch.object(judge_v2.JUDGE, 'score', side_effect=fake_score_v2)]
     return state, ctxs
 
 
@@ -191,25 +202,29 @@ def wait_idle(req, timeout=30):
 
 
 # Single code-internal judge registry and strict lane resolution (no fallback for unknown tasks/versions).
-assert set(tasks.JUDGES) == {'led_chaser_v1', 'led_indicator_v1', 'timer_led_v1', 'open_led_v1'} and not hasattr(arena, 'JUDGE_IMPL')
-assert arena.lane_judge({'task_id': 'led-chaser'}) is judge and arena.lane_judge({}) is judge
-for bad_lane in ({'task_id': None}, {'task_id': 'no-such-task'}, {'task_id': 'led-chaser', 'score_version': 2},
-                 {'task_id': 'led-chaser', 'task_version': 99}, {'task_id': 123}):
+assert set(tasks.JUDGES) == {'led_chaser_v1', 'led_chaser_v2', 'led_indicator_v1', 'timer_led_v1', 'open_led_v1'} and not hasattr(arena, 'JUDGE_IMPL')
+assert arena.lane_judge({'task_id': 'led-chaser'}) is judge and arena.lane_judge({}) is judge  # missing score_version -> V1
+assert arena.lane_judge({'task_id': 'led-chaser', 'score_version': 1}) is judge
+assert arena.lane_judge({'task_id': 'led-chaser', 'score_version': 2}) is judge_v2.JUDGE
+for bad_lane in ({'task_id': None}, {'task_id': 'no-such-task'}, {'task_id': 'led-chaser', 'score_version': 99},
+                 {'task_id': 'led-chaser', 'score_version': True}, {'task_id': 'led-chaser', 'task_version': 99}, {'task_id': 123}):
     assert arena.lane_task(bad_lane) is None and arena.lane_judge(bad_lane) is None, bad_lane
 assert arena.lane_project({}) == 'Chase' and arena.lane_project({'project': 'Pulse'}) == 'Pulse'
 assert arena.lane_project({'task_id': 'no-such-task'}) is None and arena.lane_project({'task_id': None}) is None
 assert arena.lane_project({'project': '../../etc/passwd'}) is None and arena.lane_project({'project': 'bad/name'}) is None
 
-with tempfile.TemporaryDirectory() as td, patch.object(judge, 'score', return_value=(77, [])) as sc_spy:
+with tempfile.TemporaryDirectory() as td, patch.object(judge, 'score', return_value=(77, [])) as sc_spy, \
+     patch.object(judge_v2.JUDGE, 'score', return_value=(77, [])) as sc_v2_spy:
     td = Path(td)
     assert arena.ensure_score(td, 'A', {'score': None, 'task_id': 'no-such-task', 'score_version': 1}) == (None, [])
-    assert arena.ensure_score(td, 'A', {'score': None, 'task_id': 'led-chaser', 'score_version': 2}) == (None, [])
-    assert not sc_spy.called, 'unrecognized task/version must not borrow chaser recompute'
+    assert arena.ensure_score(td, 'A', {'score': None, 'task_id': 'led-chaser', 'score_version': 99}) == (None, [])
+    assert not sc_spy.called and not sc_v2_spy.called, 'unrecognized task/version must not borrow chaser recompute'
     keep = {'score': 86, 'task_id': 'no-such-task', 'score_version': 99, 'score_detail': []}
     assert arena.ensure_score(td, 'A', keep)[0] == 86 and not sc_spy.called
     hl = arena.history_lane(td, 'A', keep, arena.load_pricing())
     assert hl['score'] == 86 and hl['task_id'] == 'no-such-task'
     assert arena.ensure_score(td, 'A', {'score': None})[0] == 77 and sc_spy.call_count == 1  # true legacy V1 fallback
+    assert arena.ensure_score(td, 'A', {'score': None, 'task_id': 'led-chaser', 'score_version': 2}) == (77, []) and sc_v2_spy.call_count == 1
 
 # Outcome must reject cross-task, version and limit mismatches; legacy lanes default to led-chaser V1.
 o = arena.round_outcome([outcome_view(), outcome_view(score=70, passed=False, model='mB')])
@@ -553,6 +568,7 @@ with tempfile.TemporaryDirectory() as tmp:
             saved = json.loads((arena.run_dir/'results.json').read_text('utf-8'))
             assert isinstance(saved, list) and len(saved) == 2
             assert all(l['task_id'] == 'led-chaser' and l['project'] == 'Chase' and l['limit'] == 2700 for l in saved)
+            assert all(l['score_version'] == 2 and l['task_version'] == 1 for l in saved)  # new led-chaser rounds default V2
             assert json.loads(req('GET', '/state')[1])['task']['id'] == 'led-chaser'
             assert req('GET', '/brief')[1] == (ROOT/'task'/'brief.txt').read_bytes()
 
@@ -770,7 +786,8 @@ with tempfile.TemporaryDirectory() as tmp:
         state_af, ctxs_af = simulated_env(runs_af, tmp/'pricing-af.json', 'Chase', 20, 17)
         enter_all(ctxs_af)
         try:
-            with patch.object(judge, 'audit', side_effect=RuntimeError('audit boom')):
+            with patch.object(judge, 'audit', side_effect=RuntimeError('audit boom')), \
+                 patch.object(judge_v2.JUDGE, 'audit', side_effect=RuntimeError('audit boom')):
                 assert req('POST', '/start', {'task_id': 'led-chaser', 'mode': 'standard', 'rounds': 3, 'lanes': choices})[0] == 200
                 st_af = wait_idle(req, 25)
             af_dirs = [p for p in runs_af.iterdir() if p.is_dir() and (p/'results.json').is_file()]
