@@ -196,8 +196,9 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
                 page.locator('#taskPickBtn').click()
                 expect(page.locator('#taskModal')).to_be_visible()
-                assert page.locator('#taskList .task-opt').count() == 3
-                assert page.locator('#taskList .task-thumb svg').count() == 3
+                assert page.locator('#taskList .task-opt').count() == len(tasks.REGISTRY)
+                assert page.locator('#taskList .task-thumb svg').count() == len(tasks.REGISTRY)
+                assert page.locator('[data-task-id="open-led"] .task-thumb svg').inner_html() != page.locator('[data-task-id="repair-led"] .task-thumb svg').inner_html()
                 assert page.locator('#taskList img').count() == 0
                 page.locator('.task-opt[data-task-id="timer-led"]').click()
                 assert page.locator('.task-opt.sel').get_attribute('data-task-id') == 'timer-led'

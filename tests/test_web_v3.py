@@ -129,17 +129,19 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.locator('#taskPickBtn').focus()
                     page.keyboard.press('Enter')
                     expect(page.locator('#taskModal')).to_be_visible()
-                    assert page.locator('#taskList .task-opt').count() == 3
+                    assert page.locator('#taskList .task-opt').count() == len(tasks.REGISTRY)
                     order_ids = page.locator('#taskList .task-opt').evaluate_all('els => els.map(e => e.dataset.taskId)')
-                    assert order_ids == ['led-indicator', 'timer-led', 'led-chaser'], order_ids  # L1 -> L2 -> L3
+                    exp_order = [t['id'] for t in sorted(tasks.REGISTRY.values(), key=lambda t: (int(t['level'][1:]) if str(t.get('level','')).startswith('L') and t['level'][1:].isdigit() else 999, t['id']))]
+                    assert order_ids == exp_order, (order_ids, exp_order)  # L1 -> L2 -> L3, id tiebreak
                     assert page.locator('.task-opt.sel').get_attribute('data-task-id') == 'led-chaser'  # default still chaser
 
-                    # Repro: chaser selected, filter simple -> only timer-led, no selected row, confirm disabled.
+                    # Repro: chaser selected, filter simple -> simple tasks only, no selected row, confirm disabled.
                     expect(page.locator('#taskBriefPre')).to_have_text('点击「查看完整题面」预览题面')
                     page.locator('.task-opt[data-task-id="led-chaser"] .task-brief-btn').click()
                     expect(page.locator('#taskBriefPre')).to_contain_text('Chase 工程')
                     page.locator('#taskDiffFilter').select_option('简单')
-                    assert page.locator('#taskList .task-opt').count() == 1
+                    easy_cnt = sum(1 for t in tasks.REGISTRY.values() if t['difficulty'] == '简单')
+                    assert page.locator('#taskList .task-opt').count() == easy_cnt
                     assert page.locator('.task-opt.sel').count() == 0 and page.locator('.task-radio:checked').count() == 0
                     expect(page.locator('#taskConfirm')).to_be_disabled()
                     assert '不在筛选结果中' in page.locator('#taskChosenHint').text_content()
@@ -155,7 +157,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert page.locator('#taskList .task-opt').count() == 0
                     expect(page.locator('#taskConfirm')).to_be_disabled()
                     page.locator('#taskSearch').fill('')
-                    assert page.locator('#taskList .task-opt').count() == 1
+                    assert page.locator('#taskList .task-opt').count() == easy_cnt
                     expect(page.locator('#taskConfirm')).to_be_disabled()
                     page.locator('.task-opt[data-task-id="timer-led"] .task-use-btn').click()
                     expect(page.locator('#taskConfirm')).to_be_enabled()
@@ -166,7 +168,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
                     page.locator('#taskPickBtn').click()
                     expect(page.locator('#taskModal')).to_be_visible()
-                    assert page.locator('#taskList .task-opt').count() == 3
+                    assert page.locator('#taskList .task-opt').count() == len(tasks.REGISTRY)
 
                     # Difficulty filter and search by title & summary.
                     page.locator('#taskDiffFilter').select_option('入门')
@@ -174,15 +176,18 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert 'LED 指示板' in page.locator('#taskList').text_content()
                     page.locator('#taskDiffFilter').select_option('')
                     page.locator('#taskSearch').fill('限流')
-                    assert page.locator('#taskList .task-opt').count() == 1 and 'LED 指示板' in page.locator('#taskList').text_content()
+                    n_ql = sum(1 for t in tasks.REGISTRY.values() if '限流' in (t['title'] + t['summary']))
+                    assert page.locator('#taskList .task-opt').count() == n_ql and 'LED 指示板' in page.locator('#taskList').text_content()
                     page.locator('#taskSearch').fill('555')
-                    assert page.locator('#taskList .task-opt').count() == 2  # matches both TLC555 summary and 555 title
+                    n_555 = sum(1 for t in tasks.REGISTRY.values() if '555' in (t['title'] + t['summary']))
+                    assert page.locator('#taskList .task-opt').count() == n_555 and n_555 >= 2
                     page.locator('#taskSearch').fill('单灯')
-                    assert page.locator('#taskList .task-opt').count() == 1 and '555' in page.locator('#taskList .task-opt b').first.text_content()
+                    n_dt = sum(1 for t in tasks.REGISTRY.values() if '单灯' in (t['title'] + t['summary']))
+                    assert page.locator('#taskList .task-opt').count() == n_dt and '单灯' in page.locator('#taskList .task-opt b').first.text_content()
                     page.locator('#taskSearch').fill('zzz-none-match')
                     assert page.locator('#taskList .task-opt').count() == 0
                     page.locator('#taskSearch').fill('')
-                    assert page.locator('#taskList .task-opt').count() == 3
+                    assert page.locator('#taskList .task-opt').count() == len(tasks.REGISTRY)
 
                     # View full brief for timer-led, then brief error path, then success recovery.
                     page.locator('.task-opt[data-task-id="timer-led"] .task-brief-btn').click()
@@ -247,7 +252,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert page.locator('#pickRole').text_content() == '下轮设置' and '锁定' not in page.locator('#taskBar').text_content()
                     assert len(start_posts) == 1
                     body0 = json.loads(start_posts[0])
-                    assert set(body0) == {'task_id', 'lanes'} and body0['task_id'] == 'led-indicator', body0
+                    assert set(body0) == {'task_id', 'mode', 'rounds', 'lanes'} and body0['task_id'] == 'led-indicator', body0
+                    assert body0['mode'] == 'standard' and body0['rounds'] == 1, body0
                     assert body0['lanes'] == user_choices, (body0['lanes'], user_choices)
 
                     finish_ev.set()
@@ -266,7 +272,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
                     page.locator('#taskPickBtn').click()
                     page.locator('#taskDiffFilter').select_option('简单')
-                    assert page.locator('#taskList .task-opt').count() == 1
+                    assert page.locator('#taskList .task-opt').count() == easy_cnt
                     page.locator('.task-opt[data-task-id="timer-led"] .task-use-btn').click()
                     page.locator('#taskConfirm').click()
                     expect(page.locator('#taskModal')).to_be_hidden()
@@ -339,6 +345,31 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert page.locator('#historyTable tbody tr').count() == 5
 
                     mark('history filters & totals ok')
+                    # Mode leaderboard: legacy (no mode field) vs standard kept in separate buckets and filterable.
+                    std_rid = '20261225-170000-000001'
+                    std_dir = runs/std_rid
+                    std_dir.mkdir(parents=True, exist_ok=True)
+                    std_ls = [lane_dict(mA, eA, 92, True, 'led-indicator'), lane_dict(mB, eB, 85, True, 'led-indicator')]
+                    for l in std_ls:
+                        l.update(mode='standard', tool_failures=3, truncated_evidence=1, tool_failure_kinds={'timeout': 3})
+                    (std_dir/'results.json').write_text(json.dumps(std_ls, ensure_ascii=False), encoding='utf-8')
+                    page.locator('#histRefresh').click()
+                    page.wait_for_function("document.querySelectorAll('#historyTable tbody tr').length === 6")
+                    h_modes = json.loads(urllib.request.urlopen(base_url + '/history').read().decode('utf-8'))
+                    n_std = sum(1 for r in h_modes['rounds'] if r['mode'] == 'standard')
+                    n_leg = sum(1 for r in h_modes['rounds'] if r['mode'] == 'legacy')
+                    assert n_std == 2 and n_leg == 4 and all(s['mode'] in arena.MODE_IDS for s in h_modes['stats'])
+                    page.locator('#histModeFilter').select_option('standard')
+                    assert page.locator('#historyTable tbody tr').count() == n_std
+                    assert '标准模式' in page.locator('#historyTable tbody tr').first.text_content()
+                    assert '工具失败' in page.locator('#statsTable').text_content()
+                    assert set(h_modes['boards']) == {'legacy', 'standard', 'full', 'engineer'}
+                    page.locator('#histModeFilter').select_option('legacy')
+                    assert page.locator('#historyTable tbody tr').count() == n_leg
+                    page.locator('#histResetFilter').click()
+                    assert page.locator('#historyTable tbody tr').count() == 6 and page.locator('#histModeFilter').input_value() == ''
+                    mark('history mode board ok')
+
                     # Desktop 1440x900 with unexpanded brief: all three tasks fully visible without list clipping.
                     page.set_viewport_size({'width': 1440, 'height': 900})
                     page.locator('#taskPickBtn').click()
@@ -350,7 +381,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                         return {n: opts.length, scrollH: l.scrollHeight, clientH: l.clientHeight,
                                 lastBottom: opts[opts.length - 1].bottom, listBottom: lb.bottom};
                     }""")
-                    assert um['n'] == 3 and um['scrollH'] <= um['clientH'] + 1 and um['lastBottom'] <= um['listBottom'] + 1, um
+                    assert um['n'] == len(tasks.REGISTRY) and um['scrollH'] <= um['clientH'] + 1 and um['lastBottom'] <= um['listBottom'] + 1, um
 
                     # Expand long brief: confirm remains visible in viewport and clickable.
                     page.locator('.task-opt[data-task-id="timer-led"] .task-brief-btn').click()
@@ -469,6 +500,78 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert 'mock 非法赛题拒绝' in p3.locator('#taskError').text_content()
                     assert p3_errors == [], p3_errors
                     c3.close()
+
+                    # Mode switch, repeat selector, Shift+H shortcut and dependency badges; intercept start so no match runs.
+                    mc = browser.new_context(viewport={'width': 1440, 'height': 900})
+                    mp = mc.new_page()
+                    mp.set_default_timeout(8000)
+                    mc_posts = []
+                    synthetic = {'busy': False}
+                    def state_route(route):
+                        if not synthetic['busy']:
+                            route.continue_()
+                            return
+                        raw = json.loads(urllib.request.urlopen(base_url + '/state').read().decode('utf-8'))
+                        raw.update(busy=True, outcome=None, series={'id': '20261226-000000-000001', 'index': 2, 'total': 3},
+                                   series_running=True, series_completed=1)
+                        route.fulfill(status=200, content_type='application/json; charset=utf-8', body=json.dumps(raw, ensure_ascii=False))
+                    mp.route('**/state', state_route)
+                    def start_route(route):
+                        mc_posts.append(json.loads(route.request.post_data))
+                        route.fulfill(status=200, body='OK')
+                    mp.route('**/start', start_route)
+                    mp.route('**/stop', lambda r: r.fulfill(status=200, body='OK'))
+                    mc.on('dialog', lambda d: d.accept())
+                    mp.goto(base_url + '/', wait_until='domcontentloaded')
+                    expect(mp.locator('#runModeSelect')).to_have_value('standard', timeout=8000)
+                    expect(mp.locator('#roundsPlan')).to_have_text('将启动 1 轮')
+                    mp.locator('#runModeSelect').select_option('full')
+                    expect(mp.locator('#modeDepBadges')).to_be_visible()
+                    dep_txt = mp.locator('#modeDepBadges').text_content()
+                    assert 'FreeRouting' in dep_txt and 'ngspice' in dep_txt, dep_txt
+                    mp.locator('#repeatSelect').select_option('3')
+                    expect(mp.locator('#roundsPlan')).to_have_text('将启动 3 轮')
+                    assert '3' in mp.locator('#go').text_content()
+                    mp.locator('#go').click()
+                    deadline_m = time.monotonic() + 5
+                    while len(mc_posts) < 1 and time.monotonic() < deadline_m:
+                        mp.wait_for_timeout(50)
+                    assert len(mc_posts) == 1 and mc_posts[0]['mode'] == 'full' and mc_posts[0]['rounds'] == 3, mc_posts
+                    assert mc_posts[0]['task_id'] == 'led-chaser'
+                    mp.wait_for_function('!pending && !document.querySelector("#go").disabled')
+                    mp.locator('#taskPickBtn').click()
+                    mp.locator('.task-opt[data-task-id="open-led"] .task-use-btn').click()
+                    mp.locator('#taskConfirm').click()
+                    expect(mp.locator('#runModeSelect')).to_have_value('engineer')
+                    enabled_modes = mp.evaluate("[...document.querySelectorAll('#runModeSelect option')].filter(o=>!o.disabled).map(o=>o.value)")
+                    assert enabled_modes == ['engineer'], enabled_modes
+                    mp.locator('#taskPickBtn').click()
+                    mp.locator('.task-opt[data-task-id="repair-led"] .task-use-btn').click()
+                    mp.locator('#taskConfirm').click()
+                    expect(mp.locator('#runModeSelect')).to_have_value('standard')
+                    assert len(mc_posts) == 1  # task selection never started a match
+                    mp.evaluate("""() => { for (const c of document.querySelectorAll('#cards article')) { c.querySelector('.effort').selectedIndex = 0; } }""")
+                    mp.evaluate("document.activeElement && document.activeElement.blur()")
+                    mp.keyboard.press('Shift+H')
+                    exp_max = mp.evaluate("""() => [...document.querySelectorAll('#cards article')].map(c => {
+                        const m = c.querySelector('.model').value; return state.models[m].efforts.at(-1);
+                    })""")
+                    got_eff = mp.evaluate("[...document.querySelectorAll('#cards article .effort')].map(e => e.value)")
+                    assert got_eff == exp_max, (got_eff, exp_max)
+                    mp.locator('#taskPickBtn').click()
+                    mp.locator('#taskSearch').focus()
+                    mp.keyboard.press('Shift+H')
+                    assert mp.locator('#taskSearch').input_value().lower() == 'h'
+                    mp.locator('#taskCancel').click()
+                    synthetic['busy'] = True
+                    mp.evaluate('poll()')
+                    expect(mp.locator('#go')).to_contain_text('停止对测', timeout=5000)
+                    expect(mp.locator('#roundsPlan')).to_contain_text('第 2 / 3 轮')
+                    synthetic['busy'] = False
+                    mp.evaluate('poll()')
+                    mp.wait_for_timeout(200)
+                    mc.close()
+                    mark('mode/rounds/shortcut UI ok')
 
                     mark('network/start failure protection ok')
                     assert errors == [], errors

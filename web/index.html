@@ -60,6 +60,14 @@ header>div{height:100%;width:min(1560px,95vw);margin:0 auto;display:flex;align-i
 .task-pop{position:absolute;left:0;top:calc(100% + 8px);width:min(420px,86vw);background:var(--raise);border:1px solid var(--line2);border-radius:8px;padding:12px 14px;box-shadow:0 18px 40px rgba(0,0,0,.45);z-index:30;font-size:12px;line-height:1.6;color:var(--ink)}
 .task-pop p{color:var(--ink);margin-top:0}
 .picker-bar{display:inline-flex;align-items:center;gap:7px;margin:8px 0 0;padding:3px 9px;background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:999px;font-size:11px;color:var(--muted);min-height:0;box-shadow:none}
+.run-config-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:7px 0 0;font-size:11.5px;color:var(--muted)}
+.run-config-bar label{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.run-config-bar select{flex:none;width:auto;min-width:96px;height:26px;padding:2px 6px;font-size:11.5px}
+.rounds-plan{font-size:11px;color:var(--muted);white-space:nowrap}
+.dep-badges{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
+.dep-badges[hidden]{display:none}
+#maxEffortBtn{font-size:11.5px;padding:3px 8px}
+#maxEffortBtn kbd{font:10.5px var(--mono);color:var(--muted);margin-left:2px}
 #pickRole{font-size:10.5px;color:var(--b);font-weight:600}
 #pickInfo{font-size:11px}
 .picker-err-row{display:flex;align-items:center;gap:10px;margin:4px 0 10px}
@@ -414,6 +422,13 @@ dialog pre{white-space:pre-wrap;line-height:1.75;font-family:inherit}
     </div>
     <small class="task-meta-line" id="taskMeta"></small>
     <div class="picker-bar" id="taskBar" hidden><span id="pickRole">下轮设置</span><span id="pickInfo">加载题库中…</span></div>
+    <div class="run-config-bar" id="runConfigBar">
+      <label><span id="modeScope">模式</span> <select id="runModeSelect" aria-label="运行模式"></select></label>
+      <label>轮数 <select id="repeatSelect" aria-label="重复对测轮数"><option value="1">1 轮</option><option value="3">3 轮</option><option value="5">5 轮</option></select></label>
+      <span id="roundsPlan" class="rounds-plan">将启动 1 轮</span>
+      <button id="maxEffortBtn" type="button" class="mini" title="将 A/B 设为各自模型最高思考档（快捷键 Shift+H）">最高档 <kbd>Shift+H</kbd></button>
+      <span id="modeDepBadges" class="dep-badges" hidden></span>
+    </div>
   </div>
   <div class="actions">
     <div class="clock-wrap">
@@ -447,10 +462,11 @@ dialog pre{white-space:pre-wrap;line-height:1.75;font-family:inherit}
 
 <div class="panel" id="historyPanel">
   <div class="panel-head"><h2>历史战绩与 Token 成本</h2><span class="push"></span><button class="mini price-open" type="button">单价设置</button><button id="histRefresh" class="mini" type="button">刷新战绩</button></div>
-  <details class="rules"><summary>胜负判定与统计口径说明</summary><p class="hist-note">胜负统一由后端判定（outcome_version=2）：双方正常交卷且复核完整后，依次排除未交卷、复核不完整/版本不一致、同模型同档位镜像；双方均未通过只显示分项领先者，不计胜负；仅一方通过则通过方胜，双方均通过再比总分（同分平局）。胜率分母为正常交卷且复核完整的正-负-平之和，通过率分母为正常交卷且复核完整的席位（含双失败与镜像）；榜单按赛题版本、评分版本、模型和档位分组，按通过率、通过作品中位分、用时中位数排序。成本按当前单价实时折算，非代理账单。</p></details>
+  <details class="rules"><summary>胜负判定与统计口径说明</summary><p class="hist-note">胜负统一由后端判定（outcome_version=2）：双方正常交卷且复核完整后，依次排除未交卷、复核不完整/版本不一致/模式不一致、同模型同档位镜像；双方均未通过只显示分项领先者，不计胜负；仅一方通过则通过方胜，双方均通过再比总分（同分平局）。胜率分母为正常交卷且复核完整的正-负-平之和，通过率分母为正常交卷且复核完整的席位（含双失败与镜像）；榜单按运行模式、赛题版本、评分版本、模型和档位独立分榜分组，按通过率、通过作品中位分、用时中位数排序。成本按当前单价实时折算，非代理账单。</p></details>
   <div class="hist-filters">
     <label>赛题 <select id="histTaskFilter" aria-label="按题筛选"></select></label>
     <label>难度 <select id="histDiffFilter" aria-label="按难度筛选"></select></label>
+    <label>模式榜 <select id="histModeFilter" aria-label="按模式分榜"></select></label>
     <button id="histResetFilter" class="mini" type="button">重置筛选</button>
   </div>
   <div class="totals" id="histTotals"></div>
@@ -500,6 +516,9 @@ dialog pre{white-space:pre-wrap;line-height:1.75;font-family:inherit}
 const $=s=>document.querySelector(s), cards=[];
 let mode='sch',state,closed=false,pending=false,history=null,focusMode=true,showIssues=true;
 let configuredRun, tasksList=[], tasksReady=false, connected=false, selectedTaskId=null, modalTaskId=null, taskErr='', connErr='', briefErr='', briefSeq=0, briefForId=null, detailForId=null;
+let selectedMode='standard', selectedRounds=1;
+const MODE_ORDER=['legacy','standard','full','engineer'];
+const MODE_LABELS={legacy:'传统模式',standard:'标准模式',full:'增强模式',engineer:'自主模式'};
 const BRIEF_HINT='点击「查看完整题面」预览题面';
 const minsec=t=>[Math.floor(t/60),t%60].map(n=>String(n).padStart(2,'0')).join(':');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -517,9 +536,56 @@ const costHtml=fmtTokCost;
 const levelNum=t=>{const m=/^L(\d+)/.exec(t.level||'');return m?Number(m[1]):999;};
 const sortedTasks=()=>[...tasksList].sort((a,b)=>levelNum(a)-levelNum(b)||String(a.id).localeCompare(String(b.id)));
 const taskById=id=>tasksList.find(t=>t.id===id)||null;
+const modeLabel=m=>m==null?'未知模式':(state?.modes?.[m]?.label||history?.modes?.[m]?.label||MODE_LABELS[m]||String(m));
+function taskModesFor(tid){
+ if(Array.isArray(state?.task_modes?.[tid]))return state.task_modes[tid];
+ return tid==='open-led'?['engineer']:['legacy','standard','full'];
+}
+function modeAllowed(m,tid){return !!tid&&MODE_ORDER.includes(m)&&taskModesFor(tid).includes(m);}
+function ensureModeForTask(){
+ if(!selectedTaskId)return;
+ const allowed=taskModesFor(selectedTaskId);
+ if(!allowed.includes(selectedMode))selectedMode=allowed.includes('standard')?'standard':(allowed[0]||'standard');
+}
+function setMaxEfforts(){
+ if(state?.busy||pending||!state?.models)return false;
+ for(const card of cards){
+  const m=card.querySelector('.model').value,eff=card.querySelector('.effort');
+  const list=state.models[m]?.efforts,max=Array.isArray(list)&&list.length?list[list.length-1]:null;
+  if(max&&[...eff.options].some(o=>o.value===max))eff.value=max;
+ }
+ render();
+ return true;
+}
+function renderModeControls(){
+ const ms=$('#runModeSelect'),rs=$('#repeatSelect');
+ const activeMode=state?.busy?state.mode:selectedMode;
+ const activeTask=state?.busy?state.task?.id:selectedTaskId;
+ $('#modeScope').textContent=state?.run&&!state.busy?'下轮模式':'模式';
+ $('#runConfigBar').hidden=!!state&&!state.modes;
+ if(ms.options.length!==MODE_ORDER.length){
+  ms.replaceChildren(...MODE_ORDER.map(m=>new Option(modeLabel(m),m)));
+  rs.innerHTML='<option value="1">1 轮</option><option value="3">3 轮</option><option value="5">5 轮</option>';
+ }
+ for(const o of ms.options){o.textContent=modeLabel(o.value);o.disabled=activeTask?!modeAllowed(o.value,activeTask):o.value==='engineer';}
+ ms.value=activeMode;rs.value=String(state?.busy?(state.series?.total||1):selectedRounds);
+ ms.disabled=!!state?.busy||pending;rs.disabled=!!state?.busy||pending;
+ $('#maxEffortBtn').disabled=!!state?.busy||pending||!state?.models;
+ const mi=state?.modes?.[activeMode];
+ ms.title=mi?(mi.description+(mi.sim_hint?'\n'+mi.sim_hint:'')):'运行模式';
+ const depBox=$('#modeDepBadges'),deps=state?.dependencies;
+ const showDeps=(activeMode==='full'||activeMode==='engineer')&&!!deps;
+ depBox.hidden=!showDeps;
+ if(showDeps){
+  depBox.innerHTML=['freerouting','ngspice'].filter(k=>deps[k]).map(k=>'<span class="pill '+(deps[k].available?'ok':'mut')+'" title="'+esc(deps[k].detail)+'">'+(k==='ngspice'?'ngspice CLI':'FreeRouting')+'：'+(deps[k].available?'已检测':'未检测')+'</span>').join('');
+ }
+ const ser=state?.series;
+ if(state?.busy&&ser&&ser.total>1)$('#roundsPlan').textContent='第 '+ser.index+' / '+ser.total+' 轮 · 已完成 '+(state.series_completed??Math.max(0,ser.index-1))+' 轮';
+ else $('#roundsPlan').textContent=state?.busy?'单轮进行中':'将启动 '+selectedRounds+' 轮';
+}
 const taskDiffText=t=>t?t.difficulty+(t.level?' '+t.level:''):'—';
 const taskTimeText=t=>t?minsec(t.limit):'—';
-function canStart(){return connected&&tasksReady&&!pending&&!!selectedTaskId&&!!taskById(selectedTaskId);}
+function canStart(){return connected&&!!state?.modes&&tasksReady&&!pending&&!!selectedTaskId&&!!taskById(selectedTaskId)&&modeAllowed(selectedMode,selectedTaskId)&&[1,3,5].includes(selectedRounds);}
 function syncErrors(){
  const parts=[connErr,taskErr].filter(Boolean);
  $('#taskErrRow').hidden=!parts.length;
@@ -541,6 +607,15 @@ const gatePill=(s,passText='硬门槛过')=>{
 
 /* Static topology illustrations keyed by whitelisted task IDs (no external strings embedded). */
 function taskTopology(id){
+ if(id==='repair-led'||id==='open-led'){
+  const repair=id==='repair-led',accent=repair?'#F59E0B':'#34D399';
+  return '<svg viewBox="0 0 240 110" fill="none" aria-hidden="true" stroke-linejoin="round" stroke-linecap="round">'
+   +'<path d="M29 32H73M112 32H158M180 32H206V82H29" stroke="#64748B" stroke-width="2"/>'
+   +'<path d="M73 32l4-8 7 16 8-16 8 16 7-16 5 8M158 21v22l21-11zM180 21v22M177 16l8-8m-5 0h5v5M186 20l8-8m-5 0h5v5" stroke="'+accent+'" stroke-width="2"/>'
+   +'<g stroke="#94A3B8" stroke-width="2"><circle cx="24" cy="32" r="5"/><circle cx="24" cy="82" r="5"/><path d="M9 28v8m-4-4h8M5 82h8"/></g>'
+   +(repair?'<circle cx="96" cy="56" r="30" stroke="#F59E0B" stroke-width="3"/><path d="M117 77l22 22" stroke="#F59E0B" stroke-width="6"/>'
+    :'<path d="M48 66l25-11 23 5 24-13 26 8 38-10" stroke="#34D399" stroke-width="2"/><path d="M48 70H184M48 42H184" stroke="#34D399" stroke-dasharray="3 4" opacity=".5"/>')+'</svg>';
+ }
  if(id==='led-chaser')return '<svg viewBox="0 0 240 110" fill="none" aria-hidden="true"><path d="M18 16h204M18 94h204" stroke="#243244" stroke-width="1" stroke-dasharray="3 4"/><g font-family="Consolas,monospace" font-size="9" fill="#8B95A4"><text x="20" y="13">+5V</text><text x="22" y="106">GND</text></g><path d="M36 22v72" stroke="#34D399" stroke-width="1.5"/><rect x="46" y="35" width="44" height="38" rx="4" fill="#131C29" stroke="#5B8DEF" stroke-width="1.4"/><text x="56" y="52" font-family="Consolas,monospace" font-size="10" fill="#E7EAEF">555</text><text x="56" y="64" font-family="Consolas,monospace" font-size="8" fill="#5B8DEF">4Hz</text><path d="M36 45h10m0 18h-10M46 54h-10M68 35V26" stroke="#5B8DEF" stroke-width="1.3"/><rect x="106" y="27" width="46" height="54" rx="4" fill="#131C29" stroke="#D98A4E" stroke-width="1.4"/><text x="114" y="49" font-family="Consolas,monospace" font-size="9.5" fill="#E7EAEF">4017</text><text x="116" y="63" font-family="Consolas,monospace" font-size="7.5" fill="#D98A4E">COUNT</text><path d="M90 54h16" stroke="#5B8DEF" stroke-width="1.6"/><path d="m102 50 5 4-5 4" fill="none" stroke="#5B8DEF" stroke-width="1.4"/><g stroke="#64748B" stroke-width="1.3"><path d="M152 36h20l4-4 5 8 4-4h13M152 49h20l4-4 5 8 4-4h13M152 62h20l4-4 5 8 4-4h13M152 75h20l4-4 5 8 4-4h13"/></g><g><circle cx="210" cy="36" r="5" fill="#F87171"/><circle cx="210" cy="49" r="4.5" fill="rgba(248,113,113,.35)" stroke="#F87171"/><circle cx="210" cy="62" r="4.5" fill="rgba(248,113,113,.22)" stroke="#F87171" stroke-opacity=".7"/><circle cx="210" cy="75" r="4.5" fill="rgba(248,113,113,.14)" stroke="#F87171" stroke-opacity=".5"/></g><path d="M210 41v3m0 9.5v1m0 10.5v4.5M210 80v14H36" stroke="#334155" stroke-width="1.1"/></svg>';
  if(id==='timer-led')return '<svg viewBox="0 0 240 110" fill="none" aria-hidden="true"><path d="M30 18v74h180V18" stroke="#334155" stroke-width="1.2" stroke-dasharray="3 3"/><rect x="68" y="30" width="58" height="46" rx="4" fill="#131C29" stroke="#5B8DEF" stroke-width="1.5"/><text x="84" y="51" font-family="Consolas,monospace" font-size="12" fill="#E7EAEF">555</text><text x="79" y="65" font-family="Consolas,monospace" font-size="8" fill="#5B8DEF">TIMER</text><path d="M68 40H50V18m18 46H50v24m0-35h14l4-5 5 10 4-5h15" stroke="#D98A4E" stroke-width="1.3"/><path d="M126 53h32l5-5 6 10 5-5h16" stroke="#64748B" stroke-width="1.5"/><circle cx="201" cy="53" r="11" fill="rgba(248,113,113,.14)"/><circle cx="201" cy="53" r="6.5" fill="#F87171" stroke="#FCA5A5" stroke-width="1.2"/><path d="m200 48 3 5h-6z" fill="#0B0F14"/><path d="M201 60v32H48" stroke="#334155" stroke-width="1.3"/><text x="24" y="15" font-family="Consolas,monospace" font-size="9" fill="#34D399">+5V</text></svg>';
  if(id==='led-indicator')return '<svg viewBox="0 0 240 110" fill="none" aria-hidden="true"><path d="M38 24v62m0-62h34m106 0h26v62H38" stroke="#475569" stroke-width="1.6"/><circle cx="72" cy="24" r="4" fill="#34D399"/><text x="22" y="17" font-family="Consolas,monospace" font-size="10" fill="#34D399">+5V</text><path d="M72 24h10l6-7 9 14 9-14 9 14 5-7h30" stroke="#D98A4E" stroke-width="2" stroke-linejoin="round"/><circle cx="175" cy="24" r="13" fill="rgba(251,191,36,.12)"/><circle cx="175" cy="24" r="7.5" fill="#FBBF24" stroke="#FDE68A" stroke-width="1.3"/><path d="m173 20 4 4h-8z" fill="#0B0F14"/><path d="M175 31v24m-7 0h14m-11 5h8m-5 5h2" stroke="#94A3B8" stroke-width="1.4"/><text x="84" y="44" font-family="Consolas,monospace" font-size="9" fill="#D98A4E">R LIMIT</text><text x="162" y="50" font-family="Consolas,monospace" font-size="10" fill="#FBBF24">LED</text></svg>';
@@ -869,20 +944,20 @@ function renderVerdict(busy,run,lanes){
 
 function render(){
  if(closed)return;
- if(!state){$('#go').disabled=!canStart();renderPickerBar(taskById(selectedTaskId),null,false,false);$('#taskBar').hidden=true;return;}
+ if(!state){renderModeControls();$('#go').disabled=!canStart();renderPickerBar(taskById(selectedTaskId),null,false,false);$('#taskBar').hidden=true;return;}
  const {busy,lanes,run,models}=state;
  const selTask=taskById(selectedTaskId),curTask=state.task||null;
  const viewTask=run?(curTask||selTask):(selTask||curTask);
  const limit=run?state.limit:(viewTask?.limit??state.limit);
  renderPickerBar(selTask,curTask,run,busy);
+ renderModeControls();
  $('#taskBar').hidden=!run||!selTask||(curTask&&selTask.id===curTask.id);
  $('#taskLabel').hidden=!viewTask?.title;
  $('#taskLabel').textContent=run?'本轮赛题':'当前选题';
  $('#taskTitle').textContent=viewTask?.title||'当前赛题';
  $('#taskSummary').textContent=viewTask?.summary||'点击「换题」选择赛题并查看完整题面';
- $('#taskMeta').innerHTML=viewTask
-  ?'<span class="sr-only">难度 </span><b>'+esc(viewTask.difficulty)+(viewTask.level?' '+esc(viewTask.level):'')+'</b><span class="meta-sep">·</span><span class="mi">'+icon('clock')+'</span><span class="sr-only">限时 </span><span class="mi">'+minsec(viewTask.limit)+'</span><span class="meta-sep">·</span><span class="mi" title="器件数">'+icon('cpu')+esc(viewTask.parts)+'</span><span class="meta-sep">·</span><span class="mi" title="网络数">'+icon('net')+esc(viewTask.nets)+'</span>'
-  :'';
+  $('#taskMeta').innerHTML=viewTask
+   ?('<span class="sr-only">难度 </span><b>'+esc(viewTask.difficulty)+(viewTask.level?' '+esc(viewTask.level):'')+'</b><span class="meta-sep">·</span><span class="mi">'+icon('clock')+'</span><span class="sr-only">限时 </span><span class="mi">'+minsec(viewTask.limit)+'</span><span class="meta-sep">·</span><span class="mi" title="器件数">'+icon('cpu')+esc(viewTask.parts)+'</span><span class="meta-sep">·</span><span class="mi" title="网络数">'+icon('net')+esc(viewTask.nets)+'</span>'+(run?'<span class="meta-sep">·</span><span class="pill mut" title="本轮运行模式">'+esc(modeLabel(state.mode===undefined?'standard':state.mode))+'</span>':'')):'';
  $('#clockLabel').textContent=run?'剩余时间':'本轮时限';
  $('#modal h2').textContent=(run?curTask:viewTask)?.title||'赛题详情';
  const rem=Math.max(0,limit-Math.max(...lanes.map(s=>s.seconds||0)));
@@ -907,7 +982,9 @@ function render(){
  $('#files').setAttribute('aria-disabled',String(!run));
  $('#close').disabled=busy;
  $('#go').disabled=busy?pending:!canStart();
- $('#go').innerHTML=icon(busy?'stop':'play')+'<span>'+(busy?'停止本轮':run?'再赛一轮':'同时开赛')+'</span>';
+  const multi=!!(state.series&&state.series.total>1);
+  $('#go').innerHTML=icon(busy?'stop':'play')+'<span>'+(busy?(multi?'停止对测':'停止本轮'):(selectedRounds>1?'连续对测 '+selectedRounds+' 轮':(run?'再赛一轮':'同时开赛')))+'</span>';
+  $('#go').title=busy?(multi?'停止当前轮次与后续轮次':'停止本轮'):('将启动 '+selectedRounds+' 轮对测');
  $('#go').classList.toggle('stop',busy);
  $('#note').textContent=run?'本轮 '+run+(busy?'　·　关闭标签页不会停止比赛。请勿在比赛中用编辑器打开本轮工程。':'　·　结果已保留。再次开赛将创建新目录。'):'开赛将调用所选模型，使用本机配置的模型额度。';
  renderVerdict(busy,run,lanes);
@@ -944,7 +1021,7 @@ function render(){
   q('.gate-slot').innerHTML=run?gateBadge(s,true):'';
   q('.score-btn').disabled=!s.score_detail||!s.score_detail.length;
   const t=s.tokens,cur=(state.pricing&&state.pricing.currency)||'¥';
-  q('.tokenbar').innerHTML=(t?'<span title="输入 '+t.input.toLocaleString()+'（含缓存 '+t.cached.toLocaleString()+'）">输入 <b>'+fmtTok(t.input)+'</b></span><span title="输出 '+t.output.toLocaleString()+'（含推理 '+t.reasoning.toLocaleString()+'）">输出 <b>'+fmtTok(t.output)+'</b></span><span title="缓存命中率 = 缓存输入 / 输入">缓存 <b>'+pct(t.cache_hit)+'</b></span>':'<span>'+(run?'Token：回合结束后上报':'Token · 赛后统计')+'</span>')+'<span class="cost-push">成本 '+costHtml(s.cost,t,cur)+'</span>';
+   q('.tokenbar').innerHTML=(t?'<span title="输入 '+t.input.toLocaleString()+'（含缓存 '+t.cached.toLocaleString()+'）">输入 <b>'+fmtTok(t.input)+'</b></span><span title="输出 '+t.output.toLocaleString()+'（含推理 '+t.reasoning.toLocaleString()+'）">输出 <b>'+fmtTok(t.output)+'</b></span><span title="缓存命中率 = 缓存输入 / 输入">缓存 <b>'+pct(t.cache_hit)+'</b></span>':'<span>'+(run?'Token：回合结束后上报':'Token · 赛后统计')+'</span>')+'<span title="工具调用失败次数（仅统计，不存原始报错）">失败 <b>'+(s.tool_failures??'—')+'</b></span><span title="工具返回证据被截断次数">截断 <b>'+(s.truncated_evidence??'—')+'</b></span>'+'<span class="cost-push">成本 '+costHtml(s.cost,t,cur)+'</span>';
   q('.log small').textContent='用时 '+minsec(s.seconds);
   q('.log-count').textContent=s.calls?String(s.calls):'';
   q('.last-event').textContent=s.events[0]||'';
@@ -963,8 +1040,8 @@ async function poll(){
  try{
   const r=await fetch('/state',{cache:'no-store'});
   if(!r.ok)throw Error('HTTP '+r.status);
-  state=await r.json();connected=true;connErr='';
-  if(!selectedTaskId&&tasksReady){selectedTaskId=taskById(state.default_task)?state.default_task:tasksList[0].id;}
+  state=await r.json();connected=true;connErr=state.modes?'':'服务仍在运行旧版。请在空闲时点右上角「关闭服务」，再双击 Start.cmd 启用新赛制。';
+   if(!selectedTaskId&&tasksReady){selectedTaskId=taskById(state.default_task)?state.default_task:tasksList[0].id;ensureModeForTask();}
   syncErrors();render();$('#link').textContent='本机已连接';
   if(prevBusy&&!state.busy)loadHistory();
  }catch{
@@ -977,7 +1054,7 @@ async function action(path){
  if(path==='start'&&!canStart()){taskErr='题库未就绪或连接已断开，已阻止开赛（不会回退为默认题）。';syncErrors();return;}
  pending=true;$('#go').disabled=true;
  try{
-  const body=path==='start'?JSON.stringify({task_id:selectedTaskId,lanes:choices()}):undefined;
+  const body=path==='start'?JSON.stringify({task_id:selectedTaskId,mode:selectedMode,rounds:selectedRounds,lanes:choices()}):undefined;
   const r=await fetch('/'+path,{method:'POST',headers:{'X-Arena':'1','Content-Type':'application/json'},body});
   if(!r.ok){const msg=await r.text();taskErr=(path==='start'?'开赛被拒绝：':'操作失败：')+(msg||('HTTP '+r.status));syncErrors();return;}
   taskErr='';syncErrors();
@@ -995,7 +1072,7 @@ async function loadTasks(){
   tasksList=data;tasksReady=true;
   if(!selectedTaskId){const defId=state?.default_task;selectedTaskId=taskById(defId)?defId:tasksList[0].id;}
   else if(!taskById(selectedTaskId))selectedTaskId=tasksList[0].id;
-  taskErr='';syncErrors();render();if($('#taskModal').open)renderModalList();return true;
+  ensureModeForTask();taskErr='';syncErrors();render();if($('#taskModal').open)renderModalList();return true;
  }catch(e){
   tasksReady=false;taskErr='题库加载失败（'+(e?.message||'网络异常')+'），已禁止开赛且不会改用默认题。';
   syncErrors();render();$('#go').disabled=true;if($('#taskModal').open)renderModalList();return false;
@@ -1070,7 +1147,8 @@ function renderTaskDetail(t){
   +'<div title="器件数量">'+icon('cpu')+esc(t.parts)+'</div>'
   +'<div title="网络数量">'+icon('net')+esc(t.nets)+'</div>'
   +'<div title="难度等级">'+icon('board')+esc(t.level||t.difficulty)+'</div></div>'
-  +'<p class="detail-summary">'+esc(t.summary||'')+'</p>';
+   +'<p class="detail-summary">'+esc(t.summary||'')+'</p>'
+   +'<div class="muted" style="font-size:11px;margin-top:5px">适用模式：'+esc(taskModesFor(t.id).map(modeLabel).join(' / '))+'</div>';
 }
 function currentDetailTask(){return taskById(briefForId)||taskById(modalTaskId)||modalFiltered()[0]||null;}
 function renderModalList(){
@@ -1087,7 +1165,7 @@ function renderModalList(){
    +'<span class="sel-mark">'+icon('check')+'</span>'
    +'<div class="task-thumb">'+taskTopology(t.id)+'</div>'
    +'<div class="body"><div class="task-headline"><b>'+esc(t.title)+'</b><span class="pill ok">'+esc(taskDiffText(t))+'</span></div>'
-   +'<div class="task-meta"><span title="限时">'+icon('clock')+esc(taskTimeText(t))+'</span><span title="器件">'+icon('cpu')+esc(t.parts)+'</span><span title="网络">'+icon('net')+esc(t.nets)+'</span></div></div>'
+    +'<div class="task-meta"><span title="限时">'+icon('clock')+esc(taskTimeText(t))+'</span><span title="器件">'+icon('cpu')+esc(t.parts)+'</span><span title="网络">'+icon('net')+esc(t.nets)+'</span>'+(t.id==='open-led'?'<span class="pill mut" title="仅限 engineer 自主模式">engineer</span>':'')+'</div></div>'
    +'<div class="acts"><button type="button" class="task-brief-btn">题面</button><button type="button" class="task-use-btn">选用</button></div></div>';
  }).join('');
  renderTaskDetail(currentDetailTask());
@@ -1139,7 +1217,7 @@ $('#taskConfirm').onclick=()=>{
   briefErr=!list.length?'当前筛选没有可确认的题目，请先调整筛选或搜索条件。':'所选题目不在当前筛选结果中，请点击当前可见题目的「选用」后再确认。';
   updateModalError();return;
  }
- selectedTaskId=modalTaskId;taskErr='';syncErrors();$('#taskModal').close();render();
+ selectedTaskId=modalTaskId;ensureModeForTask();taskErr='';syncErrors();$('#taskModal').close();render();
 };
 $('#taskCancel').onclick=$('#taskClose').onclick=()=>$('#taskModal').close();
 $('#taskModal').addEventListener('close',()=>{$('#taskPickBtn').focus();});
@@ -1150,7 +1228,16 @@ $('#taskModal').addEventListener('click',e=>{
 });
 $('#taskPickBtn').onclick=openTaskModal;
 $('#taskRetry').onclick=()=>loadTasks();
-$('#go').onclick=()=>{if(state?.busy){if(confirm('停止本轮所有任务并保留已保存的工程？'))action('stop')}else action('start')};
+$('#go').onclick=()=>{if(state?.busy){if(confirm(state.series?.total>1?'停止本次重复对测？已完成的轮次与当前进度会保留，后续轮次不再启动。':'停止本轮所有任务并保留已保存的工程？'))action('stop')}else action('start')};
+$('#runModeSelect').onchange=e=>{selectedMode=e.target.value;render();};
+$('#repeatSelect').onchange=e=>{const n=Number(e.target.value);selectedRounds=[1,3,5].includes(n)?n:1;render();};
+$('#maxEffortBtn').onclick=()=>setMaxEfforts();
+document.addEventListener('keydown',e=>{
+ if(e.defaultPrevented||closed||state?.busy||pending||!e.shiftKey||e.ctrlKey||e.metaKey||e.altKey||e.key.toLowerCase()!=='h')return;
+ const t=e.target;
+ if(t&&(t.closest('input,textarea,select')||t.isContentEditable)||document.querySelector('dialog[open]'))return;
+ if(setMaxEfforts())e.preventDefault();
+});
 $('#close').onclick=()=>action('close');
 $('#taskInfoBtn').onclick=e=>{
  e.stopPropagation();
@@ -1188,7 +1275,7 @@ async function loadHistory(){
 }
 const taskCell=(title,tid,tv,diff,lv)=>'<td class="wrap" style="min-width:130px"><b>'+esc(title||tid)+'</b><br><small class="muted">v'+esc(tv)+' · '+esc(diff||'—')+(lv?' '+esc(lv):'')+'</small></td>';
 function syncHistoryFilters(){
- const tSel=$('#histTaskFilter'),dSel=$('#histDiffFilter'),tv=tSel.value,dv=dSel.value;
+ const tSel=$('#histTaskFilter'),dSel=$('#histDiffFilter'),mSel=$('#histModeFilter'),tv=tSel.value,dv=dSel.value,mv=mSel.value;
  const seenT=new Map();
  for(const t of sortedTasks())seenT.set(String(t.id),t.title||String(t.id));
  for(const r of history.rounds){const k=String(r.task_id);if(r.task_id!==null&&r.task_id!==undefined&&!seenT.has(k))seenT.set(k,r.task_title||k);}
@@ -1199,6 +1286,8 @@ function syncHistoryFilters(){
  for(const r of history.rounds)if(r.task_difficulty)seenD.add(r.task_difficulty);
  dSel.replaceChildren(new Option('全部难度',''),...[...seenD].map(d=>new Option(d,d)));
  dSel.value=seenD.has(dv)?dv:'';
+ mSel.replaceChildren(new Option('全部模式',''),...MODE_ORDER.map(m=>new Option(modeLabel(m),m)));
+ mSel.value=MODE_ORDER.includes(mv)?mv:'';
 }
 function filteredTotals(rounds){
  const T={input:0,cached:0,output:0,cost:null,cost_lanes:0,unpriced_lanes:0,unmetered_lanes:0,cache_hit:null};
@@ -1216,9 +1305,9 @@ function miniBar(ratio,color){return '<span class="mini-bar"><i style="width:'+M
 function renderHistory(){
  if(!history)return;
  syncHistoryFilters();
- const tf=$('#histTaskFilter').value,df=$('#histDiffFilter').value;
- const srows=history.stats.filter(s=>(!tf||String(s.task_id)===tf)&&(!df||String(s.task_difficulty||'')===df));
- const rrows=history.rounds.filter(r=>(!tf||String(r.task_id)===tf)&&(!df||String(r.task_difficulty||'')===df));
+ const tf=$('#histTaskFilter').value,df=$('#histDiffFilter').value,mf=$('#histModeFilter').value;
+ const srows=history.stats.filter(s=>(!tf||String(s.task_id)===tf)&&(!df||String(s.task_difficulty||'')===df)&&(!mf||(s.mode===undefined?'legacy':s.mode)===mf));
+ const rrows=history.rounds.filter(r=>(!tf||String(r.task_id)===tf)&&(!df||String(r.task_difficulty||'')===df)&&(!mf||(r.mode===undefined?'legacy':r.mode)===mf));
  const cur=history.pricing?.currency||'¥',T=filteredTotals(rrows);
  const inPct=T.input?T.cached/T.input:0,outPct=(T.input+T.output)?T.output/(T.input+T.output):0;
  $('#histTotals').innerHTML=
@@ -1226,13 +1315,13 @@ function renderHistory(){
   '<div><span class="muted">累计输出 Token</span><strong title="'+T.output.toLocaleString()+'">'+fmtTok(T.output)+'</strong><small class="muted">输入+输出 '+fmtTok(T.input+T.output)+'</small><div class="meter"><i style="width:'+(outPct*100).toFixed(1)+'%;background:var(--b)"></i></div></div>'+
   '<div><span class="muted">整体缓存命中率</span><strong>'+pct(T.cache_hit)+'</strong><small class="muted">缓存输入 / 总输入</small><div class="meter"><i style="width:'+((T.cache_hit||0)*100).toFixed(1)+'%;background:var(--a)"></i></div></div>'+
   '<div><span class="muted">累计估算成本（'+esc(cur)+'）</span><strong>'+(T.cost===null?'未设单价':esc(cur)+T.cost.toFixed(4))+'</strong><small class="muted">'+(T.unpriced_lanes||T.unmetered_lanes?[T.unpriced_lanes?T.unpriced_lanes+' 条未设单价':'',T.unmetered_lanes?T.unmetered_lanes+' 条无用量':''].filter(Boolean).join(' · '):('已覆盖全部 '+T.rounds+' 轮记录'))+'</small><div class="meter"><i style="width:100%;background:rgba(255,255,255,.14)"></i></div></div>';
- $('#statsTable').innerHTML='<thead><tr><th>赛题</th><th>模型 / 档位</th><th>胜-负-平</th><th>胜率</th><th>通过率</th><th>通过作品中位分</th><th>用时中位数</th><th>超时 / 异常率</th><th>平均 Token</th><th>累计估算成本</th></tr></thead><tbody>'+
+ $('#statsTable').innerHTML='<thead><tr><th>赛题</th><th>模型 / 档位</th><th>胜-负-平</th><th>胜率</th><th>通过率</th><th>通过作品中位分</th><th>用时中位数</th><th>超时 / 异常率</th><th>平均 Token</th><th>累计估算成本</th><th title="仅统计有上报的记录">工具失败</th><th>截断证据</th></tr></thead><tbody>'+
   (srows.length?srows.map(s=>{
    const winTitle='出场 '+s.rounds+' 次，正式对局 '+(s.wins+s.losses+s.draws)+' 次';
    const medTitle='仅统计通过作品：n='+s.passes+'，均分 '+s.avg_score+'，最高 '+s.best_score;
    const rateTitle='通过率 = '+s.passes+' / '+s.valid_lanes+'（正常交卷且复核完整的席位，含双失败与镜像）';
    return '<tr>'+taskCell(s.task_title,s.task_id,s.task_version,s.task_difficulty,s.task_level)+
-    '<td class="wrap"><b>'+esc(s.name)+'</b> <span class="effort-tag">'+esc(s.effort)+'</span><br><code style="font-size:10.5px">'+esc(s.model)+'</code></td>'+
+     '<td class="wrap"><b>'+esc(s.name)+'</b> <span class="effort-tag">'+esc(s.effort)+'</span> <span class="pill mut">'+esc(modeLabel(s.mode))+'</span><br><code style="font-size:10.5px">'+esc(s.model)+'</code></td>'+
     '<td title="'+winTitle+'"><b class="mono">'+s.wins+'-'+s.losses+'-'+s.draws+'</b><br><small class="muted">出场 '+s.rounds+' · 有效 '+s.valid_lanes+'</small></td>'+
     '<td title="'+winTitle+'">'+pct(s.win_rate)+'</td>'+
     '<td title="'+rateTitle+'"><b>'+pct(s.pass_rate)+'</b>'+miniBar(s.pass_rate||0)+'<br><small class="muted">'+s.passes+'/'+s.valid_lanes+'</small></td>'+
@@ -1240,8 +1329,9 @@ function renderHistory(){
     '<td title="仅统计通过作品的用时中位数">'+(s.median_seconds===null||s.median_seconds===undefined?'—':minsec(s.median_seconds)+(s.passes?'<br><small class="muted">(n='+s.passes+')</small>':''))+'</td>'+
     '<td title="超时率 = 已超时席位 / 出场席位；异常率同理">'+pct(s.timeout_rate)+'<br><small class="muted">异常 '+pct(s.error_rate)+'</small></td>'+
     '<td>'+(s.avg_total===null?'—':fmtTok(s.avg_total))+'</td>'+
-    '<td>'+(s.total_cost===null?(s.unpriced_lanes?'<button type="button" class="linkbtn price-open">未设单价</button>':'—'):esc(cur)+s.total_cost.toFixed(4))+'</td></tr>';
-  }).join(''):'<tr><td colspan="10" class="muted" style="padding:16px">'+(tf||df?'当前筛选条件下暂无榜单记录。':'暂无已保存的比赛记录，开赛交卷后自动生成战绩。')+'</td></tr>')+'</tbody>';
+     '<td>'+(s.total_cost===null?(s.unpriced_lanes?'<button type="button" class="linkbtn price-open">未设单价</button>':'—'):esc(cur)+s.total_cost.toFixed(4))+'</td>'+
+     '<td class="mono">'+(s.tool_failures??'—')+'</td><td class="mono">'+(s.truncated_evidence??'—')+'</td></tr>';
+  }).join(''):'<tr><td colspan="12" class="muted" style="padding:16px">'+(tf||df||mf?'当前筛选条件下暂无榜单记录。':'暂无已保存的比赛记录，开赛交卷后自动生成战绩。')+'</td></tr>')+'</tbody>';
  const lcell=(v,side)=>{
   const nm=state?.models?.[v.model]?.name||v.model,g=v.groups||{};
   const bars=Object.entries(g).map(([k,p])=>'<span class="'+(p[0]>=p[1]?'f':(p[0]>0?'p':'z'))+'" style="flex:'+p[1]+'" title="'+esc(k)+' '+p[0]+'/'+p[1]+'"></span>').join('');
@@ -1253,14 +1343,14 @@ function renderHistory(){
    const label=id.length>=15?id.slice(0,4)+'-'+id.slice(4,6)+'-'+id.slice(6,8)+' '+id.slice(9,11)+':'+id.slice(11,13)+':'+id.slice(13,15):id;
    const wtxt=r.winner==='A'?'A 胜':r.winner==='B'?'B 胜':r.winner==='tie'?'平局':'—';
    const ttip=t=>t?('输入 '+t.input.toLocaleString()+' / 输出 '+t.output.toLocaleString()):'无 Token 上报';
-   return '<tr><td title="'+esc(id)+'" class="mono" style="font-size:11.5px">'+esc(label)+'</td>'+taskCell(r.task_title,r.task_id,r.task_version,r.task_difficulty,r.task_level)+lcell(a,'A')+lcell(b,'B')+
+    return '<tr><td title="'+esc(id)+'" class="mono" style="font-size:11.5px">'+esc(label)+'<br><small class="muted">'+esc(modeLabel(r.mode===undefined?'legacy':r.mode))+(r.series&&r.series.total>1?' · 第'+r.series.index+'/'+r.series.total+'轮':'')+'</small></td>'+taskCell(r.task_title,r.task_id,r.task_version,r.task_difficulty,r.task_level)+lcell(a,'A')+lcell(b,'B')+
     '<td style="min-width:130px" title="'+esc(r.note)+'"><b>'+wtxt+'</b> <span class="pill '+(r.counted?'ok':'mut')+'">'+(r.counted?'计入战绩':'不计战绩')+'</span><span class="note-ellipsis">'+esc(r.note)+'</span>'+(r.legacy?'<small class="muted" style="font-size:10px">按新版规则复盘</small>':'')+'</td>'+
     '<td><div title="'+esc(ttip(a.tokens))+'">A <b class="mono">'+fmtTok(a.tokens?.total)+'</b></div><div title="'+esc(ttip(b.tokens))+'">B <b class="mono">'+fmtTok(b.tokens?.total)+'</b></div></td>'+
     '<td><div>A '+costHtml(a.cost,a.tokens,cur)+'</div><div>B '+costHtml(b.cost,b.tokens,cur)+'</div></td>'+
     '<td class="mono" style="font-size:11.5px">'+minsec(a.seconds)+' / '+minsec(b.seconds)+'</td>'+
     '<td style="white-space:nowrap"><a class="tbl-link" href="/files/'+esc(id)+'/" target="_blank" rel="noopener">文件</a><a class="tbl-link" title="自动规则评分报告" href="/files/'+esc(id)+'/'+encodeURIComponent('自动评审.md')+'" target="_blank" rel="noopener">自动</a>'+(r.manual?'<a class="tbl-link" title="人工评审记录" href="/files/'+esc(id)+'/'+encodeURIComponent('赛后评审.md')+'" target="_blank" rel="noopener">人工</a>':'')+'</td></tr>';
-  }).join(''):'<tr><td colspan="9" class="muted" style="padding:16px">'+(tf||df?'当前筛选条件下暂无历史轮次。':'暂无历史轮次。运行一轮后 results.json 与赛后评审.md 会保存在 Runs 下。')+'</td></tr>')+'</tbody>';
- $('#histFoot').textContent=(tf||df?('筛选后显示 '+rrows.length+' / '+history.rounds.length+' 轮、榜单 '+srows.length+' / '+history.stats.length+' 组，上方汇总已按同一筛选范围重算。'):('共收录 '+rrows.length+' 轮结果（新→旧）。'))+'悬停分数或条目可查看详情；「自动」查看逐项自动评分，「人工」（如有）查看人工评审记录。';
+  }).join(''):'<tr><td colspan="9" class="muted" style="padding:16px">'+(tf||df||mf?'当前筛选条件下暂无历史轮次。':'暂无历史轮次。运行一轮后 results.json 与赛后评审.md 会保存在 Runs 下。')+'</td></tr>')+'</tbody>';
+ $('#histFoot').textContent=(tf||df||mf?('筛选后显示 '+rrows.length+' / '+history.rounds.length+' 轮、榜单 '+srows.length+' / '+history.stats.length+' 组，上方汇总已按同一筛选范围重算。'+(mf?('当前模式榜：'+modeLabel(mf)+'。'):'')):('共收录 '+rrows.length+' 轮结果（新→旧）。'))+'悬停分数或条目可查看详情；「自动」查看逐项自动评分，「人工」（如有）查看人工评审记录。';
 }
 
 function showScore(i){
@@ -1333,7 +1423,8 @@ $('#histRefresh').onclick=loadHistory;
 $('#priceSave').onclick=savePrice;
 $('#histTaskFilter').onchange=renderHistory;
 $('#histDiffFilter').onchange=renderHistory;
-$('#histResetFilter').onclick=()=>{$('#histTaskFilter').value='';$('#histDiffFilter').value='';renderHistory()};
+$('#histModeFilter').onchange=renderHistory;
+$('#histResetFilter').onclick=()=>{$('#histTaskFilter').value='';$('#histDiffFilter').value='';$('#histModeFilter').value='';renderHistory()};
 document.addEventListener('click',e=>{if(e.target.closest('.price-open'))openPrice()});
 loadTasks();poll();loadHistory();setInterval(poll,1500);
 </script></body></html>
