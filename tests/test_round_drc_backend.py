@@ -136,6 +136,7 @@ bad_reports = [
     {'violations': [{'items': [1]}], 'unconnected_items': [], 'schematic_parity': []},
     {'violations': [{'items': [{'uuid': 123}]}], 'unconnected_items': [], 'schematic_parity': []},
     {'violations': [{'type': 123}], 'unconnected_items': [], 'schematic_parity': []},
+    {'violations': [{'type': 'clearance'}], 'unconnected_items': [], 'schematic_parity': []},
     {'violations': [], 'unconnected_items': [], 'schematic_parity': [], 'coordinate_units': 123},
 ]
 for bad in bad_reports:
@@ -158,6 +159,7 @@ bad_units_id = '20261227-100000-000007'
 nan_id = '20261227-100000-000008'
 symlink_id = '20261227-100000-000009'
 live_id = '20261227-100000-000010'
+missing_sev_id = '20261227-100000-000011'
 
 with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1', 0), arena.Handler) as server:
     server.address = '127.0.0.1:' + str(server.server_port)
@@ -212,6 +214,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         put_report(no_units_id, 'A', report(violations=[violation('clearance', pos=(10, 20))], units=None))
         put_report(bad_units_id, 'A', report(violations=[violation('clearance', pos=(10, 20))], units='furlong'))
         put_report(nan_id, 'A', '{"violations":[{"pos":{"x":NaN,"y":1}}],"unconnected_items":[],"schematic_parity":[]}')
+        put_report(missing_sev_id, 'A', {'violations': [{'type': 'clearance'}],
+                                         'unconnected_items': [], 'schematic_parity': []})
         put_report(live_id, 'A', report(violations=[violation('clearance')]*99))
 
         outside = tmp/'outside-drc.json'
@@ -261,6 +265,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 (corrupt_id, 422, '损坏'),
                 (format_id, 422, '格式错误'),
                 (nan_id, 422, '损坏'),
+                (missing_sev_id, 422, '格式错误'),
             ]:
                 code, kind, err = http_json(server.address, f'/rounds/{rid}/A/drc')
                 assert code == expected and kind.startswith('application/json'), (rid, code, kind)

@@ -155,7 +155,11 @@ def parse_drc_report(data):
     for source in ('violations','unconnected_items','schematic_parity'):
         for idx,raw in enumerate(arrays[source]):
             if not isinstance(raw,dict):raise ValueError(f'{source}[{idx}] 须为对象')
-            severity=_drc_optional_str(raw.get('severity'),f'{source}[{idx}].severity')
+            if source=='violations':
+                if not isinstance(raw.get('severity'),str):raise ValueError(f'{source}[{idx}].severity 须为字符串')
+                severity=raw['severity']
+            else:
+                severity=_drc_optional_str(raw.get('severity'),f'{source}[{idx}].severity')
             category=('warning' if severity=='warning' else 'error') if source=='violations' \
                 else ('unconnected' if source=='unconnected_items' else 'parity')
             typ=_drc_str(raw.get('type'),f'{source}[{idx}].type')
@@ -181,11 +185,10 @@ def audit(cli,folder,review,state,project='Chase'):
     state['erc']=sum(v['severity']!='warning' for v in ev)
     run(cli,folder,drc,'pcb','drc','--refill-zones','--schematic-parity','--severity-all','--format','json',f'{project}.kicad_pcb')
     d=json.loads(drc.read_bytes())
-    counts=parse_drc_report(d)['counts']
     board=(folder/f'{project}.kicad_pcb').read_text('utf-8')
-    state.update(drc=counts['error'],
-                 warns=sum(v['severity']=='warning' for v in ev)+counts['warning'],
-                 open=counts['unconnected'],parity=counts['parity'],
+    state.update(drc=sum(v['severity']!='warning' for v in d['violations']),
+                 warns=sum(v['severity']=='warning' for v in ev+d['violations']),
+                 open=len(d['unconnected_items']),parity=len(d['schematic_parity']),
                  footprints=len(re.findall(r'(?m)^\s*\(footprint\s+"',board)))
     state['passed']=bool(result['bom'] and result['wiring'] and state['footprints']==20 and
                          not any(state[k] for k in ['erc','drc','open','parity']))
