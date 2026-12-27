@@ -4,6 +4,7 @@
 <title>历史复盘 · $task_title · $run</title><link rel="icon" href="data:,">
 <link rel="stylesheet" href="/assets/platform.css">
 <link rel="stylesheet" href="/assets/review-compare.css">
+<link rel="stylesheet" href="/assets/drc-diagnosis.css">
 <link rel="stylesheet" href="/assets/round.css">
 </head>
 <body data-page="round" data-shell-busy="$shell_busy">
@@ -45,7 +46,7 @@
 
   <section class="round-section round-drc-panel" id="roundDrcPanel" aria-labelledby="roundDrcTitle" tabindex="-1" hidden>
     <div class="round-section-head">
-      <div><h2 id="roundDrcTitle">DRC 诊断</h2><p id="roundDrcNote">按需读取 A/B 的 DRC 报告；筛选后点击「定位到 PCB」，可用 +/- 缩放、方向键平移、Alt+R 返回问题。</p></div>
+      <div><h2 id="roundDrcTitle">DRC 诊断</h2><p id="roundDrcNote">按需读取 A/B 的 DRC 报告；筛选后点击「定位到 PCB」或「上一处 / 下一处」逐处定位，可用 +/- 缩放、方向键平移、Alt+R 返回问题。</p></div>
       <button type="button" id="drcClose" class="mini">关闭诊断</button>
     </div>
     <div id="drcSideCards" class="drc-side-cards"></div>
@@ -88,5 +89,6 @@
 </div>
 <script id="roundData" type="application/json">$round_data</script>
 <script src="/assets/review-compare.js"></script>
+<script src="/assets/drc-diagnosis.js"></script>
 <script src="/assets/round.js"></script>
 </body></html>

@@ -1,6 +1,7 @@
 """Offline Chromium tests for round-page DRC diagnosis and PCB locating."""
 import hashlib, io, json, sys, tempfile, threading, time
 from pathlib import Path
+from urllib.parse import urlsplit
 from unittest.mock import patch
 
 from PIL import Image
@@ -151,6 +152,7 @@ edge_id = '20261227-100000-000005'
 zero_id = '20261227-100000-000006'
 bad_id = '20261227-100000-000007'
 xss_id = '20261227-100000-000008'
+report_changed_id = '20261227-100000-000009'
 
 # A: 3 errors + 1 warning + 1 unconnected + 1 parity; first crossing uses own pos, not item starts.
 a_ui = make_report(
@@ -191,7 +193,7 @@ xss_report = make_report(violations=[
 
 class SlowHandler(arena.Handler):
     def do_GET(self):
-        delay = getattr(self.server, 'delays', {}).get(self.path)
+        delay = getattr(self.server, 'delays', {}).get(urlsplit(self.path).path)
         if delay:
             time.sleep(delay)
         return super().do_GET()
@@ -214,6 +216,9 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         setup_round(runs, zero_id, make_report(), make_report(), a_drc=0, b_drc=0)
         setup_round(runs, bad_id, '{bad json', None, a_drc=1)
         setup_round(runs, xss_id, xss_report, None, a_drc=1)
+        setup_round(runs, report_changed_id, single_error, None, a_drc=1)
+        rc_report = dict(single_error, violations=[dict(single_error['violations'][0], description='报告已替换后的证据')])
+        write_drc(runs/report_changed_id, 'A', rc_report)
         before_files = file_snapshot(runs)
         with patch.multiple(arena, RUNS=runs, PRICING_FILE=tmp/'pricing.json', run_dir=None,
                             lanes=[], busy=False, round_ctx=None):
@@ -327,6 +332,14 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(first_item.locator('button.drc-locate-btn')).to_be_focused()
                     item_rect = first_item.evaluate('el => { const r=el.getBoundingClientRect(); return {top:r.top,bottom:r.bottom}; }')
                     assert item_rect['bottom'] > 0 and item_rect['top'] < 930, item_rect
+                    page.locator('#drcStepNav button[data-drc-step="1"]').click()
+                    expect(page.locator('.drc-item[data-item-id="violations:1"]')).to_have_attribute('data-active', 'true')
+                    expect(ctx_a).to_contain_text('115')
+                    page.locator('.round-viewer[data-side="A"] .round-viewer-drc-context button[data-drc-step="-1"]').click()
+                    expect(first_item).to_have_attribute('data-active', 'true')
+                    expect(ctx_a).to_contain_text('108.73')
+                    page.keyboard.press('Alt+r')
+                    expect(first_item.locator('button.drc-locate-btn')).to_be_focused()
 
                     # B loads on demand, both sides compare, and B gets its own PCB highlight.
                     b_btn.click()
@@ -473,6 +486,15 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert page.locator('.drc-item .drc-locate-btn:disabled').count() == 2
                     expect(page.locator('#drcItems')).to_contain_text('缺少问题自身坐标')
                     expect(page.locator('#drcItems')).to_contain_text('坐标单位无法识别')
+                    assert page.locator('.round-drc-pin').count() == 0
+
+                    # Replaced drc.json (same preview) stays readable evidence without PCB locating.
+                    page.goto(base_url + f'/rounds/{report_changed_id}', wait_until='domcontentloaded')
+                    expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                    page.locator('button.round-drc-btn[data-side="A"]').click()
+                    expect(page.locator('#drcItems .drc-item')).to_have_count(1)
+                    expect(page.locator('#drcItems')).to_contain_text('报告已替换后的证据')
+                    expect(page.locator('#drcItems .drc-locate-btn:disabled')).to_have_count(1)
                     assert page.locator('.round-drc-pin').count() == 0
 
                     # Valid zero report is distinct from unavailable report.

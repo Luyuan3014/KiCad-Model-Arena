@@ -15,6 +15,7 @@ def make_png(w=320, h=240):
     return buf.getvalue()
 
 PNG_320 = make_png()
+PV_TOKEN = hashlib.sha256(PNG_320).hexdigest()
 GROUP_MAX = list(arena.GROUP_MAX.items())
 MODELS = list(arena.OPTIONS)
 mA = MODELS[0]
@@ -411,10 +412,10 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     a_viewer = page.locator('.round-viewer[data-side="A"]')
                     b_viewer = page.locator('.round-viewer[data-side="B"]')
                     expect(a_viewer.locator('img.round-preview-img')).to_have_attribute(
-                        'src', f'/rounds/{older_id}/previews/A/sch.png')
+                        'src', f'/rounds/{older_id}/previews/A/sch.png?pv={PV_TOKEN}')
                     page.locator('#roundViewSwitch button[data-kind="pcb"]').click()
                     expect(a_viewer.locator('img.round-preview-img')).to_have_attribute(
-                        'src', f'/rounds/{older_id}/previews/A/pcb.png')
+                        'src', f'/rounds/{older_id}/previews/A/pcb.png?pv={PV_TOKEN}')
                     expect(b_viewer.locator('img.round-preview-img')).to_have_attribute(
                         'src', f'/rounds/{older_id}/previews/B/pcb.png')
                     expect(a_viewer.locator('button[data-act="focus"]')).to_be_visible()
