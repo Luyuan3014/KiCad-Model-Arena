@@ -16,9 +16,11 @@ python -B src/arena.py
 
 ## 平台外壳与三种工作态
 
-顶部导航在所有页面共用：「竞技场」返回 `/`，「战绩 / 排行榜」进入独立页面 `/leaderboard`（可直接访问与刷新，旧 `/#historyPanel` 自动重定向到该页），「赛题库」进入独立页面 `/task-library`（可直接访问与刷新；竞技场「换题」快捷弹窗与旧 `/?taskPicker=1` 仍兼容）。竞技场按服务端 `/state` 切换赛前配置（`!run`）、赛中观赛（`busy`）与赛后复盘（有 `run` 且非 `busy`）；本轮图纸、标题、模式与判定始终读本轮字段，下轮选题/模式/轮数与卡片内折叠的下轮模型档位互不覆盖。赛前为「创建比赛」视图，隐藏空画布与图纸工具栏；竞技场不再挂载完整战绩表，赛后提供「查看全部战绩」入口。战绩页共用外壳与单价弹窗，承载榜单、轮次、筛选、Token/成本汇总和单价持久化。题库页以卡片网格展示拓扑、难度、规格与摘要，支持难度筛选、搜索、完整题面和失败重试；「选用此题」经 `/?task_id=<id>` 跳转，竞技场按 `/tasks` 校验后只更新拟用题或下一轮设置（`busy` 时禁用并拒绝参数生效），绝不自动开赛。
+顶部导航在所有页面共用：「竞技场」返回 `/`，「战绩 / 排行榜」进入独立页面 `/leaderboard`（可直接访问与刷新，旧 `/#historyPanel` 自动重定向到该页），「赛题库」进入独立页面 `/task-library`（可直接访问与刷新；竞技场「换题」快捷弹窗与旧 `/?taskPicker=1` 仍兼容）。竞技场按服务端 `/state` 切换赛前配置（`!run`）、赛中观赛（`busy`）与赛后复盘（有 `run` 且非 `busy`）；本轮图纸、标题、模式与判定始终读本轮字段，下轮选题/模式/轮数与卡片内折叠的下轮模型档位互不覆盖。赛前为「创建比赛」视图，隐藏空画布与图纸工具栏；竞技场不再挂载完整战绩表，赛后提供「查看全部战绩」入口。战绩页共用外壳与单价弹窗，承载榜单、轮次、筛选、Token/成本汇总和单价持久化，历史轮次每行另有「复盘」入口。题库页以卡片网格展示拓扑、难度、规格与摘要，支持难度筛选、搜索、完整题面和失败重试；「选用此题」经 `/?task_id=<id>` 跳转，竞技场按 `/tasks` 校验后只更新拟用题或下一轮设置（`busy` 时禁用并拒绝参数生效），绝不自动开赛。
 
 赛后复盘在双方最终图纸/评分卡之后、下轮配置之前提供「本轮对比」区（判定栏另有「本轮对比」跳转链接）：展示总分差（A−B）与分数较高方、仅由后端 `outcome` 生成的正式判定、`/state.lanes` 的硬门槛结论、五类已有评分子项成对得分/差值/条形与最大分项差值，以及 ERC/DRC/未连接/图板差异/用时/总 Token 差异。正式胜方、passed、outcome 与总分均不在前端重算；双方未通过只展示分项差并标注非正式胜方，复核 pending/unverified、中止或旧字段缺失时标注「数据不完整，仅供定位差异」，缺失显示「—」，结果随赛后轮询更新且不受下轮草稿影响。
+
+历史轮次只读复盘页 `GET /rounds/<run>` 可由排行榜「复盘」直达和刷新，展示题目与冻结题面、运行模式、双方模型档位、统一判定、逐项评分明细、用时/工具调用/Token，以及原理图/PCB 切换与缩放；支持上一轮（更早有效轮次）、下一轮（更晚有效轮次）、返回榜单和本轮文件。数据只来自该轮 `results.json`、`task.json` 快照和受限预览路由 `GET /rounds/<run>/previews/<A|B>/<sch|pcb>.png`，复用 `history_lane`、`round_outcome` 与 `review-compare.js`，不读取 `/state`、不轮询、不创建或改写比赛；前后轮会跳过缺失或损坏的记录。非法轮次/路径返回 404，结果缺失或损坏、快照损坏返回明确错误页。旧轮无快照或无 `.view.json` 时按完整原图降级并保留缩放，缺图显示占位；旧记录只有总分而缺逐项明细时，分项显示缺失（`—`）并标注「数据不完整」，不按 0 分比较。
 
 ## 选哪种模式
 
@@ -41,7 +43,7 @@ python -B src/arena.py
 ```text
 ├─ Start.cmd            # 一键启动入口（根目录双击）
 ├─ src/                 # 后端与裁判：arena.py（服务/赛程）、tasks.py（赛题与裁判注册表）、judge.py（五灯 V1）、judge_circuit.py（LED/555 两题评分）、verify.py（路径校验）
-├─ web/                 # 前端页面（index.html、history.html、task-library.html、files.html）与共享/页面资源（assets/）
+├─ web/                 # 前端页面（index.html、history.html、task-library.html、round.html、files.html）与共享/页面资源（assets/）
 ├─ task/                # 默认五灯板（task.json、brief.txt、Starter/）及 led-indicator/、timer-led/、repair-led/、open-led/
 ├─ tests/               # 离线测试：test_arena.py、test_judge.py、test_judge_v3.py、test_tasks.py、test_multi_task.py
 ├─ Runs/                # 比赛输出目录（本地生成，Git 忽略）
@@ -54,8 +56,9 @@ python -B src/arena.py
 | --- | --- |
 | 页面骨架与弹窗结构 | `web/index.html` |
 | 三态工作布局、题库选题、模型/模式设置、图纸与准星、评分明细、复盘入口与轮询 | `web/assets/arena.js`、`web/assets/arena.css` |
-| 赛后「本轮对比」纯展示数据整理与渲染（只读 `/state`，后端 outcome 唯一判定来源） | `web/assets/review-compare.js` |
+| 赛后/历史复盘共用的「本轮对比」纯展示数据整理与渲染（后端 outcome 唯一判定来源） | `web/assets/review-compare.js`、`web/assets/review-compare.css` |
 | 战绩中心页（`/leaderboard`）结构、样式、筛选/分榜/汇总与历史轮次渲染 | `web/history.html`、`web/assets/history.css`、`web/assets/history.js` |
+| 历史轮次只读复盘页（`/rounds/<run>`）直达/刷新、前后轮导航、评分明细与图纸缩放 | `web/round.html`、`web/assets/round.css`、`web/assets/round.js` |
 | 多页统一顶部导航、公共设计变量/基础样式、图标、格式化/请求工具与共享单价弹窗 | `web/assets/platform.css`、`web/assets/platform.js` |
 | 赛题库独立页（`/task-library`）卡片、筛选/搜索、题面弹窗与忙时锁定 | `web/task-library.html`、`web/assets/task-library.css`、`web/assets/task-library.js` |
 | 共享电路拓扑 SVG（竞技场选题弹窗与题库卡片/题面弹窗共用） | `web/assets/task-topology.js` |
@@ -74,7 +77,8 @@ python -B src/arena.py
 | 赛题注册校验与 `/tasks`、`/brief`、`/state.task` 接口测试（不调用模型） | `python -B tests/test_tasks.py` |
 | 多题开赛、赛程/裁判参数化、白名单、历史分组与重启恢复测试（模拟进程，不调用模型） | `python -B tests/test_multi_task.py` |
 | 题库选题弹窗、赛前/赛中/赛后布局、旧锚点兼容、手机/键盘/XSS/断网保护 Chromium 离线测试（不调用模型） | `python -B tests/test_web_v3.py` |
-| 独立战绩页直达/刷新、筛选/模式分榜/汇总一致性、单价持久化、跨页与旧锚点、XSS、空态与 390px Chromium 测试 | `python -B tests/test_history_page.py` |
+| 独立战绩页直达/刷新、复盘入口、筛选/模式分榜/汇总一致性、单价持久化、跨页与旧锚点、XSS、空态与 390px Chromium 测试 | `python -B tests/test_history_page.py` |
+| 历史轮次只读复盘后端/浏览器回归：磁盘隔离、前后轮跳过坏记录、旧轮缺明细/无变换、缺图、坏数据、XSS 与 390px | `python -B tests/test_round_review.py` |
 | 独立题库页直达/刷新、共享拓扑、筛选/搜索/零结果、题面失败重试、跨页选用与忙时锁定、参数校验/XSS/390px 测试 | `python -B tests/test_task_library.py` |
 | 赛后对比区成对指标、最大差值、双失败/平局/镜像/pending/unverified/中止/缺失边界、草稿隔离、轮询更新、XSS/390px 测试 | `python -B tests/test_review_compare.py` |
 | 新题正反网表、极性/无极性互换、满分/空板/扣分与陈旧证据防护测试 | `python -B tests/test_judge_v3.py` |
