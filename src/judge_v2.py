@@ -494,6 +494,7 @@ def load_rule_reference(reference_path=None):
         and isinstance(doc.get('rules'), dict) and bool(doc['rules'])
         and isinstance(doc.get('rule_severities'), dict) and bool(doc['rule_severities'])
         and isinstance(doc.get('default_net_class'), dict) and bool(doc['default_net_class'])
+        and isinstance(doc.get('starter_ignored_checks'), dict)
     )
     result = doc if valid else {}
     if reference_path is None:
@@ -749,7 +750,9 @@ def check_rules(folder, review=None, project='Chase', starter_dir=None, starter_
 
     review_path = Path(review) if review is not None else None
     starter_rev_path = Path(starter_review) if starter_review is not None else None
-    for label, report_name in (('ERC', 'erc.json'), ('DRC', 'drc.json')):
+    bundled_ign = ref_doc.get('starter_ignored_checks') if ref_applies and isinstance(ref_doc.get('starter_ignored_checks'), dict) else {}
+    bundled_inc = ref_doc.get('starter_included_severities') if ref_applies else None
+    for label, report_name, base_key in (('ERC', 'erc.json', 'erc'), ('DRC', 'drc.json', 'drc')):
         lane_doc = None
         if review_path is not None:
             candidate, cand_err = _read_json_dict(review_path / report_name)
@@ -762,18 +765,24 @@ def check_rules(folder, review=None, project='Chase', starter_dir=None, starter_
             issues.append(f'{label} 报告 included_severities 未包含 error 级别')
         lane_ignored = _ignored_keys_of(lane_doc)
         ignored_keys |= lane_ignored
+        base_ignored = None
+        base_inc = None
         if starter_rev_path is not None:
             base_doc, base_err = _read_json_dict(starter_rev_path / report_name)
             if base_err is None:
                 base_ignored = _ignored_keys_of(base_doc)
-                extra_ignored = sorted(lane_ignored - base_ignored)
-                if extra_ignored:
-                    issues.append(f'{label} 报告较初始工程导出基线新增忽略检查: {", ".join(extra_ignored[:6])}')
                 base_inc = base_doc.get('included_severities')
-                if isinstance(inc, list) and isinstance(base_inc, list):
-                    missing_inc = [s for s in base_inc if s not in inc and s != 'error']
-                    if missing_inc:
-                        unconfirmed.append(f'{label} 报告 included_severities 少于初始导出基线（缺 {missing_inc}）')
+        elif bundled_ign:
+            base_ignored = set(bundled_ign.get(base_key, []))
+            base_inc = bundled_inc
+        if base_ignored is not None:
+            extra_ignored = sorted(lane_ignored - base_ignored)
+            if extra_ignored:
+                issues.append(f'{label} 报告超出可信初始默认范围的新增忽略检查: {", ".join(extra_ignored[:6])}')
+            if isinstance(inc, list) and isinstance(base_inc, list):
+                missing_inc = [s for s in base_inc if s not in inc and s != 'error']
+                if missing_inc:
+                    unconfirmed.append(f'{label} 报告 included_severities 少于初始基线（缺 {missing_inc}）')
 
     if issues:
         status = 'degraded'
@@ -1217,7 +1226,7 @@ def score_v2(folder, review, state=None, project='Chase', starter_dir=None, star
         score=final_score, raw_score=raw_score, score_detail=items, groups=groups_summary,
         score_caps=score_caps, applied_cap=applied_cap, capped=capped,
         passed=passed, passed_reasons=passed_reasons, hard_gates=hard_gates,
-        audit_status='complete' if evidence_complete else 'failed',
+        audit_status='complete' if (evidence_complete and rule_check['status'] != 'unknown') else 'failed',
         evidence_complete=evidence_complete, evidence_issues=evidence_issues,
         functional_checks=func['rules'], cycle=func['cycle'], core_status=func.get('core_status'),
         functional_summary=dict(matched_nets=func.get('matched_nets', 0), cycle=func['cycle'], scope_note=SCOPE_NOTE),
@@ -1225,6 +1234,38 @@ def score_v2(folder, review, state=None, project='Chase', starter_dir=None, star
         scope_note=SCOPE_NOTE + '；可读性/部分布局为源文件几何与文本包围盒估算指标',
     )
 
+
+
+class ChaserV2Judge:
+    """Four-method judge object for led-chaser score_version=2; previews/delegates reuse V1 helpers."""
+
+    score_version = 2
+
+    def preview(self, cli, folder, review, kind, project='Chase'):
+        return judge.preview(cli, folder, review, kind, project=project)
+
+    def netlist(self, cli, folder, review, project='Chase'):
+        return judge.netlist(cli, folder, review, project=project)
+
+    def audit(self, cli, folder, review, state, project='Chase'):
+        judge.audit(cli, folder, review, state, project=project)
+        res = score_v2(folder, review, state, project=project)
+        state.update(passed=res['passed'], raw_score=res['raw_score'], score_caps=res['score_caps'],
+                     functional_checks=res['functional_checks'], audit_status=res['audit_status'],
+                     rule_status=res['rule_status'], evidence_complete=res['evidence_complete'])
+        return None
+
+    def score(self, folder, review, state=None, project='Chase'):
+        res = score_v2(folder, review, state, project=project)
+        if isinstance(state, dict):
+            state.update(raw_score=res['raw_score'], score_caps=res['score_caps'],
+                         functional_checks=res['functional_checks'], passed=res['passed'],
+                         audit_status=res['audit_status'], rule_status=res['rule_status'],
+                         evidence_complete=res['evidence_complete'])
+        return res['score'], res['score_detail']
+
+
+JUDGE = ChaserV2Judge()
 
 def _cli():
     import argparse

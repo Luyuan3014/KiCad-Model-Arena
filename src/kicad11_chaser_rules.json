@@ -4,7 +4,7 @@
   "project": "Chase",
   "kicad_series": "11.0",
   "kicad_version_observed": "11.0.0",
-  "source": "本机 KiCad 11 对仓库 task/Starter/Chase.kicad_pro 的临时副本做一次原样保存（KiCad API board.save()）后，从 board.design_settings 提取的 rules 与 rule_severities 缺省展开值；监督核对与参考轮 A/B 两席保存结果逐项一致。仅供 led-chaser 在 KiCad 11.0 下作为初始工程未显式项的默认参考；初始工程显式设置优先，未收录项保守标无法确认。 default_net_class 取自两组独立 KiCad 11.0 正常保存且逐项一致（与临时原样保存同源）的 Default 网络类，初始工程 classes 为空。",
+  "source": "本机 KiCad 11 对仓库 task/Starter/Chase.kicad_pro 的临时副本做一次原样保存（KiCad API board.save()）后，从 board.design_settings 提取的 rules 与 rule_severities 缺省展开值；监督核对与参考轮 A/B 两席保存结果逐项一致。仅供 led-chaser 在 KiCad 11.0 下作为初始工程未显式项的默认参考；初始工程显式设置优先，未收录项保守标无法确认。 default_net_class 取自两组独立 KiCad 11.0 正常保存且逐项一致（与临时原样保存同源）的 Default 网络类，初始工程 classes 为空。 starter_ignored_checks（ERC 4 项、DRC 5 项）与 starter_included_severities 来自监督脚本用正式审计相同 KiCad 11 CLI 参数对 task/Starter 临时副本导出结果，且与参考轮 A/B 完全一致。",
   "rules": {
     "max_error": 0.005,
     "min_clearance": 0.0,
@@ -121,5 +121,25 @@
     "via_diameter": 0.6,
     "via_drill": 0.3,
     "wire_width": 6
-  }
+  },
+  "starter_ignored_checks": {
+    "erc": [
+      "footprint_filter",
+      "four_way_junction",
+      "simulation_model_issue",
+      "single_global_label"
+    ],
+    "drc": [
+      "footprint_filters_mismatch",
+      "footprint_type_mismatch",
+      "missing_courtyard",
+      "track_not_centered_on_via",
+      "tuning_profile_track_geometries"
+    ]
+  },
+  "starter_included_severities": [
+    "error",
+    "warning",
+    "exclusion"
+  ]
 }
