@@ -20,11 +20,11 @@ python -B src/arena.py
 
 竞技场按服务端 `/state` 切换赛前配置、赛中观赛（`busy`）与赛后复盘（有 `run` 且非 `busy`）。`/arena?new=1` 会把旧轮隔离在渲染之外：题面、卡片、计时、默认模型（取服务端 `fresh()` 阵容）和按钮都按干净赛前配置显示。新建配置视图会把已校验的拟用题保存在当前导航条目的 `history.state` 中（URL 保持 `/arena?new=1`），手动换题同步更新，刷新后仍保留该题与完整时限；无指定题目的新建默认五灯流水板，忙时忽略该状态并显示实际进行中的轮次与题面、剩余时间、文件和模式，绝不覆盖当前比赛。其他未提交设置不持久化。赛后本轮图纸、标题、模式与判定始终读本轮字段，下轮选题/模式/轮数与卡片内折叠的下轮模型档位互不覆盖。赛前为「创建比赛」视图，隐藏空画布与图纸工具栏；赛后提供复盘本轮、排行榜和历史战绩入口。排行榜与历史战绩复用同一套筛选、分榜、Token/成本汇总与历史轮次渲染，历史每行可进入只读复盘。题库页以卡片网格展示拓扑、难度、规格与摘要，支持难度筛选、搜索、完整题面和失败重试；「选用此题」经 `/arena?task_id=<id>&new=1` 直达干净配置（`busy` 时禁用并拒绝参数生效），绝不自动开赛。
 
-赛后复盘在双方最终图纸/评分卡之后、下轮配置之前提供「本轮对比」区（判定栏另有「本轮对比」跳转链接）：展示总分差（A−B）与分数较高方、仅由后端 `outcome` 生成的正式判定、`/state.lanes` 的硬门槛结论、五类已有评分子项成对得分/差值/条形与最大分项差值，以及 ERC/DRC/未连接/图板差异/用时/总 Token 差异。正式胜方、passed、outcome 与总分均不在前端重算；双方未通过只展示分项差并标注非正式胜方，复核 pending/unverified、中止或旧字段缺失时标注「数据不完整，仅供定位差异」，缺失显示「—」，结果随赛后轮询更新且不受下轮草稿影响。
+赛后复盘在双方最终图纸/评分卡之后、下轮配置之前提供「本轮对比」区（判定栏另有「本轮对比」跳转链接）：展示总分差（A−B）与分数较高方、仅由后端 `outcome` 生成的正式判定、`/state.lanes` 的硬门槛结论、五类已有评分子项成对得分/差值/条形与最大分项差值，以及 ERC/DRC/未连接/图板差异/用时/总 Token 差异。评分子项按评分版本动态显示五类（V1）或六类（五灯 V2），V2 附原始分对照。正式胜方、passed、outcome 与总分均不在前端重算；双方未通过只展示分项差并标注非正式胜方，复核 pending/unverified、中止或旧字段缺失时标注「数据不完整，仅供定位差异」，缺失显示「—」，结果随赛后轮询更新且不受下轮草稿影响。
 
 竞技场双方 DRC 数字是可键盘操作的按钮，按需调用 `GET /rounds/<run>/<A|B>/drc` 打开与历史复盘共享的分类/类型筛选、原始证据、A/B 对照与逐处定位面板（`web/assets/drc-diagnosis.js`）。比赛中只读取已有报告，不触发实时 DRC：无复核报告时明确提示，单侧已复核可先查；`/state` 返回报告内容指纹和独立的绑定文件 `stat` 指纹，报告或绑定单独变化会在轮询后自动失效缓存与旧标记。定位还要求 `v=2` 预览（PNG 哈希）与板文件/报告绑定一致、报告 `preview_token` 匹配当前图；旧数据或绑定缺失仍可看证据但禁用定位。预览 PNG 通过 `pv` 令牌请求并返回同一份校验字节。
 
-历史轮次只读复盘页 `GET /rounds/<run>` 可由历史战绩「复盘」直达和刷新，展示题目与冻结题面、运行模式、双方模型档位、统一判定、逐项评分明细、用时/工具调用/Token，以及原理图/PCB 切换与缩放；支持上一轮（更早有效轮次）、下一轮（更晚有效轮次）、返回历史战绩、返回榜单和本轮文件。数据只来自该轮 `results.json`、`task.json` 快照和受限预览路由 `GET /rounds/<run>/previews/<A|B>/<sch|pcb>.png`，复用 `history_lane`、`round_outcome` 与 `review-compare.js`，不读取 `/state`、不轮询、不创建或改写比赛；前后轮会跳过缺失或损坏的记录。非法轮次/路径返回 404，结果缺失或损坏、快照损坏返回明确错误页。旧轮无快照或无 `.view.json` 时按完整原图降级并保留缩放，缺图显示占位；旧记录只有总分而缺逐项明细时，分项显示缺失（`—`）并标注「数据不完整」，不按 0 分比较。
+历史轮次只读复盘页 `GET /rounds/<run>` 可由历史战绩「复盘」直达和刷新，展示题目与冻结题面、运行模式、双方模型档位、统一判定、逐项评分明细、用时/工具调用/Token，以及原理图/PCB 切换与缩放；支持上一轮（更早有效轮次）、下一轮（更晚有效轮次）、返回历史战绩、返回榜单和本轮文件。数据只来自该轮 `results.json`、`task.json` 快照和受限预览路由 `GET /rounds/<run>/previews/<A|B>/<sch|pcb>.png`，复用 `history_lane`、`round_outcome` 与 `review-compare.js`，不读取 `/state`、不轮询、不创建或改写比赛；前后轮会跳过缺失或损坏的记录。非法轮次/路径返回 404，结果缺失或损坏、快照损坏返回明确错误页。旧轮无快照或无 `.view.json` 时按完整原图降级并保留缩放，缺图显示占位；页眉与榜单/历史行均标注「评分 vN」；五灯 V2 记录另展示原始分/最终分、封顶原因、`passed_reasons` 与五拍功能核对，旧记录只有总分而缺逐项明细时，分项显示缺失（`—`）并标注「数据不完整」，不按 0 分比较。
 
 历史复盘页的双方 DRC 数字按需调用 `GET /rounds/<run>/<A|B>/drc`，只读取该席固定 `drc.json`（复用轮次/路径校验；缺失 404，损坏或格式错误 422，有效空数组返回 200 并标为真正零问题）。接口保留 `violations`、`unconnected_items`、`schematic_parity` 原数组及索引、类型、原文、图层、坐标、对象 UUID，按错误、警告、未连接、图板差异独立汇总，首版每条独立不合并；仅使用问题自身 `pos` 和已识别单位（`mm`/`mil`/`inch`/`in`，统一换算为毫米）计算定位坐标。页面支持类别/类型筛选、展开原始证据、A/B 对照与键盘操作；可定位项切换到对应 PCB，在同一图上高亮居中并聚焦视口，支持 `+/-` 缩放、方向键平移、`Alt+R` 或「返回问题」回到清单。无图/缺变换提前标为仅查看坐标，缺坐标、未知单位、图尺寸不匹配、越界或过期请求不绘制猜测标点并说明原因。
 
@@ -48,7 +48,7 @@ python -B src/arena.py
 
 ```text
 ├─ Start.cmd            # 一键启动入口（根目录双击）
-├─ src/                 # 后端与裁判：arena.py（服务/赛程）、tasks.py（赛题与裁判注册表）、judge.py（五灯 V1）、judge_circuit.py（LED/555 两题评分）、verify.py（路径校验）
+├─ src/                 # 后端与裁判：arena.py（服务/赛程）、tasks.py（赛题与裁判注册表）、judge.py（五灯 V1）、judge_v2.py（五灯 V2 功能核对与评分）、kicad11_chaser_rules.json（KiCad 11.0 规则与默认忽略基准）、judge_circuit.py（LED/555 等题评分）、verify.py（路径校验）
 ├─ web/                 # 前端页面（index.html、history.html、task-library.html、round.html、files.html）与共享/页面资源（assets/）
 ├─ task/                # 默认五灯板（task.json、brief.txt、Starter/）及 led-indicator/、timer-led/、repair-led/、open-led/
 ├─ tests/               # 离线测试：test_arena.py、test_judge.py、test_judge_v3.py、test_tasks.py、test_multi_task.py
@@ -76,6 +76,7 @@ python -B src/arena.py
 | 分模式工具配置、独立工程预检、LED 双工况仿真 | `src/arena_tools.py`、`src/preflight.py`、`src/led_spice.py` |
 | 参赛提示和初始工程 | `task/brief.txt`、`task/Starter/` |
 | 引脚网络、器件规则、预览导出、DRC 解析、ERC/DRC 和 100 分制自动评分 | `src/judge.py` |
+| 五灯 V2 逐引脚功能核对、五拍推演、六组评分、49/59/79 上限、硬门槛与规则/忽略检查（仅五灯 `score_version=2`；其他题与旧轮仍用 V1） | `src/judge_v2.py`、`src/kicad11_chaser_rules.json` |
 | 后台 KiCad 版本与工程路径校验 | `src/verify.py` |
 | 离线网表判定与自动评分回归测试 | `python -B tests/test_judge.py` |
 | 预览坐标映射 sidecar、背景色裁切与真实 KiCad 十字标校准（≤3px，无 CLI 自动跳过实机项） | `python -B tests/test_preview_view.py` |
@@ -92,5 +93,9 @@ python -B src/arena.py
 | 独立题库页直达/刷新、共享拓扑、筛选/搜索/零结果、题面失败重试、跨页选用与忙时锁定、参数校验/XSS/390px 测试 | `python -B tests/test_task_library.py` |
 | 赛后对比区成对指标、最大差值、双失败/平局/镜像/pending/unverified/中止/缺失边界、草稿隔离、轮询更新、XSS/390px 测试 | `python -B tests/test_review_compare.py` |
 | 新题正反网表、极性/无极性互换、满分/空板/扣分与陈旧证据防护测试 | `python -B tests/test_judge_v3.py` |
+| 五灯 V2 逐引脚功能核对与五拍推演（网名无关、无极性互换、合并/短路、未知与失败分离）离线测试 | `python -B tests/test_judge_v2_functional.py` |
+| 五灯 V2 六项评分、封顶证据、硬门槛、规则与默认忽略基准离线合成测试 | `python -B tests/test_judge_v2_score.py`、`python -B tests/test_judge_v2_judge_adapter.py` |
+| 版本化赛程与 `lane()` 评分路径、补算非回归与缓存隔离、混版分榜、报告与只读历史合成集成测试（不读真实历史轮） | `python -B tests/test_judge_v2_integration.py` |
+| 五灯 V2/V1 评分弹窗、复盘、本轮对比与混版分榜桌面及 390px Chromium 测试（纯合成数据） | `python -B tests/test_judge_v2_web.py` |
 
 模型与档位来自 Codex 配置的 `model_catalog_json`，更新目录后重启竞技场并刷新页面。题库现有五题：默认 `led-chaser`（工程 `Chase`，2700 秒）、`led-indicator`（工程 `Indicator`，900 秒，3 件 3 网）、`timer-led`（工程 `Timer`，1500 秒，9 件 7 网）、`repair-led` 和 `open-led`（均为 3 件 3 网）；各题时限、工程主名与裁判键集中定义在 `src/tasks.py`，裁判实现集中在 `tasks.JUDGES`。`POST /start` 支持旧数组（默认题）和 `{task_id, lanes}`；页面顶部「题库选题」弹窗可选择任意已注册题目，确认选题不启动比赛，点击开赛才提交 `{task_id, lanes, mode, rounds}`。历史战绩支持按模式、题目与难度筛选。详见 [使用说明](使用说明.md) 的题库与评分口径。
