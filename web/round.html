@@ -41,6 +41,21 @@
     <div id="roundPreviews" class="round-previews"></div>
   </section>
 
+  <section class="round-section round-drc-panel" id="roundDrcPanel" aria-labelledby="roundDrcTitle" tabindex="-1" hidden>
+    <div class="round-section-head">
+      <div><h2 id="roundDrcTitle">DRC 诊断</h2><p id="roundDrcNote">按需读取 A/B 的 DRC 报告；筛选后点击「定位到 PCB」，可用 +/- 缩放、方向键平移、Alt+R 返回问题。</p></div>
+      <button type="button" id="drcClose" class="mini">关闭诊断</button>
+    </div>
+    <div id="drcSideCards" class="drc-side-cards"></div>
+    <div class="drc-compare-wrap"><table class="drc-compare-table" id="drcCompareTable"></table></div>
+    <div id="drcToolbar" class="drc-toolbar" hidden>
+      <div id="drcCategoryFilters" class="drc-category-filters" role="group" aria-label="DRC 类别筛选"></div>
+      <label class="drc-type-filter">类型 <select id="drcTypeFilter" aria-label="DRC 类型筛选"></select></label>
+    </div>
+    <div id="drcLocateStatus" class="drc-locate-status" role="status" aria-live="polite" hidden></div>
+    <div id="drcItems" class="drc-items"></div>
+  </section>
+
   <section class="review-compare" id="reviewCompare" aria-labelledby="compareTitle" tabindex="-1" hidden>
     <div class="compare-head">
       <div><div class="compare-title-row"><h2 id="compareTitle">本轮对比</h2><span id="compareDataBadge" class="pill ok">数据完整</span></div><p id="compareScopeNote" class="compare-scope-note">数据来自本轮磁盘结果、题目快照与受限预览文件；差值均为 A−B，仅用于解释评分构成。</p></div>

@@ -12,6 +12,11 @@
  const outcome=data.outcome&&typeof data.outcome==='object'?data.outcome:null;
  const views=[null,null];
  let currentKind='sch',previewSeq=0;
+ const drcState={open:false,activeSide:null,returnFocus:null,locateSeq:0,pendingLocate:false,activeLocate:null,
+  sides:{A:{status:'idle',data:null,error:'',reqSeq:0,category:'all',type:''},
+         B:{status:'idle',data:null,error:'',reqSeq:0,category:'all',type:''}}};
+ const DRC_CATS=[['all','全部'],['error','错误'],['warning','警告'],['unconnected','未连接'],['parity','图板差异']];
+ const DRC_CAT_LABEL={error:'错误',warning:'警告',unconnected:'未连接',parity:'图板差异'};
 
  const num=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
  const nonNeg=v=>{const n=num(v);return n!==null&&n>=0?n:null;};
@@ -29,6 +34,27 @@
   }
   return {cls:'mut',txt:l?.audit_status==='pending'?'复核未结束':'复核不完整'};
  };
+ const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};
+ const fmtCoord=v=>num(v)===null?'—':String(v);
+ const drcTypeKey=it=>typeof it?.type==='string'&&it.type?'t:'+it.type:'e:';
+ const backendLocateReason=it=>({
+  missing_pos:'缺少问题自身坐标，无法定位。',
+  missing_units:'DRC 报告未提供坐标单位，无法定位。',
+  unknown_units:'DRC 报告坐标单位无法识别，无法定位。',
+ }[it?.locate_reason]||'缺少可核验坐标，无法定位。');
+ function setLocateMessage(text,cls=''){
+  const box=$('#drcLocateStatus');if(!box)return;
+  box.hidden=!text;box.className='drc-locate-status'+(cls?' '+cls:'');box.textContent=text||'';
+ }
+ function clearDrcPins(){views.forEach(st=>{if(st){st.drcPoint=null;if(st.renderDrcPin)st.renderDrcPin();}});}
+ function previewCapability(side){
+  const s=lanes['AB'.indexOf(side)]||{},pv=s.previews&&typeof s.previews==='object'?s.previews:null;
+  const p=pv&&pv.pcb&&typeof pv.pcb==='object'?pv.pcb:null;
+  if(!p||p.available!==true)return {available:false,meta:null,reason:'缺少 PCB 预览图'};
+  const meta=validMeta(p.meta);
+  if(!meta)return {available:true,meta:null,reason:'缺少坐标变换（.view.json）'};
+  return {available:true,meta,reason:''};
+ }
 
  function showFatal(msg){
   const box=document.getElementById('roundError');
@@ -85,6 +111,7 @@
    const calls=nonNeg(s.calls),sec=nonNeg(s.seconds),fail=nonNeg(s.tool_failures),trunc=nonNeg(s.truncated_evidence);
    const model=modelName(s),mid=typeof s.model==='string'?s.model:'',effort=typeof s.effort==='string'&&s.effort?s.effort:'—';
    const status=typeof s.status==='string'&&s.status?s.status:'—';
+   const drcVal=nonNeg(s.drc);
    const stat=(label,val,title)=>'<div class="round-stat"'+(title?' title="'+esc(title)+'"':'')+'><small>'+esc(label)+'</small><strong>'+esc(val)+'</strong></div>';
    const metric=(label,v)=>'<span>'+esc(label)+' <b>'+esc(v===null?'—':String(v))+'</b></span>';
    return '<article class="round-lane" data-side="'+side+'">'+
@@ -100,7 +127,9 @@
      '<div class="round-stat wide" title="'+esc(tokenTitle)+'"><small>输入 / 缓存 / 输出 Token</small><strong>'+esc(tin===null?'—':fmtTok(tin))+' / '+esc(cached===null?'—':fmtTok(cached))+' / '+esc(tout===null?'—':fmtTok(tout))+'</strong></div>'+
      stat('证据截断',trunc===null?'—':fmtNum(trunc))+
     '</div>'+
-    '<div class="round-evidence">'+metric('ERC',nonNeg(s.erc))+metric('DRC',nonNeg(s.drc))+metric('未连接',nonNeg(s.open))+metric('图板差异',nonNeg(s.parity))+'</div>'+
+    '<div class="round-evidence">'+metric('ERC',nonNeg(s.erc))+
+     '<button type="button" class="round-drc-btn" data-side="'+side+'" aria-controls="roundDrcPanel" aria-expanded="false" title="打开 '+side+' 组 DRC 诊断">DRC <b>'+esc(drcVal===null?'—':String(drcVal))+'</b></button>'+
+     metric('未连接',nonNeg(s.open))+metric('图板差异',nonNeg(s.parity))+'</div>'+
    '</article>';
   }).join('');
  }
@@ -111,7 +140,7 @@
   if(!(w>0&&h>0&&k>0&&ox!==null&&oy!==null))return null;
   const f=Array.isArray(meta.focus)&&meta.focus.length===4?meta.focus.map(num):null;
   if(!f||f.some(v=>v===null)||!(f[2]>0&&f[3]>0))return null;
-  return {w,h,focus:f};
+  return {w,h,k,ox,oy,focus:f};
  }
 
  function renderPreviews(){
@@ -122,13 +151,13 @@
    const pv=s.previews&&typeof s.previews==='object'?s.previews:null;
    const p=pv&&pv[currentKind]&&typeof pv[currentKind]==='object'?pv[currentKind]:null;
    const available=!!(p&&p.available===true),meta=available?validMeta(p.meta):null;
-   const st={seq:++previewSeq,z:1,px:0,py:0,focus:true,loaded:false,meta};
+   const st={seq:++previewSeq,z:1,px:0,py:0,focus:true,loaded:false,meta,side,index:i,available};
    views[i]=st;
    const kindLabel=currentKind==='sch'?'原理图':'PCB',model=modelName(s),effort=typeof s.effort==='string'&&s.effort?s.effort:'—';
    const card=document.createElement('article');
    card.className='round-viewer';card.dataset.side=side;
    card.innerHTML='<div class="round-viewer-head"><div class="round-viewer-title"><span class="lane-tag '+side.toLowerCase()+'">'+side+'</span><b>'+esc(model)+'</b><span class="round-effort">'+esc(effort)+'</span></div>'+
-    '<div class="round-viewer-tools"'+(available?'':' hidden')+'><button type="button" data-act="focus" hidden title="切换板框聚焦/完整画布">完整画布</button><button type="button" data-act="out" title="缩小" aria-label="缩小">−</button><button type="button" data-act="fit" title="适应视图" aria-label="适应视图">适应</button><button type="button" data-act="in" title="放大" aria-label="放大">+</button><span class="round-zoom-val" aria-live="polite">100%</span></div></div>'+
+    '<div class="round-viewer-tools"'+(available?'':' hidden')+'><button type="button" data-act="drc-return" hidden title="返回 DRC 问题（Alt+R）" aria-keyshortcuts="Alt+R">返回问题</button><button type="button" data-act="focus" hidden title="切换板框聚焦/完整画布">完整画布</button><button type="button" data-act="out" title="缩小" aria-label="缩小">−</button><button type="button" data-act="fit" title="适应视图" aria-label="适应视图">适应</button><button type="button" data-act="in" title="放大" aria-label="放大">+</button><span class="round-zoom-val" aria-live="polite">100%</span></div></div>'+
     '<div class="round-viewport" tabindex="0" role="region" aria-label="'+side+' 组'+kindLabel+'预览"></div>';
    const viewport=card.querySelector('.round-viewport'),tools=card.querySelector('.round-viewer-tools'),focusBtn=card.querySelector('[data-act="focus"]');
    if(!available){
@@ -137,30 +166,55 @@
    }
    const world=document.createElement('div');world.className='round-world';world.hidden=true;
    const img=document.createElement('img');img.className='round-preview-img';img.alt=side+' 组'+kindLabel+'预览';img.draggable=false;
+   const pinsSvg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+   pinsSvg.setAttribute('class','round-drc-pins');pinsSvg.setAttribute('aria-hidden','true');
    const placeholder=document.createElement('div');placeholder.className='round-placeholder';placeholder.textContent='正在加载'+kindLabel+'预览…';
-   world.append(img);viewport.append(placeholder,world);
+   world.append(img,pinsSvg);viewport.append(placeholder,world);
+   let resolveReady;
+   st.ready=new Promise(resolve=>{resolveReady=resolve;});
+   st.img=img;st.world=world;st.pinsSvg=pinsSvg;st.card=card;st.viewport=viewport;
    const hasFocus=!!(meta&&(meta.focus[2]<meta.w-0.5||meta.focus[3]<meta.h-0.5));
    focusBtn.hidden=!hasFocus;if(hasFocus)focusBtn.setAttribute('aria-pressed','true');
    const zoomLabel=tools.querySelector('.round-zoom-val');
+   const renderDrcPin=()=>{
+    const retBtn=st.card?.querySelector('button[data-act="drc-return"]');
+    if(retBtn)retBtn.hidden=!st.drcPoint;
+    pinsSvg.replaceChildren();
+    const p=st.drcPoint;if(!p||!st.loaded||views[i]!==st)return;
+    const w=st.meta?.w||img.naturalWidth||1600,h=st.meta?.h||img.naturalHeight||1120;
+    pinsSvg.setAttribute('viewBox','0 0 '+w+' '+h);
+    const S=Math.max(st.S||1,0.05),rad=12/S,ns='http://www.w3.org/2000/svg';
+    const g=document.createElementNS(ns,'g');
+    g.setAttribute('class','round-drc-pin'+(p.category==='unconnected'?' warn':''));
+    g.setAttribute('transform','translate('+p.px.toFixed(2)+' '+p.py.toFixed(2)+')');
+    const hit=document.createElementNS(ns,'circle');hit.setAttribute('class','round-drc-pin-hit');hit.setAttribute('r',(rad*1.55).toFixed(2));
+    const ring=document.createElementNS(ns,'circle');ring.setAttribute('class','round-drc-pin-ring');ring.setAttribute('r',rad.toFixed(2));
+    const cross=document.createElementNS(ns,'path');const arm=(rad*0.55).toFixed(2);
+    cross.setAttribute('class','round-drc-pin-cross');cross.setAttribute('d','M -'+arm+' 0 H '+arm+' M 0 -'+arm+' V '+arm);
+    g.append(hit,ring,cross);pinsSvg.append(g);
+   };
+   st.renderDrcPin=renderDrcPin;
    const layout=()=>{
     if(views[i]!==st||!st.loaded||!card.isConnected)return;
     const w=st.meta?.w||img.naturalWidth||1600,h=st.meta?.h||img.naturalHeight||1120;
     const r=st.focus&&st.meta?.focus?st.meta.focus:[0,0,w,h];
     const vw=viewport.clientWidth,vh=viewport.clientHeight;if(!vw||!vh)return;
-    const base=Math.min(vw/r[2],vh/r[3])*0.94,S=base*st.z;
+    const base=Math.min(vw/r[2],vh/r[3])*0.94,S=base*st.z;st.S=S;
     world.style.width=(w*S)+'px';world.style.height=(h*S)+'px';
     world.style.left=((vw-r[2]*S)/2-r[0]*S+st.px)+'px';
     world.style.top=((vh-r[3]*S)/2-r[1]*S+st.py)+'px';
     zoomLabel.textContent=Math.round(st.z*100)+'%';
+    renderDrcPin();
    };
    const reset=()=>{st.z=1;st.px=0;st.py=0;layout();};
    const zoomBy=f=>{st.z=Math.max(0.5,Math.min(6,st.z*f));layout();};
    st.layout=layout;
-   img.addEventListener('load',()=>{if(views[i]!==st)return;st.loaded=true;world.hidden=false;placeholder.hidden=true;layout();});
-   img.addEventListener('error',()=>{if(views[i]!==st)return;world.hidden=true;placeholder.hidden=false;placeholder.textContent='预览图加载失败';tools.hidden=true;});
+   img.addEventListener('load',()=>{if(views[i]!==st)return;st.loaded=true;world.hidden=false;placeholder.hidden=true;layout();resolveReady(true);});
+   img.addEventListener('error',()=>{if(views[i]!==st)return;world.hidden=true;placeholder.hidden=false;placeholder.textContent='预览图加载失败';tools.hidden=true;resolveReady(false);});
    tools.addEventListener('click',e=>{
     const b=e.target.closest('button[data-act]');if(!b)return;
     const act=b.dataset.act;
+    if(act==='drc-return'){returnToDrcIssue(side);return;}
     if(act==='in')zoomBy(1.25);
     else if(act==='out')zoomBy(0.8);
     else if(act==='fit')reset();
@@ -191,10 +245,139 @@
     if(e.key==='+'||e.key==='='){e.preventDefault();zoomBy(1.25);}
     else if(e.key==='-'){e.preventDefault();zoomBy(0.8);}
     else if(e.key==='0'){e.preventDefault();reset();}
+    else if(e.key==='ArrowLeft'){e.preventDefault();st.px+=40;layout();}
+    else if(e.key==='ArrowRight'){e.preventDefault();st.px-=40;layout();}
+    else if(e.key==='ArrowUp'){e.preventDefault();st.py+=40;layout();}
+    else if(e.key==='ArrowDown'){e.preventDefault();st.py-=40;layout();}
    });
    host.append(card);
    img.src='/rounds/'+encodeURIComponent(run)+'/previews/'+side+'/'+currentKind+'.png';
   });
+ }
+
+ function sideDrcSummary(side){
+  const st=drcState.sides[side],s=lanes['AB'.indexOf(side)]||{},recorded=nonNeg(s.drc);
+  if(st.status==='loading')return '正在读取 DRC 报告…';
+  if(st.status==='error')return '报告不可用';
+  if(st.status==='ok'){
+   const c=st.data.counts;
+   if(st.data.zero_issues)return '报告有效：真正零问题（0 条）';
+   return '共 '+c.total+' 条（错误 '+c.error+' · 警告 '+c.warning+' · 未连接 '+c.unconnected+' · 图板差异 '+c.parity+'）';
+  }
+  return '结果记录 DRC '+(recorded===null?'—':recorded)+' · 点击加载报告';
+ }
+
+ function renderDrcItem(side,it,reportData){
+  const card=el('article','drc-item');card.dataset.itemId=String(it.id||'');card.dataset.category=String(it.category||'');
+  const head=el('div','drc-item-head');
+  head.append(el('span','drc-badge '+String(it.category||''),DRC_CAT_LABEL[it.category]||'问题'));
+  head.append(el('strong','drc-item-type',it.type||'未指定类型'));
+  head.append(el('span','drc-item-index',(it.source||'')+'['+(Number.isInteger(it.index)?it.index:0)+']'));
+  const btn=el('button','drc-locate-btn','定位到 PCB');btn.type='button';
+  const cap=previewCapability(side);
+  let locText,canLocate=false;
+  if(!it.locatable)locText=backendLocateReason(it);
+  else if(!cap.available)locText='仅查看坐标：缺少 PCB 预览图';
+  else if(!cap.meta)locText='仅查看坐标：缺少坐标变换（.view.json）';
+  else{locText='可定位（'+fmtCoord(it.pos_mm?.x)+', '+fmtCoord(it.pos_mm?.y)+' mm）';canLocate=true;}
+  if(canLocate){btn.title='在 '+side+' 组 PCB 上高亮并居中';btn.addEventListener('click',()=>locateDrcItem(side,it));}
+  else{btn.disabled=true;btn.title=locText;}
+  head.append(btn);card.append(head);
+  card.append(el('p','drc-item-desc',it.description||'（无原始说明）'));
+  const meta=el('div','drc-item-meta');
+  const unit=typeof reportData.coordinate_units==='string'?reportData.coordinate_units:'';
+  const layer=el('span');layer.append(document.createTextNode('图层：'));layer.append(el('b','',it.layer||'—'));
+  const pos=el('span');pos.append(document.createTextNode('坐标：'));pos.append(el('b','',it.pos?fmtCoord(it.pos.x)+', '+fmtCoord(it.pos.y)+(unit?' '+unit:''):'缺少'));
+  const loc=el('span');loc.append(document.createTextNode('定位：'));loc.append(el('b','',locText));
+  meta.append(layer,pos,loc);card.append(meta);
+  const details=el('details','drc-evidence');details.append(el('summary','','展开原始证据'));
+  const body=el('div','drc-evidence-body');
+  body.append(el('div','drc-evidence-meta','原数组 '+it.source+'['+it.index+'] · 类别 '+(DRC_CAT_LABEL[it.category]||it.category||'—')+' · 严重度 '+(it.severity||'未提供')));
+  const evList=el('div','drc-evidence-items');
+  if(Array.isArray(it.items)&&it.items.length){
+   it.items.forEach(ev=>{
+    const row=el('div','drc-evidence-item');
+    row.append(el('code','','items['+ev.index+']'));
+    row.append(el('span','',ev.description||'（无说明）'));
+    row.append(el('span','',ev.pos?'pos '+fmtCoord(ev.pos.x)+', '+fmtCoord(ev.pos.y):'无 pos'));
+    row.append(el('code','',ev.uuid||'无 UUID'));
+    evList.append(row);
+   });
+  }else evList.append(el('span','muted','无关联对象证据'));
+  body.append(evList);
+  const raw=el('pre','drc-raw');raw.textContent=JSON.stringify(it.raw??{},null,2);body.append(raw);
+  details.append(body);card.append(details);
+  return card;
+ }
+
+ function renderDrcPanel(){
+  if(!drcState.open)return;
+  const sideCards=$('#drcSideCards');sideCards.replaceChildren();
+  ['A','B'].forEach(side=>{
+   const s=lanes['AB'.indexOf(side)]||{},st=drcState.sides[side];
+   const card=el('button','drc-side-card');card.type='button';card.dataset.side=side;
+   card.setAttribute('aria-pressed',String(drcState.activeSide===side));
+   const head=el('div','drc-side-head');head.append(el('span','lane-tag '+side.toLowerCase(),side));head.append(el('strong','',modelName(s)));
+   card.append(head);card.append(el('span','drc-side-summary',sideDrcSummary(side)));
+   card.addEventListener('click',()=>{
+    drcState.activeSide=side;drcState.locateSeq++;drcState.pendingLocate=false;drcState.activeLocate=null;
+    clearDrcPins();setLocateMessage('');renderDrcPanel();
+    if(st.status==='idle')loadDrc(side);
+   });
+   sideCards.append(card);
+  });
+  const table=$('#drcCompareTable');table.replaceChildren();
+  const thead=document.createElement('thead'),hr=document.createElement('tr');
+  ['指标','A 组','B 组'].forEach(t=>hr.append(el('th','',t)));thead.append(hr);table.append(thead);
+  const tbody=document.createElement('tbody');
+  [...DRC_CATS.filter(x=>x[0]!=='all'),['total','合计']].forEach(([cat,label])=>{
+   const tr=document.createElement('tr');tr.dataset.cat=cat;tr.append(el('td','',label));
+   ['A','B'].forEach(side=>{
+    const st=drcState.sides[side];let txt='未加载';
+    if(st.status==='loading')txt='…';
+    else if(st.status==='error')txt='不可用';
+    else if(st.status==='ok')txt=String(st.data.counts[cat]);
+    const td=el('td','',txt);td.dataset.side=side;td.dataset.cat=cat;tr.append(td);
+   });
+   tbody.append(tr);
+  });
+  table.append(tbody);
+  const side=drcState.activeSide,st=side?drcState.sides[side]:null,toolbar=$('#drcToolbar'),itemsHost=$('#drcItems');
+  const catBox=$('#drcCategoryFilters'),typeSel=$('#drcTypeFilter');
+  catBox.replaceChildren();typeSel.replaceChildren();itemsHost.replaceChildren();
+  if(!st)return;
+  if(st.status!=='ok'){
+   toolbar.hidden=true;
+   if(st.status==='loading')itemsHost.append(el('div','drc-state','正在读取 '+side+' 组 DRC 报告…'));
+   else if(st.status==='error'){
+    const box=el('div','drc-state drc-error','报告不可用：'+(st.error||'未知错误'));box.setAttribute('role','alert');itemsHost.append(box);
+   }else itemsHost.append(el('div','drc-state','点击席位卡片加载 DRC 报告。'));
+   return;
+  }
+  const data=st.data,counts=data.counts,allItems=Array.isArray(data.items)?data.items:[];
+  toolbar.hidden=false;
+  DRC_CATS.forEach(([cat,label])=>{
+   const n=cat==='all'?counts.total:counts[cat];
+   const b=el('button','',label+' '+n);b.type='button';b.dataset.category=cat;
+   b.setAttribute('aria-pressed',String(st.category===cat));
+   b.addEventListener('click',()=>{
+    st.category=cat;st.type='';renderDrcPanel();
+    const next=document.querySelector('#drcCategoryFilters button[data-category="'+cat+'"]');
+    if(next)next.focus({preventScroll:true});
+   });
+   catBox.append(b);
+  });
+  const byCat=allItems.filter(it=>st.category==='all'||it.category===st.category);
+  const keys=[];byCat.forEach(it=>{const k=drcTypeKey(it);if(!keys.includes(k))keys.push(k);});
+  if(st.type&&!keys.includes(st.type))st.type='';
+  const allOpt=el('option','','全部类型');allOpt.value='';typeSel.append(allOpt);
+  keys.forEach(k=>{const opt=el('option','',k==='e:'?'未指定类型':k.slice(2));opt.value=k;typeSel.append(opt);});
+  typeSel.value=st.type;
+  typeSel.onchange=()=>{st.type=typeSel.value;renderDrcPanel();const next=$('#drcTypeFilter');if(next)next.focus({preventScroll:true});};
+  const filtered=byCat.filter(it=>!st.type||drcTypeKey(it)===st.type);
+  if(data.zero_issues&&allItems.length===0){itemsHost.append(el('div','drc-state drc-zero','报告有效，未发现 DRC 问题（真正零问题）。'));return;}
+  if(!filtered.length){itemsHost.append(el('div','drc-state','当前筛选条件下没有问题；报告共 '+counts.total+' 条。'));return;}
+  filtered.forEach(it=>itemsHost.append(renderDrcItem(side,it,data)));
  }
 
  function renderScoreDetail(){
@@ -234,11 +417,135 @@
   }catch(e){section.hidden=true;}
  }
 
+ async function loadDrc(side){
+  const st=drcState.sides[side];if(!st||st.status==='loading')return;
+  const seq=++st.reqSeq;st.status='loading';st.error='';st.http=null;
+  if(drcState.open&&drcState.activeSide===side)renderDrcPanel();
+  try{
+   const r=await fetch('/rounds/'+encodeURIComponent(run)+'/'+side+'/drc',{cache:'no-store'});
+   let payload=null;try{payload=await r.json();}catch(_){}
+   if(seq!==st.reqSeq)return;
+   if(!r.ok){
+    st.status='error';st.http=r.status;
+    st.error=payload&&typeof payload.error==='string'&&payload.error?payload.error:('HTTP '+r.status);st.data=null;
+   }else if(!payload||typeof payload!=='object'||!payload.counts||!Array.isArray(payload.items)){
+    st.status='error';st.error='响应格式错误';st.data=null;
+   }else{
+    st.status='ok';st.data=payload;st.error='';st.category='all';st.type='';
+   }
+  }catch(e){
+   if(seq!==st.reqSeq)return;
+   st.status='error';st.error='网络异常';st.data=null;
+  }
+  if(drcState.open)renderDrcPanel();
+ }
+
+ function openDrc(side,trigger){
+  if(side!=='A'&&side!=='B')return;
+  drcState.open=true;drcState.activeSide=side;
+  if(trigger)drcState.returnFocus=trigger;
+  drcState.locateSeq++;drcState.pendingLocate=false;drcState.activeLocate=null;
+  clearDrcPins();setLocateMessage('');
+  const panel=$('#roundDrcPanel');panel.hidden=false;
+  document.querySelectorAll('button.round-drc-btn').forEach(b=>b.setAttribute('aria-expanded','true'));
+  renderDrcPanel();
+  if(drcState.sides[side].status==='idle')loadDrc(side);
+  panel.focus({preventScroll:true});panel.scrollIntoView({block:'start'});
+ }
+
+ function closeDrc(){
+  if(!drcState.open)return;
+  drcState.open=false;drcState.locateSeq++;drcState.pendingLocate=false;drcState.activeLocate=null;
+  clearDrcPins();setLocateMessage('');
+  $('#roundDrcPanel').hidden=true;
+  document.querySelectorAll('button.round-drc-btn').forEach(b=>b.setAttribute('aria-expanded','false'));
+  const target=drcState.returnFocus;drcState.returnFocus=null;
+  if(target&&target.isConnected)target.focus({preventScroll:true});
+ }
+
+ function setPreviewKind(kind,fromLocate=false){
+  kind=kind==='pcb'?'pcb':'sch';
+  if(kind===currentKind&&!fromLocate)return;
+  const wasPending=drcState.pendingLocate;
+  currentKind=kind;
+  document.querySelectorAll('#roundViewSwitch button').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.kind===kind)));
+  if(!fromLocate){
+   drcState.locateSeq++;drcState.pendingLocate=false;drcState.activeLocate=null;clearDrcPins();
+   if(drcState.open)setLocateMessage(wasPending?'定位已取消：视图已切换，未绘制标点。':'',wasPending?'warn':'');
+  }
+  renderPreviews();
+ }
+
+ async function locateDrcItem(side,item){
+  if(!item||item.locatable!==true){setLocateMessage(backendLocateReason(item),'warn');return;}
+  const seq=++drcState.locateSeq;
+  drcState.pendingLocate=true;drcState.activeLocate={side,itemId:item.id};
+  clearDrcPins();setLocateMessage('正在定位 '+side+' 组 '+item.id+'…');
+  if(currentKind!=='pcb')setPreviewKind('pcb',true);
+  const i='AB'.indexOf(side),st=views[i];
+  if(!st||!st.available){drcState.pendingLocate=false;setLocateMessage('缺少 PCB 预览图，无法定位。','warn');return;}
+  if(!st.meta){drcState.pendingLocate=false;setLocateMessage('缺少 PCB 坐标变换（.view.json），无法定位。','warn');return;}
+  const ok=await st.ready;
+  if(seq!==drcState.locateSeq||views[i]!==st||currentKind!=='pcb')return;
+  drcState.pendingLocate=false;
+  if(!ok){setLocateMessage('PCB 预览图加载失败，无法定位。','warn');return;}
+  if(st.img.naturalWidth!==st.meta.w||st.img.naturalHeight!==st.meta.h){
+   setLocateMessage('PCB 预览图尺寸与坐标变换不一致，已拒绝标点。','warn');return;
+  }
+  const x=num(item.pos_mm?.x),y=num(item.pos_mm?.y);
+  if(x===null||y===null){setLocateMessage(backendLocateReason(item),'warn');return;}
+  const px=x*st.meta.k+st.meta.ox,py=y*st.meta.k+st.meta.oy;
+  if(!Number.isFinite(px)||!Number.isFinite(py)||px<0||py<0||px>st.meta.w||py>st.meta.h){
+   setLocateMessage('问题坐标超出当前 PCB 预览范围，已拒绝标点。','warn');return;
+  }
+  st.drcPoint={px,py,category:item.category,itemId:item.id};
+  st.z=Math.max(st.z,2.4);st.layout();
+  const r=st.focus&&st.meta.focus?st.meta.focus:[0,0,st.meta.w,st.meta.h],S=st.S||1;
+  st.px=(r[0]+r[2]/2-px)*S;st.py=(r[1]+r[3]/2-py)*S;st.layout();
+  st.viewport.scrollIntoView({block:'center',inline:'nearest'});
+  st.viewport.focus({preventScroll:true});
+  setLocateMessage('已定位到 '+side+' 组 PCB：'+item.id+(item.type?' '+item.type:'')+'（'+fmtCoord(x)+', '+fmtCoord(y)+' mm）。','ok');
+ }
+
+ function returnToDrcIssue(side){
+  const loc=drcState.activeLocate;if(!loc||loc.side!==side)return;
+  drcState.open=true;drcState.activeSide=side;$('#roundDrcPanel').hidden=false;
+  document.querySelectorAll('button.round-drc-btn').forEach(b=>b.setAttribute('aria-expanded','true'));
+  const st=drcState.sides[side];
+  if(st.status==='ok'){
+   const item=(st.data.items||[]).find(it=>it.id===loc.itemId);
+   if(item){
+    if(st.category!=='all'&&st.category!==item.category)st.category='all';
+    if(st.type&&drcTypeKey(item)!==st.type)st.type='';
+   }
+  }
+  renderDrcPanel();
+  const row=[...document.querySelectorAll('#drcItems .drc-item')].find(x=>x.dataset.itemId===loc.itemId);
+  if(row){
+   row.scrollIntoView({block:'center'});
+   const btn=row.querySelector('.drc-locate-btn');
+   if(btn&&!btn.disabled)btn.focus({preventScroll:true});
+   else{row.tabIndex=-1;row.focus({preventScroll:true});}
+  }else{
+   const panel=$('#roundDrcPanel');panel.scrollIntoView({block:'start'});panel.focus({preventScroll:true});
+  }
+ }
+
  $('#roundViewSwitch').addEventListener('click',e=>{
   const b=e.target.closest('button[data-kind]');if(!b)return;
-  currentKind=b.dataset.kind==='pcb'?'pcb':'sch';
-  document.querySelectorAll('#roundViewSwitch button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
-  renderPreviews();
+  setPreviewKind(b.dataset.kind,false);
+ });
+ document.addEventListener('click',e=>{
+  const b=e.target.closest('button.round-drc-btn');if(b)openDrc(b.dataset.side,b);
+ });
+ $('#drcClose').addEventListener('click',closeDrc);
+ $('#roundDrcPanel').addEventListener('keydown',e=>{
+  if(e.key==='Escape'){e.preventDefault();closeDrc();}
+ });
+ document.addEventListener('keydown',e=>{
+  if(e.altKey&&!e.ctrlKey&&!e.metaKey&&e.key.toLowerCase()==='r'&&drcState.open&&drcState.activeLocate){
+   e.preventDefault();returnToDrcIssue(drcState.activeLocate.side);
+  }
  });
  window.addEventListener('resize',()=>views.forEach(st=>st?.layout?.()));
 
