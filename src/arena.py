@@ -568,11 +568,28 @@ def _audit_status(s,score):
     if st=='pending':return st
     return 'complete' if st=='complete' and _evidence_valid(s,score) else 'failed'
 
-def state_lane(s,pricing):
+def _load_preview_views(review):
+    out={}
+    if not review:return out
+    fin=lambda v:isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v)
+    for kind in ('sch','pcb'):
+        try:m=json.loads((Path(review)/f'{kind}.view.json').read_text('utf-8'))
+        except (OSError,ValueError):continue
+        if not isinstance(m,dict) or m.get('v')!=1 or m.get('kind')!=kind:continue
+        if not (fin(m.get('k')) and m['k']>0 and fin(m.get('ox')) and fin(m.get('oy'))):continue
+        if not (isinstance(m.get('w'),(int,float)) and m['w']>0 and isinstance(m.get('h'),(int,float)) and m['h']>0):continue
+        f=m.get('focus')
+        if isinstance(f,list) and len(f)==4 and all(fin(v) for v in f) and f[2]>0 and f[3]>0:out[kind]=m
+    return out
+
+def state_lane(s,pricing,review=None):
     t=token_info(s.get('usage'))
-    return dict(s,task_id=lane_task_id(s),limit=lane_limit(s),score=_clean_score(s.get('score')),audit_status=_audit_status(s,s.get('score')),tokens=t,
-                cost=lane_cost(s.get('model'),t,pricing),groups=groups_of(s.get('score_detail')),
-                score_version=_rule_ver(s,'score_version'),task_version=_rule_ver(s,'task_version'))
+    out=dict(s,task_id=lane_task_id(s),limit=lane_limit(s),score=_clean_score(s.get('score')),audit_status=_audit_status(s,s.get('score')),tokens=t,
+             cost=lane_cost(s.get('model'),t,pricing),groups=groups_of(s.get('score_detail')),
+             score_version=_rule_ver(s,'score_version'),task_version=_rule_ver(s,'task_version'))
+    views=_load_preview_views(review) if review else {}
+    if views:out['previews']=views
+    return out
 
 def history_lane(folder,side,s,pricing):
     try:sc,det=ensure_score(folder,side,s)
@@ -831,7 +848,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(data)
         if path=='/state':
             pricing=load_pricing()
-            views=[state_lane(s,pricing) for s in lanes]
+            views=[state_lane(s,pricing,(run_dir/(side+'-review')) if run_dir else None) for side,s in zip('AB',lanes)]
             meta=round_task(run_dir,lanes)
             return self.reply(json.dumps(dict(busy=busy,lanes=views,outcome=round_outcome(views) if run_dir and not busy else None,models=OPTIONS,
                                               pricing=pricing,run=run_dir.name if run_dir else '',limit=meta.get('limit',DEFAULT_LIMIT),task=meta,

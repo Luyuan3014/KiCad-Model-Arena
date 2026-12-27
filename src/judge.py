@@ -41,6 +41,33 @@ def check(root):
 def run(cli,folder,out,*args):
     subprocess.run([cli,*args[:-1],'-o',out,args[-1]],cwd=folder,capture_output=True,check=True,timeout=45,creationflags=subprocess.CREATE_NO_WINDOW)
 
+PT_PER_MM=72/25.4
+VIEW_VERSION=1
+
+def _page_bg(img):
+    w,h=img.size;pts=[]
+    for ox,oy in ((2,2),(w-8,2),(2,h-8),(w-8,h-8)):
+        for dx in (0,3):
+            for dy in (0,3):pts.append(img.getpixel((min(w-1,ox+dx),min(h-1,oy+dy))))
+    return tuple(sorted(p[i] for p in pts)[len(pts)//2] for i in range(3))
+
+def preview_view(kind,crop,scale,pix_x,pix_y,w,h,edge=None):
+    k=round(PT_PER_MM*scale,6)
+    ox,oy=round(-float(pix_x),3),round(-float(pix_y),3)
+    board=None;focus=[0,0,int(w),int(h)]
+    if kind=='pcb' and edge and len(edge)==4:
+        x0,y0,x1,y1=[float(v) for v in edge]
+        board=[round(v,4) for v in (x0,y0,x1,y1)]
+        m=6*k;cl=lambda v,hi:max(0.0,min(float(hi),v))
+        fx0,fx1=sorted((cl(x0*k+ox-m,w),cl(x1*k+ox+m,w)))
+        fy0,fy1=sorted((cl(y0*k+oy-m,h),cl(y1*k+oy+m,h)))
+        if fx1-fx0>=10 and fy1-fy0>=10:
+            focus=[round(v,2) for v in (fx0,fy0,fx1-fx0,fy1-fy0)]
+    return dict(v=VIEW_VERSION,kind=kind,w=int(w),h=int(h),k=k,ox=ox,oy=oy,
+                crop=[round(crop.x0,3),round(crop.y0,3),round(crop.x1,3),round(crop.y1,3)],
+                focus=focus,board=board,
+                layers=['sch'] if kind=='sch' else ['F.Cu','B.Cu','F.Silkscreen','Edge.Cuts'])
+
 def preview(cli,folder,review,kind,project='Chase'):
     pdf=review/(kind+'.pdf')
     if kind=='sch':
@@ -52,15 +79,25 @@ def preview(cli,folder,review,kind,project='Chase'):
         if page.rect.width>1500 or page.rect.height>1500:raise ValueError('纸张过大')
         pix=page.get_pixmap(matrix=fitz.Matrix(2,2),alpha=False)
         img=Image.frombytes('RGB',(pix.width,pix.height),pix.samples)
-        box=ImageChops.difference(img,Image.new('RGB',img.size,'white')).getbbox()
+        bg=_page_bg(img)
+        box=ImageChops.difference(img,Image.new('RGB',img.size,bg)).convert('L').point(lambda v:255 if v>14 else 0).getbbox()
         if not box:return False
         x,y,r,b=box
-        crop=fitz.Rect(max(0,x-24)/2,max(0,y-24)/2,(r+24)/2,(b+24)/2)
+        crop=fitz.Rect(max(page.rect.x0,x/2-12),max(page.rect.y0,y/2-12),min(page.rect.x1,r/2+12),min(page.rect.y1,b/2+12))
         scale=min(9,1600/max(crop.width,crop.height))
+        out=page.get_pixmap(matrix=fitz.Matrix(scale,scale),clip=crop,alpha=False)
+        edge=None
+        if kind=='pcb':
+            try:edge=_pcb_info(sexp((Path(folder)/f'{project}.kicad_pcb').read_text('utf-8')))['edge']
+            except Exception:edge=None
+        meta=preview_view(kind,crop,scale,out.x,out.y,out.width,out.height,edge)
         dest=review/(kind+'.png')
         tmp=review/(kind+'.part.png')
-        page.get_pixmap(matrix=fitz.Matrix(scale,scale),clip=crop,alpha=False).save(tmp)
+        out.save(tmp)
         tmp.replace(dest)
+        mtmp=review/(kind+'.view.json.part')
+        mtmp.write_text(json.dumps(meta,ensure_ascii=False),encoding='utf-8')
+        mtmp.replace(review/(kind+'.view.json'))
         return True
 
 def netlist(cli,folder,review,project='Chase'):
