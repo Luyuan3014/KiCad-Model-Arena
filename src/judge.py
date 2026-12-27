@@ -245,6 +245,24 @@ def _num_clean(v):
     v=round(float(v),2)
     return int(v) if v.is_integer() else v
 
+def routing_quality(items,review,state):
+    """Keep V1 historical scores reproducible. New modes require independent DRC evidence."""
+    if state.get('mode','legacy')=='legacy':return
+    try:
+        violations=json.loads((Path(review)/'drc.json').read_bytes())['violations']
+        errors=[v['type'] for v in violations if v['severity']!='warning']
+        fatal=sum(t in ('shorting_items','tracks_crossing','copper_edge_clearance','copper_outside_board') for t in errors)
+        if not errors:return
+        note=f'DRC 错误 {len(errors)} 项，其中短路、交叉或越界 {fatal} 项'
+        penalty=4 if fatal else min(4,len(errors))
+    except (OSError,ValueError,TypeError,KeyError):
+        note='缺少有效 DRC 证据'
+        penalty=4
+    for item in items:
+        if item['group']=='PCB' and item['name'] in ('走线与线宽','全部布通'):
+            got=max(0,item['got']-penalty) if item['name']=='走线与线宽' else 0
+            item.update(got=got,ok=False,note=item['note']+'，'+note)
+
 def score(folder,review,state,project='Chase'):
     folder,review=Path(folder),Path(review)
     sch=pcb=net_root=None
@@ -374,4 +392,5 @@ def score(folder,review,state,project='Chase'):
     add('验证','图板一致',4 if (par_n==0 and fp_n==20 and parts_n==20) else 0,4,
         f"图板差异 {par_n if par_n is not None else '—'}，原理图/PCB 数量 {parts_n}/{fp_n if fp_n is not None else '—'}")
 
+    routing_quality(items,review,state)
     return _num_clean(sum(i['got'] for i in items)),items

@@ -1,8 +1,8 @@
 """Dedicated V1 circuit judges for LED indicator and 555 single-LED tasks, sharing judge.py parsers."""
 from collections import Counter
 from pathlib import Path
-import json, math, re
-from judge import ET, GROUP_MAX, run, sexp, _sch_info, _pcb_info, _num_clean, footprint_ok, preview as _preview
+import json, math, re, subprocess, sys
+from judge import ET, GROUP_MAX, run, sexp, _sch_info, _pcb_info, _num_clean, footprint_ok, routing_quality, preview as _preview
 
 
 def _spec(project, values, nonpolar, net_groups, flow, min_wires, min_wlen, min_tracks, min_silk):
@@ -57,6 +57,12 @@ class CircuitJudge:
     def __init__(self, spec):
         self.spec = spec
 
+    def component_ok(self, ref, value, fp):
+        return self.value_ok(ref, value) and footprint_ok(ref, fp)
+
+    def value_ok(self, ref, value):
+        return value == self.spec['values'][ref]
+
     def check(self, root):
         spec = self.spec
         values = spec['values']
@@ -68,7 +74,7 @@ class CircuitJudge:
             ref = c.get('ref') or ''
             bom[ref] = c.findtext('value') or ''
             fps[ref] = (c.findtext('footprint') or '').strip()
-        values_ok = sum(bom.get(r) == v for r, v in values.items())
+        values_ok = sum(self.value_ok(r, bom.get(r, '')) for r in values)
         groups, pins = Counter(), Counter()
         for net in root.findall('nets/net'):
             g = []
@@ -81,11 +87,12 @@ class CircuitJudge:
                 g.append(ref if ref in spec['nonpolar'] else f'{ref}.{pin}')
             if g:
                 groups[tuple(sorted(g))] += 1
-        wiring = pins == spec['pins'] and groups == spec['expected']
-        bom_ok = (len(parts) == len(values) and set(bom) == set(values) and values_ok == len(values)
-                  and all(fps.get(r) and footprint_ok(r, fps[r]) for r in values))
-        missing = [' '.join(g) for g in (spec['expected'] - groups).elements()]
-        return dict(parts=len(parts), values=values_ok, nets=(spec['expected'] & groups).total(),
+        expected = max(spec.get('topologies', [spec['expected']]), key=lambda e: (e & groups).total())
+        wiring = pins == spec['pins'] and groups == expected
+        bom_ok = (len(parts) == len(values) and set(bom) == set(values)
+                  and all(fps.get(r) and self.component_ok(r, bom[r], fps[r]) for r in values))
+        missing = [' '.join(g) for g in (expected - groups).elements()]
+        return dict(parts=len(parts), values=values_ok, nets=(expected & groups).total(),
                     wiring=wiring, bom=bom_ok, missing=missing)
 
     def preview(self, cli, folder, review, kind, project=None):
@@ -226,15 +233,16 @@ class CircuitJudge:
                 net_bom[c.get('ref')] = (c.findtext('value') or '', (c.findtext('footprint') or '').strip())
         syms = sch['syms'] if sch else {}
         ok_cnt = 0
-        for ref, val in values.items():
+        for ref in values:
             v, fp = net_bom.get(ref, (syms.get(ref, {}).get('value', ''), syms.get(ref, {}).get('fp', '')))
-            if v == val and fp and footprint_ok(ref, fp):
+            if fp and self.component_ok(ref, v, fp):
                 ok_cnt += 1
-        add('元件与封装', '型号与封装', 8 * ok_cnt / n, 8, f'Value 与封装同时正确 {ok_cnt}/{n} 件')
+        add('元件与封装', '型号与封装', 8 * ok_cnt / n, 8, f'Value 与封装同时正确 {ok_cnt}/{n} 件' + r.get('operating_note', '') + state.get('spice_note', ''))
 
         # 原理图可读性 /20 (4 × 5)
         flow_sch = all(rf in syms and syms[rf]['pos'] for rf in spec['flow']) and self._x_flow_ok({rf: syms[rf]['pos'] for rf in spec['flow']})
-        add('原理图可读性', '信号流向', 5 if flow_sch else 0, 5, '主链路从左到右：' + ' → '.join(spec['flow']) if flow_sch else '主链路 x 顺序不符：' + ' → '.join(spec['flow']))
+        order = spec.get('layout_note') or ' → '.join(spec['flow'])
+        add('原理图可读性', '信号流向', 5 if flow_sch else 0, 5, ('位置达标，' if flow_sch else '位置不符，') + order)
         sch_pos = [syms[rf]['pos'] for rf in refs if rf in syms and syms[rf]['pos']]
         sch_sp = len(sch_pos) == n and self._min_dist_ok(sch_pos, 8)
         add('原理图可读性', '间距与分区', 5 if sch_sp else 0, 5, f'全部 {n} 件在位且原点两两间距 ≥8 mm' if sch_sp else '器件缺失或原理图间距不足 8 mm')
@@ -275,9 +283,90 @@ class CircuitJudge:
         add('验证', '图板一致', 4 if (par_n is not None and par_n == 0 and net_parts == n and fp_n == n and len(fp_pos) == n and sch_ok) else 0, 4,
             f"图板差异 {par_n if par_n is not None else '—'}（需 0），网表/PCB 数量 {net_parts}/{fp_n}")
 
+        routing_quality(items, review, state)
         assert {g: sum(i['max'] for i in items if i['group'] == g) for g in GROUP_MAX} == GROUP_MAX
         return _num_clean(sum(i['got'] for i in items)), items
 
 
 INDICATOR = CircuitJudge(INDICATOR_SPEC)
 TIMER = CircuitJudge(TIMER_SPEC)
+
+
+def resistance(value):
+    text = value.strip().lower().removesuffix('ω')
+    m = re.fullmatch(r'(\d+(?:\.\d+)?)([rk]?)', text)
+    if m:
+        ohms = float(m[1]) * (1000 if m[2] == 'k' else 1)
+    elif m := re.fullmatch(r'(\d+)k(\d+)', text):
+        ohms = float(m[1] + '.' + m[2]) * 1000
+    else:
+        return None
+    return ohms if 1 <= ohms <= 1e6 else None
+
+
+def led_current_range(value):
+    """Worst-case mA for a series LED with a 1% resistor, fixed Vf at each corner."""
+    ohms = resistance(value)
+    if ohms is None:
+        return None
+    return (4.75 - 2.2) * 1000 / (ohms * 1.01), (5.25 - 1.8) * 1000 / (ohms * .99)
+
+
+class OpenLedJudge(CircuitJudge):
+    def audit(self, cli, folder, review, state, project=None):
+        super().audit(cli, folder, review, state, project)
+        if not state['wiring']:
+            return
+        value = ET.parse(Path(review)/'netlist.xml').findtext("components/comp[@ref='R1']/value") or ''
+        limits = led_current_range(value)
+        if not limits:
+            return
+        dll = Path(cli).with_name('ngspice.dll')
+        state['spice_note'] = '，仅公式验算（ngspice 不可用）'
+        if not dll.is_file():
+            return
+        try:
+            cmd = [sys.executable, '-I', Path(__file__).with_name('led_spice.py'), dll, str(resistance(value))]
+            data = subprocess.run(cmd, check=True, capture_output=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+            currents = json.loads(data.stdout)
+            agree = len(currents) == 2 and all(math.isclose(a,b,rel_tol=1e-5) for a,b in zip(currents, limits))
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+            state['spice_note'] = '，仅公式验算（ngspice 运行失败）'
+            return
+        state['spice_mA'] = currents
+        if not agree:
+            state['passed'] = False
+            raise RuntimeError('ngspice and calculated current disagree')
+        state['spice_note'] = '，ngspice 固定压降模型双工况复核一致'
+
+    def value_ok(self, ref, value):
+        if ref != 'R1':
+            return super().value_ok(ref, value)
+        limits = led_current_range(value)
+        return bool(limits and limits[0] >= 2 and limits[1] <= 4)
+
+    def component_ok(self, ref, value, fp):
+        patterns = {'J1': r'Connector_PinHeader_2\.54mm:PinHeader_1x02_P2\.54mm_Vertical',
+                    'R1': r'Resistor_SMD:R_(?:0603_1608|0805_2012|1206_3216)Metric',
+                    'D1': r'LED_THT:LED_D[35]\.0mm'}
+        return self.value_ok(ref, value) and bool(re.fullmatch(patterns[ref], fp))
+
+    def _x_flow_ok(self, pos_of):
+        x1, x2 = sorted([pos_of['R1'][0], pos_of['D1'][0]])
+        return pos_of['J1'][0] < x1 < x2
+
+    def check(self, root):
+        result = super().check(root)
+        if root is None:
+            return result
+        limits = led_current_range(root.findtext("components/comp[@ref='R1']/value") or '')
+        if limits and result['wiring']:
+            result['operating_note'] = f'，最坏工况 {limits[0]:.3f}～{limits[1]:.3f} mA（要求 2～4 mA）'
+        else:
+            result['operating_note'] = '，回路或阻值无效，无法验证电流'
+        return result
+
+
+OPEN_LED = OpenLedJudge(dict(INDICATOR_SPEC, layout_note='J1 最左，R1 和 D1 横坐标互异', topologies=[
+    INDICATOR_SPEC['expected'], Counter([('D1.2', 'J1.1'), ('D1.1', 'R1'), ('J1.2', 'R1')])
+]))

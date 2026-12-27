@@ -12,7 +12,8 @@ PROJECT_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
 DEFAULT_JUDGE_KEY = 'led_chaser_v1'
 JUDGES = {DEFAULT_JUDGE_KEY: judge,
           'led_indicator_v1': judge_circuit.INDICATOR,
-          'timer_led_v1': judge_circuit.TIMER}
+          'timer_led_v1': judge_circuit.TIMER,
+          'open_led_v1': judge_circuit.OPEN_LED}
 PUBLIC_FIELDS = ('id','title','summary','difficulty','level','limit','parts','nets','version','task_version','score_version','project')
 TRIO_EXTS = ('pro','sch','pcb')
 
@@ -27,6 +28,12 @@ DEFINITIONS = (
     dict(id='timer-led', difficulty='简单', level='L2', limit=1500, parts=9, nets=7,
          version=1, score_version=1, project='Timer', judge='timer_led_v1',
          meta='timer-led/task.json', brief='timer-led/brief.txt', starter='timer-led/Starter'),
+    dict(id='repair-led', difficulty='简单', level='L2', limit=900, parts=3, nets=3,
+         version=1, score_version=1, project='Indicator', judge='led_indicator_v1',
+         meta='repair-led/task.json', brief='repair-led/brief.txt', starter='repair-led/Starter'),
+    dict(id='open-led', difficulty='简单', level='L2', limit=1200, parts=3, nets=3,
+         version=1, score_version=1, project='Indicator', judge='open_led_v1',
+         meta='open-led/task.json', brief='open-led/brief.txt', starter='led-indicator/Starter'),
 )
 
 
