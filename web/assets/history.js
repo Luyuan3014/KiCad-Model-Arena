@@ -29,7 +29,7 @@ function syncHistoryView(){
  if(IS_RECORDS)$('#viewLeaderboardLink').removeAttribute('aria-current');else $('#viewLeaderboardLink').setAttribute('aria-current','page');
 }
 
-const taskCell=(title,tid,tv,diff,lv)=>'<td class="wrap" style="min-width:130px"><b>'+esc(title||tid)+'</b><br><small class="muted">v'+esc(tv)+' · '+esc(diff||'—')+(lv?' '+esc(lv):'')+'</small></td>';
+const taskCell=(title,tid,tv,diff,lv,sv)=>'<td class="wrap" style="min-width:130px"><b>'+esc(title||tid)+'</b><br><small class="muted">v'+esc(tv)+' · '+esc(diff||'—')+(lv?' '+esc(lv):'')+(sv!==undefined&&sv!==null?' · 评分 v'+esc(sv):'')+'</small></td>';
 function syncHistoryFilters(){
  const tSel=$('#histTaskFilter'),dSel=$('#histDiffFilter'),mSel=$('#histModeFilter'),tv=tSel.value,dv=dSel.value,mv=mSel.value;
  const seenT=new Map();
@@ -76,7 +76,7 @@ function renderHistory(){
    const winTitle='出场 '+s.rounds+' 次，正式对局 '+(s.wins+s.losses+s.draws)+' 次';
    const medTitle='仅统计通过作品：n='+s.passes+'，均分 '+s.avg_score+'，最高 '+s.best_score;
    const rateTitle='通过率 = '+s.passes+' / '+s.valid_lanes+'（正常交卷且复核完整的席位，含双失败与镜像）';
-   return '<tr>'+taskCell(s.task_title,s.task_id,s.task_version,s.task_difficulty,s.task_level)+
+   return '<tr data-score-version="'+esc(s.score_version??1)+'">'+taskCell(s.task_title,s.task_id,s.task_version,s.task_difficulty,s.task_level,s.score_version??1)+
      '<td class="wrap"><b>'+esc(s.name)+'</b> <span class="effort-tag">'+esc(s.effort)+'</span> <span class="pill mut">'+esc(modeLabel(s.mode))+'</span><br><code style="font-size:10.5px">'+esc(s.model)+'</code></td>'+
     '<td title="'+winTitle+'"><b class="mono">'+s.wins+'-'+s.losses+'-'+s.draws+'</b><br><small class="muted">出场 '+s.rounds+' · 有效 '+s.valid_lanes+'</small></td>'+
     '<td title="'+winTitle+'">'+pct(s.win_rate)+'</td>'+
@@ -99,7 +99,7 @@ function renderHistory(){
    const label=id.length>=15?id.slice(0,4)+'-'+id.slice(4,6)+'-'+id.slice(6,8)+' '+id.slice(9,11)+':'+id.slice(11,13)+':'+id.slice(13,15):id;
    const wtxt=r.winner==='A'?'A 胜':r.winner==='B'?'B 胜':r.winner==='tie'?'平局':'—';
    const ttip=t=>t?('输入 '+t.input.toLocaleString()+' / 输出 '+t.output.toLocaleString()):'无 Token 上报';
-    return '<tr><td title="'+esc(id)+'" class="mono" style="font-size:11.5px">'+esc(label)+'<br><small class="muted">'+esc(modeLabel(r.mode===undefined?'legacy':r.mode))+(r.series&&r.series.total>1?' · 第'+r.series.index+'/'+r.series.total+'轮':'')+'</small></td>'+taskCell(r.task_title,r.task_id,r.task_version,r.task_difficulty,r.task_level)+lcell(a,'A')+lcell(b,'B')+
+    return '<tr data-score-version="'+esc(a.score_version??1)+'"><td title="'+esc(id)+'" class="mono" style="font-size:11.5px">'+esc(label)+'<br><small class="muted">'+esc(modeLabel(r.mode===undefined?'legacy':r.mode))+(r.series&&r.series.total>1?' · 第'+r.series.index+'/'+r.series.total+'轮':'')+'</small></td>'+taskCell(r.task_title,r.task_id,r.task_version,r.task_difficulty,r.task_level,a.score_version??1)+lcell(a,'A')+lcell(b,'B')+
     '<td style="min-width:130px" title="'+esc(r.note)+'"><b>'+wtxt+'</b> <span class="pill '+(r.counted?'ok':'mut')+'">'+(r.counted?'计入战绩':'不计战绩')+'</span><span class="note-ellipsis">'+esc(r.note)+'</span>'+(r.legacy?'<small class="muted" style="font-size:10px">按新版规则复盘</small>':'')+'</td>'+
     '<td><div title="'+esc(ttip(a.tokens))+'">A <b class="mono">'+fmtTok(a.tokens?.total)+'</b></div><div title="'+esc(ttip(b.tokens))+'">B <b class="mono">'+fmtTok(b.tokens?.total)+'</b></div></td>'+
     '<td><div>A '+costHtml(a.cost,a.tokens,cur)+'</div><div>B '+costHtml(b.cost,b.tokens,cur)+'</div></td>'+

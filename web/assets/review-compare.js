@@ -1,6 +1,20 @@
 (function(){
  const {esc,icon,minsec,fmtTok}=window.Platform;
  const GROUPS=['电路连接','元件与封装','原理图可读性','PCB','验证'];
+ const GROUPS_V2=['电路功能','元件与封装','原理图可读性','PCB 布局','PCB 布线','工程验证'];
+ function isV2Lanes(la,lb){
+  return !!(la&&la.score_version===2)||!!(lb&&lb.score_version===2)
+   ||!!(la&&!la.score_version&&la.groups&&'电路功能' in la.groups)
+   ||!!(lb&&!lb.score_version&&lb.groups&&'电路功能' in lb.groups);
+ }
+ function groupNamesFor(la,lb){
+  const base=(isV2Lanes(la,lb)?GROUPS_V2:GROUPS).slice(),extra=[];
+  for(const l of [la,lb]){
+   const g=l&&l.groups&&typeof l.groups==='object'?l.groups:{};
+   for(const k of Object.keys(g))if(!base.includes(k)&&!extra.includes(k))extra.push(k);
+  }
+  return base.concat(extra);
+ }
  const cache=new WeakMap();
 
  function num(v){return typeof v==='number'&&Number.isFinite(v)?v:null;}
@@ -49,7 +63,8 @@
   else if(o){formalText='正式判定：不计正式胜负';formalCls='pill mut';}
   const scoreLead=scoreDiff===null?'总分差：一方或双方分数缺失':scoreDiff===0?'双方总分相同':'分数较高：'+(scoreDiff>0?'A 组':'B 组')+(officialCounted?'':'（非正式胜方）');
 
-  const rows=GROUPS.map(name=>{
+  const isV2=isV2Lanes(la,lb),names=groupNamesFor(la,lb);
+  const rows=names.map(name=>{
    const ta=tuple(la?.groups?.[name]),tb=tuple(lb?.groups?.[name]);
    const a=la?.audit_status==='complete'?ta:{got:null,max:ta.max},b=lb?.audit_status==='complete'?tb:{got:null,max:tb.max};
    const diff=a.got!==null&&b.got!==null?cleanNum(a.got-b.got):null;
@@ -61,7 +76,7 @@
   if(maxIdx>=0&&maxAbs>0){
    highlightIdx=maxIdx;maxLabel=rows[maxIdx].name+'（'+signed(rows[maxIdx].diff)+' 分）';
    maxNote='按已有成对分项的 |A−B| 比较，差值方向见行内数值，不代表根因。';
-  }else if(maxIdx>=0){maxLabel='各项差值均为 0';maxNote='五类分项的成对差值绝对值均为 0。';}
+  }else if(maxIdx>=0){maxLabel='各项差值均为 0';maxNote=(isV2?'六项':'五类')+'分项的成对差值绝对值均为 0。';}
 
   const mrows=METRICS.map(m=>{
    const av=m.get(la),bv=m.get(lb),dv=av!==null&&bv!==null?cleanNum(av-bv):null;
@@ -105,7 +120,15 @@
   q('#compareScopeNote').textContent=m.scopeNote;
   q('#compareLaneLegend').innerHTML='<span class="legend-item"><b class="lane-tag a">A</b><span>'+esc(la.modelText)+'</span><small>'+esc(la.effort)+'</small></span><span class="legend-item"><b class="lane-tag b">B</b><span>'+esc(lb.modelText)+'</span><small>'+esc(lb.effort)+'</small></span>';
   q('#compareScoreDiff').textContent=m.scoreDiffText;
-  q('#compareScoreLead').textContent=m.scoreLead;
+  const isV2=isV2Lanes(state.lanes?.[0],state.lanes?.[1]),ra=scoreNum(state.lanes?.[0]?.raw_score),rb=scoreNum(state.lanes?.[1]?.raw_score);
+  q('#compareScoreLead').textContent=isV2?(m.scoreLead+' · 原始分 A '+plain(ra)+' / B '+plain(rb)):m.scoreLead;
+  const gt=q('#compareGroupsTable'),gtCard=gt&&gt.closest('.compare-table-card');
+  if(gtCard){
+   const h3=gtCard.querySelector('h3'),cap=gt.querySelector('caption');
+   if(h3)h3.textContent=isV2?'六项评分子项':'五类评分子项';
+   if(cap)cap.textContent=(isV2?'六项':'五类')+'评分子项双方得分与差值（A−B）';
+   gt.setAttribute('aria-label',(isV2?'六项':'五类')+'评分对比表，可横向滚动');
+  }
   const fv=q('#compareFormalVerdict');fv.textContent=m.formalText;fv.className=m.formalCls;
   q('#compareGateSummary').innerHTML=[la,lb].map(l=>'<div class="compare-gate-item"><div class="cg-top"><b class="lane-tag '+l.side.toLowerCase()+'">'+l.side+'</b><span class="gate-tag '+l.gateCls+'">'+icon(l.gateIcon,'width:13px;height:13px')+'<span>'+esc(l.gateText)+'</span></span></div><small>'+esc(l.status)+' · '+esc(l.modelText)+'</small></div>').join('');
   q('#compareMaxGroup').textContent=m.maxLabel;

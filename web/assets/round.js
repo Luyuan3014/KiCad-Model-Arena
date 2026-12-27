@@ -81,6 +81,8 @@
   if(task.difficulty)chips.push('<span class="round-chip">'+esc(task.difficulty)+(task.level?' · '+esc(task.level):'')+'</span>');
   const tv=nonNeg(task.task_version??task.version);
   if(tv!==null)chips.push('<span class="round-chip">题 v'+esc(tv)+'</span>');
+   const svChip=lanes[0]&&lanes[0].score_version!==undefined?lanes[0].score_version:task.score_version;
+   if(svChip!==undefined&&svChip!==null)chips.push('<span class="round-chip">评分 v'+esc(svChip)+'</span>');
   const limit=nonNeg(task.limit);
   if(limit!==null)chips.push('<span class="round-chip">限时 '+esc(minsec(limit))+'</span>');
   if(data.legacy||!data.snapshot)chips.push('<span class="round-chip legacy">旧版记录</span>');
@@ -120,7 +122,8 @@
    const calls=nonNeg(s.calls),sec=nonNeg(s.seconds),fail=nonNeg(s.tool_failures),trunc=nonNeg(s.truncated_evidence);
    const model=modelName(s),mid=typeof s.model==='string'?s.model:'',effort=typeof s.effort==='string'&&s.effort?s.effort:'—';
    const status=typeof s.status==='string'&&s.status?s.status:'—';
-   const drcVal=nonNeg(s.drc);
+   const drcVal=nonNeg(s.drc),rawV=num(s.raw_score);
+   const v2Meta=s.score_version===2?'<div class="round-v2-lane-meta muted" style="padding:4px 11px 8px;font-size:12px">评分 v2 · 原始分（六项合计） '+esc(rawV===null?'—':fmtNum(rawV))+' · 最终分 '+esc(score===null?'—':fmtNum(score))+'</div>':'';
    const stat=(label,val,title)=>'<div class="round-stat"'+(title?' title="'+esc(title)+'"':'')+'><small>'+esc(label)+'</small><strong>'+esc(val)+'</strong></div>';
    const metric=(label,v)=>'<span>'+esc(label)+' <b>'+esc(v===null?'—':String(v))+'</b></span>';
    return '<article class="round-lane" data-side="'+side+'">'+
@@ -138,7 +141,7 @@
     '</div>'+
     '<div class="round-evidence">'+metric('ERC',nonNeg(s.erc))+
      '<button type="button" class="round-drc-btn" data-side="'+side+'" aria-controls="roundDrcPanel" aria-expanded="false" title="打开 '+side+' 组 DRC 诊断">DRC <b>'+esc(drcVal===null?'—':String(drcVal))+'</b></button>'+
-     metric('未连接',nonNeg(s.open))+metric('图板差异',nonNeg(s.parity))+'</div>'+
+     metric('未连接',nonNeg(s.open))+metric('图板差异',nonNeg(s.parity))+'</div>'+v2Meta+
    '</article>';
   }).join('');
  }
@@ -260,6 +263,34 @@
   });
  }
 
+ function renderV2Extra(s){
+  const stLabel={pass:'通过',fail:'失败',unknown:'无法推断'};
+  const ulStyle='margin:4px 0;padding-left:18px',liStyle='margin-bottom:4px;overflow-wrap:anywhere';
+  const rawV=num(s.raw_score),scV=num(s.score);
+  const caps=Array.isArray(s.score_caps)?s.score_caps.filter(c=>c&&typeof c==='object'):[];
+  const capsItems=caps.length?caps.map(c=>{
+   const rs=Array.isArray(c.reasons)?c.reasons.join('；'):'';
+   const ev=Array.isArray(c.evidence)?c.evidence.slice(0,3).join('；'):'';
+   return '<li style="'+liStyle+'">上限 <b>'+esc(c.limit??'—')+'</b> 分（'+(c.effective?'实际生效':'同时触发未生效')+'）：'+esc(rs||'—')+(ev?'<br><small class="muted">证据：'+esc(ev)+'</small>':'')+'</li>';
+  }).join(''):'<li style="'+liStyle+'">未触发 49/59/79 分上限。</li>';
+  const pr=Array.isArray(s.passed_reasons)?s.passed_reasons.filter(x=>typeof x==='string'):[];
+  const prHtml=pr.length?'<ul style="'+ulStyle+'">'+pr.map(x=>'<li style="'+liStyle+'">'+esc(x)+'</li>').join('')+'</ul>'
+   :'<p class="muted" style="margin:4px 0">无（passed=true）。</p>';
+  const fc=Array.isArray(s.functional_checks)?s.functional_checks.filter(r=>r&&typeof r==='object'):[];
+  const cyc=fc.find(r=>r.rule==='five_step_cycle');
+  const cycHtml=cyc?('<p style="margin:4px 0;overflow-wrap:anywhere"><b>五拍循环结论</b>（'+esc(stLabel[cyc.status]||cyc.status||'—')+'）：'+esc(cyc.actual||'')+'</p>')
+   :'<p class="muted" style="margin:4px 0">无五拍循环推演记录。</p>';
+  const fcItems=fc.map(r=>'<li style="'+liStyle+'"><b>'+esc(r.name||r.rule||'')+'</b>［'+esc(stLabel[r.status]||r.status||'—')+'，满足='+esc(r.ok?'是':'否')+'］<br>期望：'+esc(r.expected||'')+'<br>实际：'+esc(r.actual||'')+'<br><small class="muted">影响：'+esc(r.impact||'')+'</small></li>').join('');
+  return '<div class="round-v2-extra" style="padding:4px 11px 10px;border-bottom:1px solid var(--line);font-size:12px;line-height:1.5">'
+   +'<div style="margin:4px 0 6px"><b>最终分</b> '+esc(scV===null?'—':fmtNum(scV))+' / 100 · <b>原始分（六项合计）</b> '+esc(rawV===null?'—':fmtNum(rawV))+' · 评分 v2</div>'
+   +'<div style="font-weight:600;margin-top:6px">封顶原因与实际上限</div><ul style="'+ulStyle+'">'+capsItems+'</ul>'
+   +'<div style="font-weight:600;margin-top:6px">未通过 / 未确认原因（passed_reasons）</div>'+prHtml
+   +'<div style="font-weight:600;margin-top:6px">五拍循环与引脚功能核对</div>'+cycHtml
+   +'<details class="round-func-list" open><summary>逐条引脚功能规则（'+fc.length+' 条，点击折叠）</summary><ul style="'+ulStyle+'">'+fcItems+'</ul></details>'
+   +'<div class="muted" style="margin-top:4px;font-size:11px">'+esc('仅验证指定电路的网表连接与逻辑推演，未进行 SPICE 仿真或实物验证')+'</div>'
+   +'</div>';
+ }
+
  function renderScoreDetail(){
   const cards=lanes.slice(0,2).map((l,i)=>{
    const side='AB'[i],s=l&&typeof l==='object'?l:{},model=modelName(s);
@@ -277,12 +308,10 @@
      return '<tr><td>'+esc(g||'—')+'</td><td>'+esc(n||'—')+'</td><td class="score">'+esc(sc)+'</td><td class="note">'+esc(note||'—')+'</td></tr>';
     }).join('')+'</tbody></table>';
    }
-   return '<article class="round-score-card" data-side="'+side+'"><h3><span class="lane-tag '+side.toLowerCase()+'">'+side+'</span><span>'+esc(model)+'</span><span class="round-effort">'+esc(effort)+'</span></h3>'+body+'</article>';
+   return '<article class="round-score-card" data-side="'+side+'"><h3><span class="lane-tag '+side.toLowerCase()+'">'+side+'</span><span>'+esc(model)+'</span><span class="round-effort">'+esc(effort)+'</span></h3>'+(s.score_version===2?renderV2Extra(s):'')+body+'</article>';
   }).join('');
   $('#roundScoreDetail').innerHTML='<div class="round-score-grid">'+cards+'</div>';
- }
-
- function renderBrief(){
+ }function renderBrief(){
   const brief=typeof data.brief==='string'?data.brief:'',sec=$('#roundBriefSection');
   if(!brief){sec.hidden=true;return;}
   sec.hidden=false;$('#roundBrief').textContent=brief;

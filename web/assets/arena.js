@@ -5,7 +5,7 @@ let selectedMode='standard', selectedRounds=1;
 const MODE_ORDER=['legacy','standard','full','engineer'];
 const MODE_LABELS={legacy:'传统模式',standard:'标准模式',full:'增强模式',engineer:'自主模式'};
 const BRIEF_HINT='点击「查看完整题面」预览题面';
-const GSHORT={'电路连接':'电路','元件与封装':'元件','原理图可读性':'原理图','PCB':'PCB','验证':'验证'};
+const GSHORT={'电路连接':'电路','元件与封装':'元件','原理图可读性':'原理图','PCB':'PCB','验证':'验证','电路功能':'功能','PCB 布局':'布局','PCB 布线':'布线','工程验证':'验证'};
 const hasScore=s=>s.score!==null&&s.score!==undefined;
 const auditDone=s=>s.audit_status==='complete';
 const gateLabel=s=>s.audit_status==='pending'?'复核未结束':'复核不完整';
@@ -1008,7 +1008,9 @@ async function loadReviewMeta(){
 
 function showScore(i){
  const s=state?.lanes?.[i];if(!s)return;
- $('#scoreTitle').textContent=('AB'[i])+' 组自动评分明细 · 总分 '+(s.score??'—')+' / 100';
+ const isV2=s.score_version===2;
+ const rawV=s.raw_score;
+ $('#scoreTitle').textContent=isV2?('AB'[i]+' 组自动评分明细 · 最终分 '+(s.score??'—')+' / 原始分 '+(rawV??'—')):('AB'[i]+' 组自动评分明细 · 总分 '+(s.score??'—')+' / 100');
  const det=s.score_detail||[];
  const order=Object.keys(s.groups||{}).length?Object.keys(s.groups):[...new Set(det.map(it=>it.group))];
  const groupHtml=order.map(g=>{
@@ -1027,9 +1029,34 @@ function showScore(i){
   const fullHtml=full.length?'<details class="full-items"><summary>'+(miss.length?'其余 '+full.length+' 项全部满分':'全部 '+full.length+' 项全部满分')+'</summary><div class="chips">'+full.map(it=>'<span>'+esc(it.name)+' '+it.got+'/'+it.max+'</span>').join('')+'</div></details>':'';
   return '<div class="score-group"><div class="score-group-head"><b>'+esc(g)+'</b><span>'+gotSum+' / '+maxSum+'</span></div><div class="stacked-bar">'+cells+'</div>'+missHtml+fullHtml+'</div>';
  }).join('');
- $('#scoreBody').innerHTML='<div class="score-hero"><span class="big">'+esc(s.score??'—')+'</span><div style="flex:1;min-width:200px"><div style="font-weight:600">'+esc(state.models?.[s.model]?.name||s.model)+' <span class="effort-tag">'+esc(s.effort)+'</span></div><div class="muted" style="font-size:12px;margin-top:4px">'+esc(s.status)+' · 自动规则评分</div></div>'+gateBadge(s,false)+'</div>'
+ let v2Boxes='';
+ if(isV2){
+  const ulStyle='margin:6px 0 2px;padding-left:18px',liStyle='margin-bottom:5px;overflow-wrap:anywhere';
+  const caps=Array.isArray(s.score_caps)?s.score_caps.filter(c=>c&&typeof c==='object'):[];
+  const capsHtml=caps.length?caps.map(c=>{
+   const rs=Array.isArray(c.reasons)?c.reasons.join('；'):'';
+   const ev=Array.isArray(c.evidence)?c.evidence.slice(0,2).join('；'):'';
+   return '<li style="'+liStyle+'">上限 <b>'+esc(c.limit??'—')+'</b> 分（'+(c.effective?'实际生效上限':'同时触发未生效')+'）：'+esc(rs)+(ev?'<br><small class="muted">证据：'+esc(ev)+'</small>':'')+'</li>';
+  }).join(''):'<li style="'+liStyle+'">未触发 49/59/79 分上限（上限分取原始分与各触发上限的最小值，不累加处罚）。</li>';
+  const pr=Array.isArray(s.passed_reasons)?s.passed_reasons.filter(x=>typeof x==='string'):[];
+  const prHtml=pr.length?'<ul style="'+ulStyle+'">'+pr.map(x=>'<li style="'+liStyle+'">'+esc(x)+'</li>').join('')+'</ul>'
+   :'<p class="muted" style="margin:4px 0">未通过原因：无（passed=true，硬门槛通过）。</p>';
+  const fc=Array.isArray(s.functional_checks)?s.functional_checks.filter(r=>r&&typeof r==='object'):[];
+  const cyc=fc.find(r=>r.rule==='five_step_cycle'),stLabel={pass:'通过',fail:'失败',unknown:'无法推断'};
+  const cycHtml=cyc?'<p style="margin:4px 0;overflow-wrap:anywhere"><b>五拍循环结论</b>（'+esc(stLabel[cyc.status]||cyc.status||'—')+'）：'+esc(cyc.actual||'')+'</p>':'<p class="muted">无五拍推演记录。</p>';
+  const fcItems=fc.map(r=>'<li style="'+liStyle+'"><b>'+esc(r.name||r.rule||'')+'</b>［'+esc(stLabel[r.status]||r.status||'—')+'，满足='+esc(r.ok?'是':'否')+'］：'+esc(r.expected||'')+'；实际：'+esc(r.actual||'')+'</li>').join('');
+  v2Boxes='<div class="rules v2-caps-box"><div style="font-weight:600">封顶原因与限制</div><ul style="'+ulStyle+'">'+capsHtml+'</ul></div>'
+   +'<div class="rules v2-reasons-box"><div style="font-weight:600">未通过 / 未确认原因（passed_reasons）</div>'+prHtml+'</div>'
+   +'<div class="rules v2-func-box"><div style="font-weight:600">五拍循环与功能核对说明</div>'+cycHtml+'<details open><summary>引脚功能规则明细（'+fc.length+' 条）</summary><ul style="'+ulStyle+'">'+fcItems+'</ul></details><p class="muted" style="font-size:11px">'+esc('仅验证指定电路的网表连接与逻辑推演，未进行 SPICE 仿真或实物验证')+'</p></div>';
+ }
+ const heroInfo='<div style="flex:1;min-width:200px"><div style="font-weight:600">'+esc(state.models?.[s.model]?.name||s.model)+' <span class="effort-tag">'+esc(s.effort)+'</span></div><div class="muted" style="font-size:12px;margin-top:4px">'+esc(s.status)+' · 自动规则评分'+(isV2?' · 评分 v2':'')+'</div>'+(isV2?'<div class="v2-score-meta" style="margin-top:4px;font-size:12px"><b>最终分</b> '+esc(s.score??'—')+' · <b>原始分（六项合计）</b> '+esc(rawV??'—')+'</div>':'')+'</div>';
+ const rulesBox=isV2
+  ?'<details class="rules"><summary>判分口径说明（评分 v2）</summary><p class="hist-note">六项合计为原始分（raw_score），最终分（score）取原始分与所有适用上限的最小值，不累加封顶处罚；passed 是独立硬门槛（含 V1 硬门槛、核心功能与五拍推演、规格封装、题面几何约束及无规则降级/新增豁免），分数不能替代硬门槛。可读性/布局为源文件几何与标注包围盒估算指标，存在近似局限。</p></details>'
+  :'<details class="rules"><summary>判分口径说明</summary><p class="hist-note">胜负按统一规则：双方通过才比总分；仅一方通过则通过方胜；双方均未通过不计正式胜负。可读性/布局分项是按源文件几何与标注包围盒自动判定的代理指标。</p></details>';
+ $('#scoreBody').innerHTML='<div class="score-hero"><span class="big">'+esc(s.score??'—')+'</span>'+heroInfo+gateBadge(s,false)+'</div>'
   +(groupHtml||'<p class="muted">尚未生成分项明细。</p>')
-  +'<details class="rules"><summary>判分口径说明</summary><p class="hist-note">胜负按统一规则：双方通过才比总分；仅一方通过则通过方胜；双方均未通过不计正式胜负。可读性/布局分项是按源文件几何与标注包围盒自动判定的代理指标。</p></details>';
+  +v2Boxes
+  +rulesBox;
  if(!$('#scoreModal').open)$('#scoreModal').showModal();
 }
 
