@@ -136,6 +136,21 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#historyTable tbody tr')).to_have_count(6)
                     expect(page.locator('.platform-nav a[data-nav="history"]')).to_have_attribute('aria-current', 'page')
 
+                    # Every round row has a read-only replay link; the route survives refresh and returns to the board.
+                    for rid, *_ in specs:
+                        expect(page.locator(f'#historyTable a[href="/rounds/{rid}"]')).to_have_text('复盘')
+                    page.locator(f'#historyTable a[href="/rounds/{specs[0][0]}"]').click()
+                    expect(page).to_have_url(base_url+'/rounds/'+specs[0][0])
+                    expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                    expect(page.locator('#roundTitle')).to_have_text(tasks.get_task(specs[0][1])['title'])
+                    page.reload(wait_until='domcontentloaded')
+                    expect(page).to_have_url(base_url+'/rounds/'+specs[0][0])
+                    expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                    page.locator('#roundLeaderboard').click()
+                    expect(page).to_have_url(base_url+'/leaderboard')
+                    expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                    expect(page.locator('#historyTable tbody tr')).to_have_count(6)
+
                     # Task and difficulty filters recompute leaderboard, rounds and summary over the same subset.
                     page.locator('#histTaskFilter').select_option('timer-led')
                     sub = [r for r in hist['rounds'] if r['task_id'] == 'timer-led']
