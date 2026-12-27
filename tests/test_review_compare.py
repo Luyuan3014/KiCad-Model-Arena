@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     # Setup pre-start first: comparison is hidden.
                     pre_state = state_fixture(base_state, lane(0, None, None, 'pending', '等待开赛', sch=0, pcb=0, seconds=0), lane(1, None, None, 'pending', '等待开赛', sch=0, pcb=0, seconds=0), None, run='')
                     current['state'] = pre_state
-                    page.goto(base_url + '/', wait_until='domcontentloaded')
+                    page.goto(base_url + '/arena', wait_until='domcontentloaded')
                     expect(page.locator('#phaseBadge')).to_have_text('赛前配置')
                     expect(page.locator('#reviewCompare')).to_be_hidden()
                     expect(page.locator('#compareJump')).to_be_hidden()

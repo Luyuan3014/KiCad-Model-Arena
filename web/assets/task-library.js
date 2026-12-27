@@ -90,9 +90,11 @@ function pollLibraryState(){
    const next=await r.json();
    if(libStopped)return;
    serverState=next;stateKnown=true;stateErr='';
+   if(window.Platform?.syncState)window.Platform.syncState(next,true,'');
   }catch(e){
    if(libStopped)return;
    stateKnown=true;stateErr=e?.message||'网络异常';
+   if(window.Platform?.syncState)window.Platform.syncState(null,false,stateErr);
   }finally{
    window.__libStateInFlight=0;
    if(!libStopped)syncSelectionUI();
@@ -139,7 +141,7 @@ $('#taskGrid').addEventListener('click',e=>{
  if(!btn||btn.disabled)return;
  const t=taskById(btn.dataset.selectTask);
  if(!t||selectionBlockReason()){syncSelectionUI();return;}
- const url='/?task_id='+encodeURIComponent(t.id);
+ const url='/arena?task_id='+encodeURIComponent(t.id)+'&new=1';
  stopLibraryPolling();btn.disabled=true;
  Promise.resolve(statePromise).catch(()=>{}).then(()=>{window.location.assign(url);});
 });

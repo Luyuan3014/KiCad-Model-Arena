@@ -98,7 +98,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.on('pageerror', lambda e: errors.append(str(e)))
                     page.on('request', lambda r: start_posts.append(r.post_data) if r.method == 'POST' and r.url.endswith('/start') else None)
 
-                    page.goto(base_url + '/', wait_until='domcontentloaded')
+                    page.goto(base_url + '/arena', wait_until='domcontentloaded')
                     # Fresh empty RUNS -> default led-chaser pre-start.
                     expect(page.locator('#taskTitle')).to_have_text('五灯流水板', timeout=8000)
                     tm0 = page.locator('#taskMeta').text_content()
@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#cards article .settings').nth(0)).to_be_visible()
                     assert page.locator('#cards article .settings-fold').nth(0).evaluate('el => el.open') is True
                     nav_hrefs = page.locator('.platform-nav a').evaluate_all('els => els.map(e => e.getAttribute("href"))')
-                    assert nav_hrefs == ['/', '/leaderboard', '/task-library'], nav_hrefs
+                    assert nav_hrefs == ['/', '/arena', '/task-library', '/leaderboard', '/history-records'], nav_hrefs
                     assert page.locator('.platform-nav a[data-nav="arena"]').get_attribute('aria-current') == 'page'
                     expect(page.locator('#cards article .view').nth(0)).to_be_hidden()
                     expect(page.locator('.stage-toolbar')).to_be_hidden()
@@ -155,14 +155,14 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
                     # Shared nav destinations are real pages/modals, not dead anchors.
                     page.locator('.platform-nav a[data-nav="history"]').click()
-                    expect(page).to_have_url(base_url + '/leaderboard')
+                    expect(page).to_have_url(base_url + '/history-records')
                     expect(page.locator('.platform-nav a[data-nav="history"]')).to_have_attribute('aria-current', 'page')
                     expect(page.locator('#historyTable')).to_be_visible()
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
-                    page.goto(base_url + '/', wait_until='domcontentloaded')
+                    page.goto(base_url + '/arena', wait_until='domcontentloaded')
                     expect(page.locator('#taskTitle')).to_have_text('五灯流水板')
                     page.goto(base_url + '/?taskPicker=1', wait_until='domcontentloaded')
-                    expect(page).to_have_url(base_url + '/')
+                    expect(page).to_have_url(base_url + '/arena?new=1')
                     expect(page.locator('#taskModal')).to_be_visible()
                     expect(page.locator('#taskModalTitle')).to_have_text('题库选题')
                     page.keyboard.press('Escape')
@@ -348,6 +348,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#nextConfig #go')).to_be_visible()
                     expect(page.locator('#leaderboardLink')).to_be_visible()
                     assert page.locator('#leaderboardLink').get_attribute('href') == '/leaderboard'
+                    assert page.locator('#historyRecordsLink').get_attribute('href') == '/history-records'
+                    assert page.locator('#roundReplay').get_attribute('href').startswith('/rounds/')
                     assert page.locator('#cards article .settings').nth(0).is_visible() is False
                     expect(page.locator('#verdictGates .gate-tag.ok')).to_have_count(2)
                     expect(page.locator('#autoReport')).to_be_visible(timeout=8000)
@@ -466,7 +468,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     fp_errors = []
                     fp.on('pageerror', lambda e: fp_errors.append(str(e)))
                     fp.goto(base_url + files_href, wait_until='domcontentloaded')
-                    assert fp.locator('.platform-nav a').count() == 3
+                    assert fp.locator('.platform-nav a').count() == 5
                     expect(fp.locator('h1')).to_contain_text('LED 指示板')
                     expect(fp.locator('#open')).to_be_visible()
                     expect(fp.locator('#copy')).to_be_visible()
@@ -474,7 +476,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     fp.locator('#copy').click()
                     expect(fp.locator('#notice')).not_to_contain_text('刷新本页可查看新文件')
                     fp.locator('.platform-nav a[data-nav="history"]').click()
-                    expect(fp).to_have_url(base_url + '/leaderboard')
+                    expect(fp).to_have_url(base_url + '/history-records')
                     expect(fp.locator('.platform-nav a[data-nav="history"]')).to_have_attribute('aria-current', 'page')
                     expect(fp.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
                     fp.goto(base_url + files_href, wait_until='domcontentloaded')
@@ -502,7 +504,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     xp.route('**/tasks', lambda r: json_route(r, [hostile_task]))
                     xp.route('**/state', lambda r: json_route(r, real_state))
                     xp.route('**/history', lambda r: json_route(r, {'rounds': []}))
-                    xp.goto(base_url + '/', wait_until='domcontentloaded')
+                    xp.goto(base_url + '/arena', wait_until='domcontentloaded')
                     expect(xp.locator('#taskTitle')).to_contain_text('<img', timeout=8000)
                     xp.locator('#taskPickBtn').click()
                     expect(xp.locator('#taskList')).to_contain_text('<script>')
@@ -524,7 +526,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     p1.on('request', lambda r: p1_posts.append(r.post_data) if r.method == 'POST' and r.url.endswith('/start') else None)
                     p1.route('**/history', stub_empty_history)
                     p1.route('**/tasks', lambda r: r.fulfill(status=503, body='题库不可用'))
-                    p1.goto(base_url + '/', wait_until='domcontentloaded')
+                    p1.goto(base_url + '/arena', wait_until='domcontentloaded')
                     expect(p1.locator('#taskErrRow')).to_be_visible(timeout=8000)
                     assert '题库加载失败' in p1.locator('#taskError').text_content()
                     expect(p1.locator('#go')).to_be_disabled()
@@ -544,7 +546,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     p2_posts = []
                     p2.on('request', lambda r: p2_posts.append(r.post_data) if r.method == 'POST' and r.url.endswith('/start') else None)
                     p2.route('**/state', lambda r: r.abort('failed'))
-                    p2.goto(base_url + '/', wait_until='domcontentloaded')
+                    p2.goto(base_url + '/arena', wait_until='domcontentloaded')
                     expect(p2.locator('#link')).to_have_text('服务未连接', timeout=8000)
                     expect(p2.locator('#taskErrRow')).to_be_visible()
                     expect(p2.locator('#go')).to_be_disabled()
@@ -561,7 +563,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     p3.on('pageerror', lambda e: p3_errors.append(str(e)))
                     p3.route('**/history', stub_empty_history)
                     p3.route('**/start', lambda r: r.fulfill(status=400, body='mock 非法赛题拒绝'))
-                    p3.goto(base_url + '/', wait_until='domcontentloaded')
+                    p3.goto(base_url + '/arena', wait_until='domcontentloaded')
                     expect(p3.locator('#go')).to_be_enabled(timeout=8000)
                     p3.locator('#go').click()
                     expect(p3.locator('#taskError')).to_contain_text('开赛被拒绝', timeout=5000)
@@ -591,7 +593,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     mp.route('**/start', start_route)
                     mp.route('**/stop', lambda r: r.fulfill(status=200, body='OK'))
                     mc.on('dialog', lambda d: d.accept())
-                    mp.goto(base_url + '/', wait_until='domcontentloaded')
+                    mp.goto(base_url + '/arena', wait_until='domcontentloaded')
                     expect(mp.locator('#runModeSelect')).to_have_value('standard', timeout=8000)
                     expect(mp.locator('#roundsPlan')).to_have_text('将启动 1 轮')
                     mp.locator('#runModeSelect').select_option('full')

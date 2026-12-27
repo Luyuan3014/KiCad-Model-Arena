@@ -1,5 +1,5 @@
 const {$,esc,icon,minsec,fmtTok,pct,post,costHtml}=window.Platform,cards=[],taskTopology=window.TaskTopology;
-let mode='sch',state,closed=false,pending=false,focusMode=true,showIssues=true,lastPhase=null,modalReadonly=false,historyData=null,reviewMetaRun=null;
+let mode='sch',state,closed=false,pending=false,focusMode=true,showIssues=true,lastPhase=null,modalReadonly=false,historyData=null,reviewMetaRun=null,forceSetup=false,cleanSetupView=false;
 let configuredRun, tasksList=[], tasksReady=false, connected=false, selectedTaskId=null, modalTaskId=null, taskErr='', connErr='', briefErr='', briefSeq=0, briefForId=null, detailForId=null;
 let selectedMode='standard', selectedRounds=1;
 const MODE_ORDER=['legacy','standard','full','engineer'];
@@ -38,7 +38,7 @@ function renderModeControls(){
  const ms=$('#runModeSelect'),rs=$('#repeatSelect');
  const activeMode=state?.busy?state.mode:selectedMode;
  const activeTask=state?.busy?state.task?.id:selectedTaskId;
- $('#modeScope').textContent=state?.run&&!state.busy?'下轮模式':'本轮模式';
+ $('#modeScope').textContent=state?.run&&!state.busy&&!forceSetup?'下轮模式':'本轮模式';
  $('#runConfigBar').hidden=!!state&&!state.modes;
  if(ms.options.length!==MODE_ORDER.length){
   ms.replaceChildren(...MODE_ORDER.map(m=>new Option(modeLabel(m),m)));
@@ -63,6 +63,7 @@ function renderModeControls(){
 const taskDiffText=t=>t?t.difficulty+(t.level?' '+t.level:''):'—';
 const taskTimeText=t=>t?minsec(t.limit):'—';
 function canStart(){return connected&&!!state?.modes&&tasksReady&&!pending&&!!selectedTaskId&&!!taskById(selectedTaskId)&&modeAllowed(selectedMode,selectedTaskId)&&[1,3,5].includes(selectedRounds);}
+function hasRunContext(){return !!state?.run&&!(forceSetup&&!state?.busy);}
 function syncErrors(){
  const parts=[connErr,taskErr].filter(Boolean);
  $('#taskErrRow').hidden=!parts.length;
@@ -214,7 +215,7 @@ function setEfforts(card,previous){
  select.value=option.efforts.includes(previous)?previous:option.default;
 }
 function choices(){return cards.map(card=>({model:card.querySelector('.model').value,effort:card.querySelector('.effort').value}));}
-function currentViewMeta(i){return state?.lanes?.[i]?.previews?.[mode]||null;}
+function currentViewMeta(i){return cleanSetupView?null:state?.lanes?.[i]?.previews?.[mode]||null;}
 function stageGeom(i){
  const meta=currentViewMeta(i),img=cards[i].querySelector('img');
  const w=meta?.w||img.naturalWidth||1600,h=meta?.h||img.naturalHeight||1120;
@@ -268,6 +269,10 @@ function parseIssues(data,m,meta){
 }
 
 async function syncIssues(i,force=false){
+ if(cleanSetupView){
+  laneUi[i].issueKey='';laneUi[i].issues=[];laneUi[i].sel=-1;laneUi[i].skipped=0;laneUi[i].loaded=false;
+  updateIssueUI(i);renderPins(i);renderIssuePop(i);return;
+ }
  const s=state?.lanes?.[i],meta=currentViewMeta(i);
  const key=s&&state?.run&&meta?`${state.run}|${i}|${mode}|${s[mode]||0}|${s.drc??''}|${s.erc??''}|${s.open??''}`:'';
  if(!force&&laneUi[i].issueKey===key)return;
@@ -404,6 +409,8 @@ function renderVerdict(busy,run,lanes){
 
 function renderReviewLinks(run){
  const item=run&&historyData?.rounds?.find(r=>r.run===run),base='/files/'+encodeURIComponent(run||'')+'/';
+ const replay=$('#roundReplay');
+ if(replay){replay.hidden=!run;if(run)replay.href='/rounds/'+encodeURIComponent(run);else replay.removeAttribute('href');}
  const auto=$('#autoReport'),manual=$('#manualReport');
  auto.hidden=!item;manual.hidden=!(item&&item.manual);
  if(item)auto.href=base+encodeURIComponent('自动评审.md');else auto.removeAttribute('href');
@@ -438,59 +445,75 @@ function render(){
  if(closed)return;
  if(!state){applyPhaseLayout('setup','');renderModeControls();$('#go').disabled=!canStart();renderPickerBar(taskById(selectedTaskId),null,false,false);$('#taskBar').hidden=true;return;}
  const {busy,lanes,run,models}=state;
- const phase=busy?'live':(run?'review':'setup');
+ const cleanSetup=!!forceSetup&&!busy;
+ const useRun=!!run&&!cleanSetup;
+ const showReview=useRun&&!busy;
+ cleanSetupView=!useRun;
+ const phase=busy?'live':(showReview?'review':'setup');
  const selTask=taskById(selectedTaskId),curTask=state.task||null;
- const viewTask=run?(curTask||selTask):(selTask||curTask);
- const limit=run?state.limit:(viewTask?.limit??state.limit);
- applyPhaseLayout(phase,run);
- renderPickerBar(selTask,curTask,run,busy);
+ const viewTask=useRun?(curTask||selTask):selTask;
+ const limit=useRun?state.limit:(viewTask?.limit??(run?2700:state.limit));
+ applyPhaseLayout(phase,useRun?run:'');
+ renderPickerBar(selTask,curTask,useRun?run:'',busy);
  renderModeControls();
  $('#taskBar').hidden=phase!=='review'||!selTask;
  $('#taskLabel').hidden=!viewTask?.title;
- $('#taskLabel').textContent=run?'本轮赛题':'本轮拟用题';
+ $('#taskLabel').textContent=useRun?'本轮赛题':'本轮拟用题';
  $('#taskTitle').textContent=viewTask?.title||'当前赛题';
  $('#taskSummary').textContent=viewTask?.summary||'点击「换题」选择赛题并查看完整题面';
  $('#setupSummary').textContent=viewTask?.summary||'';
   $('#taskMeta').innerHTML=viewTask
-   ?('<span class="sr-only">难度 </span><b>'+esc(viewTask.difficulty)+(viewTask.level?' '+esc(viewTask.level):'')+'</b><span class="meta-sep">·</span><span class="mi">'+icon('clock')+'</span><span class="sr-only">限时 </span><span class="mi">'+minsec(viewTask.limit)+'</span><span class="meta-sep">·</span><span class="mi" title="器件数">'+icon('cpu')+esc(viewTask.parts)+'</span><span class="meta-sep">·</span><span class="mi" title="网络数">'+icon('net')+esc(viewTask.nets)+'</span>'+(run?'<span class="meta-sep">·</span><span class="pill mut" title="本轮运行模式">'+esc(modeLabel(state.mode===undefined?'standard':state.mode))+'</span>':'')):'';
- $('#clockLabel').textContent=run?'剩余时间':'本轮时限';
- $('#modal h2').textContent=(run?curTask:viewTask)?.title||'赛题详情';
- const rem=Math.max(0,limit-Math.max(...lanes.map(s=>s.seconds||0)));
+   ?('<span class="sr-only">难度 </span><b>'+esc(viewTask.difficulty)+(viewTask.level?' '+esc(viewTask.level):'')+'</b><span class="meta-sep">·</span><span class="mi">'+icon('clock')+'</span><span class="sr-only">限时 </span><span class="mi">'+minsec(viewTask.limit)+'</span><span class="meta-sep">·</span><span class="mi" title="器件数">'+icon('cpu')+esc(viewTask.parts)+'</span><span class="meta-sep">·</span><span class="mi" title="网络数">'+icon('net')+esc(viewTask.nets)+'</span>'+(useRun?'<span class="meta-sep">·</span><span class="pill mut" title="本轮运行模式">'+esc(modeLabel(state.mode===undefined?'standard':state.mode))+'</span>':'')):'';
+ $('#clockLabel').textContent=useRun?'剩余时间':'本轮时限';
+ $('#modal h2').textContent=(useRun?curTask:viewTask)?.title||'赛题详情';
+ const elapsed=useRun?Math.max(...lanes.map(s=>s.seconds||0)):0;
+ const rem=Math.max(0,limit-elapsed);
  $('#clock').textContent=minsec(rem);
  const ratio=limit>0?Math.max(0,Math.min(1,rem/limit)):1,cRing=$('#clockRing');
  cRing.classList.toggle('warn',ratio<0.2&&ratio>=0.05);
  cRing.classList.toggle('danger',ratio<0.05&&busy);
  $('#clockRingVal').style.strokeDashoffset=(100.53*(1-ratio)).toFixed(2);
- if(configuredRun!==run){
+ const configKey=useRun?'run:'+run:'setup';
+ if(configuredRun!==configKey){
   cards.forEach((card,i)=>{
-   const model=card.querySelector('.model'), lane=lanes[i];
-   model.replaceChildren(...Object.keys(models).map(id=>new Option(id,id)));
-   if(Object.hasOwn(models,lane.model))model.value=lane.model;
-   setEfforts(card,model.value===lane.model?lane.effort:null);
+   const model=card.querySelector('.model'), lane=lanes[i], ids=Object.keys(models);
+   model.replaceChildren(...ids.map(id=>new Option(id,id)));
+   if(useRun||!run){
+    if(Object.hasOwn(models,lane.model))model.value=lane.model;
+    setEfforts(card,model.value===lane.model?lane.effort:null);
+   }else{
+    const preset=(Array.isArray(state.fresh_lanes)?state.fresh_lanes[i]:null)||{};
+    const defaultId=Object.hasOwn(models,preset.model)?preset.model:ids[i%ids.length];
+    model.value=defaultId;setEfforts(card,defaultId===preset.model?preset.effort:null);
+   }
    laneUi[i].z=1;laneUi[i].px=0;laneUi[i].py=0;laneUi[i].issueKey='';
-   card.querySelector('.settings-fold').open=!run;
+   card.querySelector('.settings-fold').open=!useRun;
   });
-  configuredRun=run;
+  configuredRun=configKey;
  }
- if(run)$('#files').setAttribute('href','/files/'+run+'/');
+ if(useRun)$('#files').setAttribute('href','/files/'+run+'/');
  else $('#files').removeAttribute('href');
- $('#files').setAttribute('aria-disabled',String(!run));
- $('#briefLabel').textContent=run?'本轮题面':'赛题题面';
+ $('#files').setAttribute('aria-disabled',String(!useRun));
+ $('#briefLabel').textContent=useRun?'本轮题面':'赛题题面';
  $('#close').disabled=busy;
  $('#go').disabled=busy?pending:!canStart();
   const multi=!!(state.series&&state.series.total>1);
-  $('#go').innerHTML=icon(busy?'stop':'play')+'<span>'+(busy?(multi?'停止对测':'停止本轮'):(selectedRounds>1?'连续对测 '+selectedRounds+' 轮':(run?'再赛一轮':'同时开赛')))+'</span>';
+  $('#go').innerHTML=icon(busy?'stop':'play')+'<span>'+(busy?(multi?'停止对测':'停止本轮'):(selectedRounds>1?'连续对测 '+selectedRounds+' 轮':(showReview?'再赛一轮':'同时开赛')))+'</span>';
   $('#go').title=busy?(multi?'停止当前轮次与后续轮次':'停止本轮'):('将启动 '+selectedRounds+' 轮对测');
  $('#go').classList.toggle('stop',busy);
- $('#note').textContent=run?'本轮 '+run+(busy?'　·　关闭标签页不会停止比赛。请勿在比赛中用编辑器打开本轮工程。':'　·　结果已保留。再次开赛将创建新目录。'):'开赛将调用所选模型，使用本机配置的模型额度。';
- renderVerdict(busy,run,lanes);
- lanes.forEach((s,i)=>{
+ $('#note').textContent=useRun?'本轮 '+run+(busy?'　·　关闭标签页不会停止比赛。请勿在比赛中用编辑器打开本轮工程。':'　·　结果已保留。再次开赛将创建新目录。'):'开赛将调用所选模型，使用本机配置的模型额度。';
+ renderVerdict(busy,useRun?run:'',lanes);
+ const displayLanes=useRun?lanes:[0,1].map((_,i)=>{
+  const card=cards[i];
+  return {model:card.querySelector('.model').value,effort:card.querySelector('.effort').value,status:'等待开赛',calls:0,events:[],seconds:0,score:null,score_detail:[],groups:{},audit_status:'pending',passed:undefined,tokens:null,cost:null,tool_failures:undefined,truncated_evidence:undefined,message:'',erc:null,drc:null,open:null,parity:null,warns:null,parts:null,nets:null,footprints:0};
+ });
+ displayLanes.forEach((s,i)=>{
   const card=cards[i],q=sel=>card.querySelector(sel),st=laneUi[i];
   q('.settings').hidden=busy;q('.model').disabled=busy;q('.effort').disabled=busy;
-  q('.model-label').textContent=run?'下轮模型':'参赛模型';
-  q('.effort-label').textContent=run?'下轮档位':'思考强度';
-  q('.settings-summary-label').textContent=run?'下轮模型与档位':'本轮模型与档位';
-  const model=run?s.model:q('.model').value, effort=run?s.effort:q('.effort').value;
+  q('.model-label').textContent=useRun?'下轮模型':'参赛模型';
+  q('.effort-label').textContent=useRun?'下轮档位':'思考强度';
+  q('.settings-summary-label').textContent=useRun?'下轮模型与档位':'本轮模型与档位';
+  const model=useRun?s.model:q('.model').value, effort=useRun?s.effort:q('.effort').value;
   q('h2').textContent=models[model]?.name||model;
   q('h2').title=models[model]?.name||model;
   q('code').textContent=model;
@@ -498,10 +521,11 @@ function render(){
   q('.effort-tag').textContent=effort;
   q('.status').textContent=s.status;q('.status').title=s.status;
   const img=q('img'), src='/'+('AB'[i])+'/'+mode+'.png?v='+s[mode];
-  if(s[mode]&&img.getAttribute('src')!==src){st.z=1;st.px=0;st.py=0;img.src=src;}
-  img.hidden=!s[mode];q('.placeholder').hidden=!!s[mode];
+  if(!useRun){img.hidden=true;img.removeAttribute('src');q('.pins-svg').innerHTML='';}
+  else if(s[mode]&&img.getAttribute('src')!==src){st.z=1;st.px=0;st.py=0;img.src=src;}
+  img.hidden=useRun?!s[mode]:true;q('.placeholder').hidden=useRun?!!s[mode]:false;
   q('.metrics').hidden=!s[mode];q('.report').hidden=!s[mode];q('.zoom-tools').hidden=!s[mode];
-  q('.placeholder span').textContent=!run?'赛题示意 · 等待开赛':busy?'等待保存图纸':'暂无可显示的图纸';
+  q('.placeholder span').textContent=!useRun?'赛题示意 · 等待开赛':busy?'等待保存图纸':'暂无可显示的图纸';
   q('.metrics').innerHTML=[['原理图器件',s.parts??0,viewTask?.parts],['匹配网络',s.nets??'—',viewTask?.nets],['PCB 封装',s.footprints??0,viewTask?.parts],['MCP 调用',s.calls]].map(([label,num,total])=>'<div><small>'+label+'</small><strong>'+esc(num)+(Number.isFinite(total)?'<small> / '+total+'</small>':'')+'</strong></div>').join('');
   q('.report').innerHTML=[['ERC',s.erc,'ERC 错误'],['DRC',s.drc,'DRC 错误'],['未连',s.open,'未连接'],['差异',s.parity,'图板差异'],['警告',s.warns,'警告']].map(([short,v,full])=>'<span class="'+(v?'bad-chip':'')+'" title="'+full+'">'+short+'<b class="'+(v?'bad':'')+'">'+(v??'—')+'</b></span>').join('');
   const has=hasScore(s);
@@ -509,22 +533,22 @@ function render(){
   const ringVal=q('.score-ring .val');
   ringVal.style.strokeDashoffset=(125.66*(1-(has?Math.max(0,Math.min(1,s.score/100)):0))).toFixed(2);
   ringVal.style.stroke=!has?'#55657A':(auditDone(s)?(s.passed?'#34D399':'#F87171'):'#8B95A4');
-  q('.score-num strong').style.color=(state.outcome?.counted&&state.outcome.winner==='AB'[i])?(i===0?'var(--a)':'var(--b)'):'';
+  q('.score-num strong').style.color=(useRun&&state.outcome?.counted&&state.outcome.winner==='AB'[i])?(i===0?'var(--a)':'var(--b)'):'';
   if(has){
    q('.groups').innerHTML='<div class="segbar">'+Object.entries(s.groups||{}).map(([k,v])=>{
     const r=v[1]>0?Math.max(0,Math.min(1,v[0]/v[1])):0,col=v[0]>=v[1]?'#34D399':(v[0]>0?'#FBBF24':'#F87171');
     return '<span class="seg'+(v[0]===0?' zero':'')+'" style="flex:'+v[1]+' 0 0" title="'+esc(k)+' '+v[0]+'/'+v[1]+'"><i style="width:'+(r*100).toFixed(1)+'%;background:'+col+'"></i></span>';
    }).join('')+'</div><div class="seg-lbl">'+Object.entries(s.groups||{}).map(([k,v])=>'<span style="flex:'+v[1]+' 0 0" title="'+esc(k)+' '+v[0]+'/'+v[1]+'">'+esc(GSHORT[k]||k)+'</span>').join('')+'</div>';
-  }else q('.groups').innerHTML='<span class="muted" style="font-size:11.5px">'+(s.audit_status==='failed'?gateText(s):(run&&s.status==='独立复核中'?'正在独立复核与评分…':'赛后自动出分（满分 100）'))+'</span>';
-  q('.gate-slot').innerHTML=run?gateBadge(s,true):'';
+  }else q('.groups').innerHTML='<span class="muted" style="font-size:11.5px">'+(s.audit_status==='failed'?gateText(s):(useRun&&s.status==='独立复核中'?'正在独立复核与评分…':'赛后自动出分（满分 100）'))+'</span>';
+  q('.gate-slot').innerHTML=useRun?gateBadge(s,true):'';
   q('.score-btn').disabled=!s.score_detail||!s.score_detail.length;
   const t=s.tokens,cur=(state.pricing&&state.pricing.currency)||'¥';
-   q('.tokenbar').innerHTML=(t?'<span title="输入 '+t.input.toLocaleString()+'（含缓存 '+t.cached.toLocaleString()+'）">输入 <b>'+fmtTok(t.input)+'</b></span><span title="输出 '+t.output.toLocaleString()+'（含推理 '+t.reasoning.toLocaleString()+'）">输出 <b>'+fmtTok(t.output)+'</b></span><span title="缓存命中率 = 缓存输入 / 输入">缓存 <b>'+pct(t.cache_hit)+'</b></span>':'<span>'+(run?'Token：回合结束后上报':'Token · 赛后统计')+'</span>')+'<span title="工具调用失败次数（仅统计，不存原始报错）">失败 <b>'+(s.tool_failures??'—')+'</b></span><span title="工具返回证据被截断次数">截断 <b>'+(s.truncated_evidence??'—')+'</b></span>'+'<span class="cost-push">成本 '+costHtml(s.cost,t,cur)+'</span>';
+   q('.tokenbar').innerHTML=(t?'<span title="输入 '+t.input.toLocaleString()+'（含缓存 '+t.cached.toLocaleString()+'）">输入 <b>'+fmtTok(t.input)+'</b></span><span title="输出 '+t.output.toLocaleString()+'（含推理 '+t.reasoning.toLocaleString()+'）">输出 <b>'+fmtTok(t.output)+'</b></span><span title="缓存命中率 = 缓存输入 / 输入">缓存 <b>'+pct(t.cache_hit)+'</b></span>':'<span>'+(useRun?'Token：回合结束后上报':'Token · 赛后统计')+'</span>')+'<span title="工具调用失败次数（仅统计，不存原始报错）">失败 <b>'+(s.tool_failures??'—')+'</b></span><span title="工具返回证据被截断次数">截断 <b>'+(s.truncated_evidence??'—')+'</b></span>'+'<span class="cost-push">成本 '+costHtml(s.cost,t,cur)+'</span>';
   q('.log small').textContent='用时 '+minsec(s.seconds);
   q('.log-count').textContent=s.calls?String(s.calls):'';
   q('.last-event').textContent=s.events[0]||'';
   q('pre').textContent=s.events.length?s.events.join('\n'):'暂无工具调用';
-  const msg=(run&&!auditDone(s)?gateLabel(s)+'，硬门槛结论未确认。\n':'')+(s.passed===undefined?'':s.passed?'自动项通过，请复核图纸。\n':'自动项未通过。\n')+(s.message||'');
+  const msg=(useRun&&!auditDone(s)?gateLabel(s)+'，硬门槛结论未确认。\n':'')+(s.passed===undefined?'':s.passed?'自动项通过，请复核图纸。\n':'自动项未通过。\n')+(s.message||'');
   q('.log p').innerHTML=esc(msg).replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>')||'<span class="muted">暂无模型总结</span>';
   if(s[mode])layoutStage(i);else renderPins(i);
   updateIssueUI(i);
@@ -539,13 +563,30 @@ async function poll(){
   const r=await fetch('/state',{cache:'no-store'});
   if(!r.ok)throw Error('HTTP '+r.status);
   state=await r.json();connected=true;connErr=state.modes?'':'服务仍在运行旧版。请在空闲时点右上角「关闭服务」，再双击 Start.cmd 启用新赛制。';
+   if(state.busy&&forceSetup){forceSetup=false;clearCleanSetupParam();}
    if(!selectedTaskId&&tasksReady){selectedTaskId=taskById(state.default_task)?state.default_task:tasksList[0].id;ensureModeForTask();}
-  syncErrors();render();$('#link').textContent='本机已连接';
-  if(state.run&&!state.busy&&(reviewMetaRun!==state.run||(prevBusy&&!state.busy)))loadReviewMeta();
+   syncErrors();render();$('#link').textContent='本机已连接';
+   if(window.Platform?.syncState)window.Platform.syncState(state,true,'');
+   if(state.run&&!state.busy&&!forceSetup&&(reviewMetaRun!==state.run||(prevBusy&&!state.busy)))loadReviewMeta();
  }catch{
   connected=false;connErr='连接服务端失败，无法获取比赛状态，已暂停开赛（网络恢复后自动重连）。';
-  syncErrors();$('#link').textContent='服务未连接';if(state)render();else $('#go').disabled=true;
+   syncErrors();$('#link').textContent='服务未连接';if(window.Platform?.syncState)window.Platform.syncState(null,false,connErr);if(state)render();else $('#go').disabled=true;
  }
+}
+
+function clearCleanSetupParam(){
+ const u=new URL(location.href);
+ const hasState=!!(window.history.state&&window.history.state.cleanSetup);
+ if(u.searchParams.has('new')||u.searchParams.has('setup')||hasState){
+  u.searchParams.delete('new');u.searchParams.delete('setup');
+  window.history.replaceState(null,'',u.pathname+(u.search||''));
+ }
+}
+
+function syncCleanSetupState(){
+ if(!forceSetup||state?.busy||!selectedTaskId||!taskById(selectedTaskId))return;
+ const path=location.pathname.replace(/\/+$/,'')||'/arena';
+ window.history.replaceState({cleanSetup:true,taskId:selectedTaskId},'',path+'?new=1');
 }
 
 async function action(path){
@@ -556,6 +597,7 @@ async function action(path){
   const r=await post('/'+path,body);
   if(!r.ok){const msg=await r.text();taskErr=(path==='start'?'开赛被拒绝：':'操作失败：')+(msg||('HTTP '+r.status));syncErrors();return;}
   taskErr='';syncErrors();
+   if(path==='start'){forceSetup=false;clearCleanSetupParam();}
   if(path==='close'){closed=true;$('#link').textContent='服务已关闭';$('#note').textContent='服务已关闭，可关闭此页。';$('#close').disabled=true}
  }catch{taskErr='网络请求失败，操作未完成，请检查本地服务。';syncErrors();}
  finally{pending=false;await poll()}
@@ -718,7 +760,7 @@ $('#taskConfirm').onclick=()=>{
   briefErr=!list.length?'当前筛选没有可确认的题目，请先调整筛选或搜索条件。':'所选题目不在当前筛选结果中，请点击当前可见题目的「选用」后再确认。';
   updateModalError();return;
  }
- selectedTaskId=modalTaskId;ensureModeForTask();taskErr='';syncErrors();$('#taskModal').close();render();
+ selectedTaskId=modalTaskId;ensureModeForTask();taskErr='';syncErrors();syncCleanSetupState();$('#taskModal').close();render();
 };
 $('#taskCancel').onclick=$('#taskClose').onclick=()=>$('#taskModal').close();
 $('#taskModal').addEventListener('close',()=>{const readonly=modalReadonly;modalReadonly=false;const back=readonly?document.querySelector('.platform-nav a[data-nav="tasks"]'):$('#taskPickBtn');if(back)back.focus();});
@@ -751,10 +793,10 @@ document.addEventListener('click',e=>{
 $('#brief').onclick=async()=>{
  $('#modal pre').textContent='正在读取题面…';$('#modal').showModal();
  try{
-  const tid=selectedTaskId||state?.task?.id;
-  if(!state?.run&&!tid)throw Error('题库未就绪');
-  $('#modal h2').textContent=((state?.run?state.task:taskById(tid))?.title)||'赛题详情';
-  const r=await fetch(state?.run?'/brief':'/brief?task_id='+encodeURIComponent(tid),{cache:'no-store'});
+  const useRun=hasRunContext(),tid=selectedTaskId||state?.task?.id;
+  if(!useRun&&!tid)throw Error('题库未就绪');
+  $('#modal h2').textContent=((useRun?state.task:taskById(tid))?.title)||'赛题详情';
+  const r=await fetch(useRun?'/brief':'/brief?task_id='+encodeURIComponent(tid),{cache:'no-store'});
   if(!r.ok)throw Error('HTTP '+r.status);
   $('#modal pre').textContent=await r.text();
  }catch(e){$('#modal pre').textContent='题面加载失败：'+(e?.message||'网络异常');}
@@ -812,7 +854,7 @@ function showScore(i){
 function applyTaskParam(id){
  if(state?.busy){taskErr='比赛进行中，链接未更改下轮选题；赛题仅可只读浏览。';syncErrors();return false;}
  if(!state||!connected||!tasksReady||!id||!taskById(id)){taskErr='链接指定的赛题无效或题库未就绪，已保持原选题且不会自动开赛。';syncErrors();return false;}
- selectedTaskId=id;ensureModeForTask();taskErr='';syncErrors();render();return true;
+ selectedTaskId=id;ensureModeForTask();taskErr='';syncErrors();syncCleanSetupState();render();return true;
 }
 
 window.addEventListener('platform:pricing-saved',()=>{if(state)poll();});
@@ -820,10 +862,19 @@ if(!window.__platformRedirect){
  const bootTasks=loadTasks(),bootState=poll(),params=new URLSearchParams(location.search);
  const taskParams=params.getAll('task_id'),hasTaskParam=taskParams.length>0,taskParam=taskParams.length===1?taskParams[0]:null;
  const pickerParam=params.get('taskPicker');
- if(hasTaskParam||pickerParam==='1')window.history.replaceState(null,'',location.pathname);
+ const cleanParam=params.get('new')==='1'||params.get('setup')==='1';
+ const storedCleanTask=cleanParam&&window.history.state?.cleanSetup&&typeof window.history.state.taskId==='string'?window.history.state.taskId:null;
+ forceSetup=cleanParam;
+ if(cleanParam){
+  const path=location.pathname.replace(/\/+$/,'')||'/arena';
+  window.history.replaceState(storedCleanTask?{cleanSetup:true,taskId:storedCleanTask}:null,'',path+'?new=1');
+ }
+ else if(hasTaskParam||pickerParam==='1')window.history.replaceState(null,'',location.pathname);
  setInterval(poll,1500);
  Promise.all([bootTasks,bootState]).then(()=>{
   if(hasTaskParam)applyTaskParam(taskParam);
+  else if(storedCleanTask&&forceSetup&&!state?.busy)applyTaskParam(storedCleanTask);
   if(pickerParam==='1')openTaskModal(true);
+  syncCleanSetupState();
  });
 }

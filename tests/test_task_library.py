@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.on('framenavigated', lambda f: nav_urls.append(f.url) if f.parent_frame is None else None)
 
                     # Top navigation from all three existing pages leads to the real library page with aria-current.
-                    origins = ['/', '/leaderboard', files_href]
+                    origins = ['/', '/arena', '/leaderboard', files_href]
                     for origin in origins:
                         clean_goto(page, base_url + origin)
                         expect(page.locator('.platform-nav a[data-nav="tasks"]')).to_have_attribute('href', '/task-library')
@@ -148,7 +148,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
                     # Shared topology SVG is identical between library and arena quick-pick modal.
                     lib_svg = page.locator('.task-card[data-task-id="led-chaser"] .topology-thumb svg').inner_html()
-                    clean_goto(page, base_url + '/')
+                    clean_goto(page, base_url + '/arena')
                     page.locator('#taskPickBtn').click()
                     expect(page.locator('#taskModal')).to_be_visible()
                     modal_svg = page.locator('#taskList .task-opt[data-task-id="led-chaser"] .task-thumb svg').inner_html()
@@ -276,8 +276,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#phaseBadge')).to_have_text('赛前配置')
                     expect(page.locator('#taskTitle')).to_have_text('555 单灯指示板')
                     expect(page.locator('#taskModal')).to_be_hidden()
-                    assert any(u.endswith('/?task_id=timer-led') for u in nav_urls), nav_urls[-5:]
-                    assert page.evaluate('selectedTaskId') == 'timer-led' and page.url.endswith('/')
+                    assert any('/arena?task_id=timer-led&new=1' in u for u in nav_urls), nav_urls[-5:]
+                    assert page.evaluate('selectedTaskId') == 'timer-led' and page.url.endswith('/arena?new=1')
                     expect(page.locator('#go')).to_be_enabled()
                     page.wait_for_timeout(3200)
                     assert page.locator('#taskTitle').text_content() == '555 单灯指示板' and start_posts == [], start_posts
@@ -295,11 +295,11 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert page.evaluate('window.__xss || 0') == 0 and page.locator('#taskTitle script').count() == 0
                     assert start_posts == [], start_posts
 
-                    # Switch server state to an ended round: library selection only changes next-round config.
+                    # Switch server state to an ended round: library selection enters clean setup without changing the saved round.
                     arena.lanes = saved_lanes
                     arena.run_dir = review_dir
                     arena.busy = False
-                    clean_goto(page, base_url + '/')
+                    clean_goto(page, base_url + '/arena')
                     expect(page.locator('#phaseBadge')).to_have_text('赛后复盘')
                     expect(page.locator('#autoReport')).to_be_visible()
                     before = {
@@ -319,10 +319,16 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('.task-select-btn').first).to_be_enabled()
                     repair_title = tasks.get_task('repair-led')['title']
                     page.locator('.task-select-btn[data-select-task="repair-led"]').click()
+                    expect(page).to_have_url(base_url + '/arena?new=1')
+                    expect(page.locator('#phaseBadge')).to_have_text('赛前配置')
+                    expect(page.locator('#taskTitle')).to_have_text(repair_title)
+                    expect(page.locator('#taskLabel')).to_have_text('本轮拟用题')
+                    expect(page.locator('#setupPanel')).to_be_visible()
+                    expect(page.locator('#nextConfig')).to_be_hidden()
+                    assert page.evaluate('selectedTaskId') == 'repair-led' and page.locator('#taskModal').is_hidden()
+                    assert start_posts == [], start_posts
+                    clean_goto(page, base_url + '/arena')
                     expect(page.locator('#phaseBadge')).to_have_text('赛后复盘')
-                    expect(page.locator('#taskTitle')).to_have_text('LED 指示板')
-                    expect(page.locator('#taskLabel')).to_have_text('本轮赛题')
-                    expect(page.locator('#autoReport')).to_be_visible()
                     after = {
                         'title': page.locator('#taskTitle').text_content(),
                         'summary': page.locator('#taskSummary').text_content(),
@@ -334,8 +340,6 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                         'auto': page.locator('#autoReport').get_attribute('href'),
                     }
                     assert after == before, (before, after)
-                    assert repair_title in page.locator('#pickInfo').text_content()
-                    assert page.evaluate('selectedTaskId') == 'repair-led' and page.locator('#taskModal').is_hidden()
                     assert start_posts == [], start_posts
 
                     # Busy: library remains readable but selection is disabled with reason; URL param rejected too.
@@ -385,11 +389,11 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
                     # Old ?taskPicker=1 still opens arena's quick modal without starting a match.
                     clean_goto(page, base_url + '/?taskPicker=1')
-                    expect(page).to_have_url(base_url + '/')
+                    expect(page).to_have_url(base_url + '/arena?new=1')
                     expect(page.locator('#taskModal')).to_be_visible()
                     page.keyboard.press('Escape')
                     expect(page.locator('#taskModal')).to_be_hidden()
-                    assert page.locator('#taskTitle').text_content() == 'LED 指示板' and start_posts == []
+                    assert page.locator('#taskTitle').text_content() == tasks.get_task(tasks.DEFAULT_TASK_ID)['title'] and start_posts == []
 
                     assert errors == [], errors
                     clean_close(ctx, page)

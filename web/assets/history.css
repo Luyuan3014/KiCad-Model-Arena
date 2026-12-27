@@ -34,6 +34,10 @@
 .history-hero p{font-size:13px;margin-top:6px;max-width:720px}
 .history-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .history-actions a,.history-actions button{padding:7px 12px;font-size:12.5px}
+.view-switch{display:inline-flex;gap:3px;padding:3px;border:1px solid var(--line);border-radius:8px;background:#0E141C}
+.view-switch a{padding:4px 10px;border-color:transparent;background:transparent;color:var(--muted)}
+.view-switch a:hover{color:var(--ink);background:var(--panel2)}
+.view-switch a[aria-current="page"]{color:var(--accent);background:rgba(32,217,161,.11);border-color:rgba(32,217,161,.22);font-weight:650}
 .history-error{background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.3);color:var(--bad);border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:12.5px}
 .history-controls{margin-bottom:16px}
 .history-controls .rules{margin-bottom:6px}

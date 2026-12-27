@@ -109,16 +109,19 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.on('pageerror', lambda e: errors.append(str(e)))
                     page.on('request', lambda r: start_posts.append(r.post_data) if r.method == 'POST' and r.url.endswith('/start') else None)
 
-                    # Navigate from arena to the real page and verify aria-current.
-                    page.goto(base_url+'/', wait_until='domcontentloaded')
+                    # Navigate from arena to the dedicated leaderboard and history pages.
+                    page.goto(base_url+'/arena', wait_until='domcontentloaded')
                     expect(page.locator('#setupPanel')).to_be_visible(timeout=8000)
-                    page.locator('.platform-nav a[data-nav="history"]').click()
+                    assert page.locator('.platform-nav a').count() == 5
+                    page.locator('.platform-nav a[data-nav="leaderboard"]').click()
                     expect(page).to_have_url(base_url+'/leaderboard')
-                    expect(page.locator('.platform-nav a[data-nav="history"]')).to_have_attribute('aria-current', 'page')
+                    expect(page.locator('.platform-nav a[data-nav="leaderboard"]')).to_have_attribute('aria-current', 'page')
                     assert page.locator('.platform-nav a[aria-current="page"]').count() == 1
-                    assert page.locator('.platform-nav a[data-nav="history"]').get_attribute('href') == '/leaderboard'
+                    assert page.locator('.platform-nav a[data-nav="leaderboard"]').get_attribute('href') == '/leaderboard'
+                    assert page.locator('.platform-nav a[data-nav="history"]').get_attribute('href') == '/history-records'
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
-                    expect(page.locator('#historyTable tbody tr')).to_have_count(6)
+                    expect(page.locator('#leaderboardPanel')).to_be_visible()
+                    expect(page.locator('#recordsPanel')).to_be_hidden()
                     assert page.locator('.history-controls details.rules').first.evaluate('el => el.open') is False
 
                     hist = api_json('/history')
@@ -126,12 +129,27 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert page.locator('#statsTable tbody tr').count() == len(hist['stats'])
                     tot_txt = page.locator('#histTotals').text_content()
                     assert fmt_tok(ins) in tot_txt and fmt_tok(cached) in tot_txt and f'¥{cost:.4f}' in tot_txt, tot_txt
-                    assert page.locator('#historyTable').text_content().find('人工') >= 0
                     assert page.locator('#histTaskFilter option').count() == len(tasks.REGISTRY) + 1
+                    assert page.locator('#histFootLeaderboard').is_visible()
 
-                    # Direct refresh stays on /leaderboard and reloads data.
+                    # Direct refresh stays on /leaderboard and reloads the ranking data.
                     page.reload(wait_until='domcontentloaded')
                     expect(page).to_have_url(base_url+'/leaderboard')
+                    expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                    expect(page.locator('#statsTable tbody tr')).to_have_count(len(hist['stats']))
+                    expect(page.locator('.platform-nav a[data-nav="leaderboard"]')).to_have_attribute('aria-current', 'page')
+
+                    # Separate history-records entry: refreshable and every round links to replay.
+                    page.locator('.platform-nav a[data-nav="history"]').click()
+                    expect(page).to_have_url(base_url+'/history-records')
+                    expect(page.locator('.platform-nav a[data-nav="history"]')).to_have_attribute('aria-current', 'page')
+                    assert page.locator('.platform-nav a[aria-current="page"]').count() == 1
+                    expect(page.locator('#recordsPanel')).to_be_visible()
+                    expect(page.locator('#leaderboardPanel')).to_be_hidden()
+                    expect(page.locator('#historyTable tbody tr')).to_have_count(6)
+                    assert page.locator('#historyTable').text_content().find('人工') >= 0
+                    page.reload(wait_until='domcontentloaded')
+                    expect(page).to_have_url(base_url+'/history-records')
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
                     expect(page.locator('#historyTable tbody tr')).to_have_count(6)
                     expect(page.locator('.platform-nav a[data-nav="history"]')).to_have_attribute('aria-current', 'page')
@@ -149,9 +167,11 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.locator('#roundLeaderboard').click()
                     expect(page).to_have_url(base_url+'/leaderboard')
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
-                    expect(page.locator('#historyTable tbody tr')).to_have_count(6)
+                    expect(page.locator('#statsTable tbody tr')).to_have_count(len(hist['stats']))
+                    page.goto(base_url+'/history-records', wait_until='domcontentloaded')
+                    expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
 
-                    # Task and difficulty filters recompute leaderboard, rounds and summary over the same subset.
+                    # Task, difficulty and mode filters recompute rounds, leaderboard and summary over the same subset.
                     page.locator('#histTaskFilter').select_option('timer-led')
                     sub = [r for r in hist['rounds'] if r['task_id'] == 'timer-led']
                     assert page.locator('#historyTable tbody tr').count() == len(sub)
@@ -230,17 +250,17 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#priceModal')).to_be_hidden()
                     expect(page.locator('#priceOpenBtn')).to_be_focused()
 
-                    # Old bookmarks and old file-page hash links land on the real leaderboard.
+                    # Old bookmarks and old file-page hash links land on the history records page.
                     page.goto(base_url+'/#historyPanel', wait_until='domcontentloaded')
-                    expect(page).to_have_url(base_url+'/leaderboard')
+                    expect(page).to_have_url(base_url+'/history-records')
                     expect(page.locator('.platform-nav a[data-nav="history"]')).to_have_attribute('aria-current', 'page')
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
                     page.goto(base_url+files_href, wait_until='domcontentloaded')
                     page.locator('.platform-nav a[data-nav="history"]').click()
-                    expect(page).to_have_url(base_url+'/leaderboard')
+                    expect(page).to_have_url(base_url+'/history-records')
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
                     page.goto(base_url+files_href+'#historyPanel', wait_until='domcontentloaded')
-                    expect(page).to_have_url(base_url+'/leaderboard')
+                    expect(page).to_have_url(base_url+'/history-records')
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
 
                     # Narrow screen: document never overflows; tables scroll internally; modal fits.
@@ -260,7 +280,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.keyboard.press('Escape')
                     ctx.close()
 
-                    # Hostile strings in history payload remain text only on /leaderboard.
+                    # Hostile strings in history payload remain text only on both pages.
                     xctx = browser.new_context(viewport={'width': 1280, 'height': 900})
                     xp = xctx.new_page()
                     payload = '<img src=x onerror="window.__xss=1"><script>window.__xss=2</script>'
@@ -279,8 +299,11 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     xp_errors = []
                     xp.on('pageerror', lambda e: xp_errors.append(str(e)))
                     xp.goto(base_url+'/leaderboard', wait_until='domcontentloaded')
-                    expect(xp.locator('#historyTable')).to_contain_text('<img src=x')
                     expect(xp.locator('#statsTable')).to_contain_text('<img src=x')
+                    assert xp.locator('#historyTable img, #historyTable script, #statsTable img, #statsTable script, #histTaskFilter option img').count() == 0
+                    assert xp.evaluate('window.__xss || 0') == 0 and xp_errors == [], (xp_errors,)
+                    xp.goto(base_url+'/history-records', wait_until='domcontentloaded')
+                    expect(xp.locator('#historyTable')).to_contain_text('<img src=x')
                     assert xp.locator('#historyTable img, #historyTable script, #statsTable img, #statsTable script, #histTaskFilter option img').count() == 0
                     assert xp.evaluate('window.__xss || 0') == 0 and xp_errors == [], (xp_errors,)
                     xctx.close()
@@ -303,8 +326,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(ep.locator('#statsTable')).to_contain_text('暂无已保存的比赛记录，开赛交卷后自动生成战绩。')
                     expect(ep.locator('#historyTable')).to_contain_text('暂无历史轮次。运行一轮后 results.json 与赛后评审.md 会保存在 Runs 下。')
                     assert '共收录 0 轮' in ep.locator('#histFoot').text_content()
-                    ep.locator('#emptyHistory a[href="/"]').click()
-                    expect(ep).to_have_url(base_url+'/')
+                    ep.locator('#emptyHistory a[href="/arena?new=1"]').click()
+                    expect(ep).to_have_url(base_url+'/arena?new=1')
                     expect(ep.locator('#setupPanel')).to_be_visible()
                     expect(ep.locator('#cards article .view').first).to_be_hidden()
                     assert ep_errors == [] and ep_starts == [] and start_posts == [], (ep_errors, ep_starts, start_posts)

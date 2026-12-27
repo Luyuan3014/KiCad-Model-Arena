@@ -93,7 +93,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 page.set_default_timeout(8000)
                 errors = []
                 page.on('pageerror', lambda e: errors.append(str(e)))
-                page.goto(base_url + '/', wait_until='domcontentloaded')
+                page.goto(base_url + '/arena', wait_until='domcontentloaded')
                 expect(page.locator('#clock')).to_have_text('29:00')
                 assert page.evaluate("getComputedStyle(document.body).backgroundColor") == 'rgb(11, 15, 20)'
                 assert page.locator('body').get_attribute('data-phase') == 'review'
@@ -247,7 +247,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                         lane.pop('previews', None)
                     route.fulfill(status=200, content_type='application/json', body=json.dumps(data))
                 p2.route('**/state', strip_views)
-                p2.goto(base_url + '/', wait_until='domcontentloaded')
+                p2.goto(base_url + '/arena', wait_until='domcontentloaded')
                 p2.locator('#mode button[data-k="pcb"]').click()
                 p2.wait_for_timeout(600)
                 assert p2.locator('.pins-svg .pin').count() == 0

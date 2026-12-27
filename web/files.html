@@ -9,8 +9,8 @@
 .eyebrow{display:block;font:11px var(--mono);letter-spacing:.12em;color:var(--ok);margin-bottom:7px}
 .run-id{font:12px var(--mono);color:var(--muted);margin-top:6px}
 .files-actions{display:flex;gap:8px;flex-wrap:wrap}
-.path-line{margin:16px 0 8px;padding:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:8px}
-.path-line code{color:#C7D0DC}
+.path-line{margin:16px 0 8px;padding:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:8px;max-width:100%;min-width:0}
+.path-line code{display:block;color:#C7D0DC;overflow-wrap:anywhere;word-break:break-word;white-space:normal}
 .notice{font-size:12.5px;color:var(--muted);margin:10px 0}
 .file-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:16px;margin:22px 0}
 .file-grid section{border:1px solid var(--line);border-top:3px solid var(--a);border-radius:10px;padding:16px;background:var(--panel);min-width:0}
@@ -21,11 +21,11 @@
 .empty{color:var(--muted);font-size:12.5px;padding-top:10px;border-top:1px solid var(--line)}
 .foot-note{font-size:12px;color:var(--muted)}
 @media(max-width:640px){.files-main{padding-top:16px}.files-actions{width:100%}.files-actions button{flex:1}}
-</style></head><body data-page="files">
+</style></head><body data-page="files" data-shell-busy="$shell_busy">
 <div data-platform-header="arena"></div>
 <main id="mainContent" class="files-main" tabindex="-1">
 <div class="files-head"><div><small class="eyebrow">ROUND ARTIFACTS · 本轮复盘</small><h1>本轮文件 · $task_title</h1><p class="run-id">轮次 $run</p></div>
-<div class="files-actions"><button id="open" type="button" class="primary-btn">在资源管理器中打开</button><button id="copy" type="button">复制路径</button></div></div>
+<div class="files-actions"><a class="tool-link" href="/rounds/$run">复盘本轮</a><a class="tool-link" href="/history-records">历史战绩</a><button id="open" type="button" class="primary-btn">在资源管理器中打开</button><button id="copy" type="button">复制路径</button></div></div>
 <p class="path-line"><code id="folderPath">$folder</code></p>
 <p id="notice" class="notice" role="status" aria-live="polite">点击报告可查看，点击 KiCad 源文件可下载。比赛中请勿编辑工程，刷新本页可查看新文件。</p>
 <article class="file-grid">$listing</article>

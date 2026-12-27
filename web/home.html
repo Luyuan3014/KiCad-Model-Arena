@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数据概览 · KiCad AI 硬件设计评测平台</title><link rel="icon" href="data:,">
+<link rel="stylesheet" href="/assets/platform.css"><link rel="stylesheet" href="/assets/home.css">
+</head>
+<body data-page="home" data-shell-busy="0">
+<div data-platform-header="home"></div>
+<main id="mainContent" class="home-main" tabindex="-1" aria-busy="true">
+  <section class="home-hero" aria-labelledby="homeTitle">
+    <div class="hero-copy">
+      <div class="hero-kicker"><span class="hero-kicker-dot" id="homePhaseDot" aria-hidden="true"></span><span id="homePhaseLabel">HARDWARE DESIGN ARENA · 真实工程基准</span></div>
+      <h1 id="homeTitle">KiCad AI 硬件设计评测平台</h1>
+      <p class="hero-lead">从原理图到 PCB，见证 AI 的硬件设计能力。</p>
+      <div class="hero-actions">
+        <a id="homePrimaryCta" class="home-btn primary" href="/arena">创建比赛 <svg class="ico" aria-hidden="true"><use href="#i-right"/></svg></a>
+        <a id="homeSecondaryCta" class="home-btn secondary" href="/task-library">浏览赛题库 <svg class="ico" aria-hidden="true"><use href="#i-library"/></svg></a>
+        <button id="homeRefresh" class="icon-btn home-refresh" type="button" title="刷新概览数据" aria-label="刷新概览数据"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+      </div>
+      <div class="hero-trust" aria-label="平台能力">
+        <span><svg class="ico" aria-hidden="true"><use href="#i-shield-ok"/></svg>真实 KiCad 工具链</span>
+        <span><svg class="ico" aria-hidden="true"><use href="#i-cpu"/></svg>双模型独立设计</span>
+        <span><svg class="ico" aria-hidden="true"><use href="#i-history"/></svg>全程可复盘</span>
+      </div>
+    </div>
+    <div class="hero-art-wrap">
+      <svg class="hero-art" viewBox="0 0 560 420" role="img" aria-label="原创 PCB 芯片、发光走线与焊盘示意图">
+        <defs>
+          <linearGradient id="boardGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#152330"/><stop offset=".55" stop-color="#0E1821"/><stop offset="1" stop-color="#101821"/></linearGradient>
+          <linearGradient id="chipGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#163442"/><stop offset="1" stop-color="#0B1820"/></linearGradient>
+          <linearGradient id="traceTeal" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#20D9A1" stop-opacity=".25"/><stop offset=".5" stop-color="#20D9A1"/><stop offset="1" stop-color="#20D9A1" stop-opacity=".35"/></linearGradient>
+          <linearGradient id="traceBlue" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5B8DEF" stop-opacity=".2"/><stop offset=".55" stop-color="#5B8DEF"/><stop offset="1" stop-color="#5B8DEF" stop-opacity=".35"/></linearGradient>
+          <linearGradient id="traceOrange" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#D98A4E" stop-opacity=".2"/><stop offset=".55" stop-color="#D98A4E"/><stop offset="1" stop-color="#D98A4E" stop-opacity=".35"/></linearGradient>
+          <radialGradient id="coreGlow"><stop offset="0" stop-color="#20D9A1" stop-opacity=".45"/><stop offset="1" stop-color="#20D9A1" stop-opacity="0"/></radialGradient>
+          <pattern id="dotGrid" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1" fill="rgba(148,163,184,.16)"/></pattern>
+          <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="5" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+          <filter id="chipShadow" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="16" stdDeviation="14" flood-color="#000" flood-opacity=".55"/></filter>
+        </defs>
+        <circle cx="420" cy="95" r="135" fill="url(#coreGlow)" opacity=".36"/>
+        <circle cx="145" cy="320" r="105" fill="url(#coreGlow)" opacity=".22"/>
+        <g transform="rotate(-3 280 210)">
+          <rect x="72" y="42" width="416" height="336" rx="28" fill="url(#boardGrad)" stroke="rgba(32,217,161,.28)" stroke-width="1.5"/>
+          <rect x="72" y="42" width="416" height="336" rx="28" fill="url(#dotGrid)" opacity=".8"/>
+          <path d="M108 86h46v34h36M108 146h28l24 24v36h34M108 286h44l26-26h44M452 88h-44l-22 22v38h-34M452 154h-30l-22 22v34h-38M452 292h-48l-26-26h-42" fill="none" stroke="url(#traceTeal)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" filter="url(#softGlow)"/>
+          <path d="M150 86h38l24 24v44M408 86h-36l-22 22v46M150 334h38l24-24v-44M408 334h-36l-22-22v-46" fill="none" stroke="url(#traceBlue)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" filter="url(#softGlow)"/>
+          <path d="M86 214h46l28-28h34M474 214h-46l-28 28h-34" fill="none" stroke="url(#traceOrange)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" filter="url(#softGlow)"/>
+          <g fill="#0B1118" stroke="#20D9A1" stroke-width="1.5">
+            <circle cx="108" cy="86" r="7"/><circle cx="108" cy="146" r="7"/><circle cx="108" cy="286" r="7"/><circle cx="452" cy="88" r="7"/><circle cx="452" cy="154" r="7"/><circle cx="452" cy="292" r="7"/>
+          </g>
+          <g fill="#0B1118" stroke="#5B8DEF" stroke-width="1.5"><circle cx="150" cy="86" r="6"/><circle cx="408" cy="86" r="6"/><circle cx="150" cy="334" r="6"/><circle cx="408" cy="334" r="6"/></g>
+          <g fill="#0B1118" stroke="#D98A4E" stroke-width="1.5"><circle cx="86" cy="214" r="6"/><circle cx="474" cy="214" r="6"/></g>
+          <g filter="url(#chipShadow)">
+            <rect x="204" y="132" width="152" height="156" rx="20" fill="url(#chipGrad)" stroke="#20D9A1" stroke-width="2"/>
+            <rect x="218" y="146" width="124" height="128" rx="12" fill="#0A1219" stroke="rgba(32,217,161,.25)"/>
+          </g>
+          <g stroke="#20D9A1" stroke-width="2.2" stroke-linecap="round" opacity=".9">
+            <path d="M190 154h-14M190 176h-14M190 198h-14M190 220h-14M190 242h-14M190 264h-14M370 154h14M370 176h14M370 198h14M370 220h14M370 242h14M370 264h14"/>
+            <path d="M224 118v14M248 118v14M272 118v14M296 118v14M320 118v14M344 118v14M224 302v14M248 302v14M272 302v14M296 302v14M320 302v14M344 302v14"/>
+          </g>
+          <circle cx="280" cy="210" r="42" fill="url(#coreGlow)"/>
+          <rect x="250" y="184" width="60" height="52" rx="9" fill="#10242F" stroke="#20D9A1" stroke-width="1.6"/>
+          <path d="M263 212h10l5-13 7 26 5-13h8" fill="none" stroke="#20D9A1" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" filter="url(#softGlow)"/>
+          <text x="280" y="166" text-anchor="middle" fill="#88A0B7" font-size="10" font-family="Consolas, monospace" letter-spacing="2">KiCad AI</text>
+          <text x="280" y="274" text-anchor="middle" fill="#6C8298" font-size="9" font-family="Consolas, monospace" letter-spacing="1.5">MODEL ARENA</text>
+          <g font-family="Consolas, monospace" font-size="10">
+            <rect x="92" y="356" width="84" height="22" rx="11" fill="rgba(91,141,239,.12)" stroke="rgba(91,141,239,.4)"/><circle cx="106" cy="367" r="3" fill="#5B8DEF"/><text x="116" y="371" fill="#B8C9E8">MODEL A</text>
+            <rect x="384" y="356" width="88" height="22" rx="11" fill="rgba(217,138,78,.12)" stroke="rgba(217,138,78,.4)"/><circle cx="398" cy="367" r="3" fill="#D98A4E"/><text x="408" y="371" fill="#E8C9B2">MODEL B</text>
+          </g>
+        </g>
+      </svg>
+    </div>
+  </section>
+
+  <section class="home-stats" aria-label="平台累计数据">
+    <article class="home-stat-card" data-stat-card="rounds"><span class="stat-icon"><svg class="ico" aria-hidden="true"><use href="#i-trophy"/></svg></span><div><small>累计完成轮次</small><strong id="statRounds">—</strong><span id="statRoundsNote">已保存的完整对局</span></div></article>
+    <article class="home-stat-card" data-stat-card="models"><span class="stat-icon blue"><svg class="ico" aria-hidden="true"><use href="#i-cpu"/></svg></span><div><small>去重参赛模型</small><strong id="statModels">—</strong><span id="statModelsNote">不同模型同台竞技</span></div></article>
+    <article class="home-stat-card" data-stat-card="tasks"><span class="stat-icon orange"><svg class="ico" aria-hidden="true"><use href="#i-library"/></svg></span><div><small>可用赛题</small><strong id="statTasks">—</strong><span id="statTasksNote">当前可选题库规模</span></div></article>
+    <article class="home-stat-card" data-stat-card="tokens"><span class="stat-icon"><svg class="ico" aria-hidden="true"><use href="#i-token"/></svg></span><div><small>累计 Token</small><strong id="statTokens">—</strong><span id="statTokensNote">含输入与输出</span></div></article>
+  </section>
+
+  <div id="homeNotice" class="home-notice" role="alert" hidden><span id="homeNoticeText"></span><button id="homeNoticeRetry" type="button" class="mini">重试</button></div>
+
+  <div class="home-dashboard">
+    <section class="home-card home-recent" aria-labelledby="homeRecentTitle">
+      <div class="home-card-head"><div><h2 id="homeRecentTitle">最近 5 场</h2><p>最新比赛、双方得分与硬门槛判定</p></div><a class="home-more" href="/history-records">查看全部历史 <svg class="ico" aria-hidden="true"><use href="#i-right"/></svg></a></div>
+      <div id="homeRecentList" class="home-recent-list" role="list" aria-live="polite"><p class="home-loading">正在读取战绩…</p></div>
+    </section>
+
+    <section class="home-card home-board" aria-labelledby="homeBoardTitle">
+      <div class="home-card-head"><div><h2 id="homeBoardTitle">Top 5 排行榜</h2><p>相同模式与题目条件下，先看硬门槛通过率</p></div><a class="home-more" href="/leaderboard">查看全部 <svg class="ico" aria-hidden="true"><use href="#i-right"/></svg></a></div>
+      <div class="home-board-picker" id="homeBoardPicker" hidden><label for="homeBoardGroup">榜单分组</label><select id="homeBoardGroup" aria-label="选择排行榜分组"></select></div>
+      <p id="homeBoardScope" class="home-board-scope">正在加载榜单…</p>
+      <div id="homeLeaderboard" class="home-board-list" role="list" aria-live="polite"><p class="home-loading">正在读取排行榜…</p></div>
+    </section>
+  </div>
+
+  <section class="home-recommend" aria-labelledby="homeRecTitle">
+    <div class="home-card-head"><div><h2 id="homeRecTitle">推荐赛题</h2><p>从推荐电路开始，点击只会进入赛前配置，不会自动开赛</p></div><a class="home-more" href="/task-library">浏览完整题库 <svg class="ico" aria-hidden="true"><use href="#i-right"/></svg></a></div>
+    <div id="homeRecommended" class="home-rec-grid"><p class="home-loading">正在读取赛题库…</p></div>
+  </section>
+  <p class="home-footnote">数据随本机服务同步；首页不会启动比赛，也不会改动进行中的对局。</p>
+</main>
+<script src="/assets/platform.js"></script>
+<script src="/assets/task-topology.js"></script>
+<script src="/assets/home.js"></script>
+</body></html>

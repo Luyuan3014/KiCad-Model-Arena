@@ -1,5 +1,6 @@
 const {$,esc,minsec,fmtTok,pct,costHtml}=window.Platform;
 let data=null,state=null,tasksList=[];
+const IS_RECORDS=location.pathname.replace(/\/+$/,'')==='/history-records';
 const MODE_ORDER=['legacy','standard','full','engineer'];
 const MODE_LABELS={legacy:'传统模式',standard:'标准模式',full:'增强模式',engineer:'自主模式'};
 const levelNum=t=>{const m=/^L(\d+)/.exec(t.level||'');return m?Number(m[1]):999;};
@@ -14,6 +15,19 @@ const gatePill=(s,passText='硬门槛过')=>{
  const txt=!auditDone(s)?gateLabel(s):(s.passed?passText:'未过硬门槛');
  return '<span class="pill '+cls+'">'+txt+'</span>';
 };
+
+function syncHistoryView(){
+ document.body.dataset.page=IS_RECORDS?'history-records':'leaderboard';
+ document.title=(IS_RECORDS?'历史战绩':'排行榜')+' · KiCad 硬件评测平台';
+ $('#historyPageEyebrow').textContent=IS_RECORDS?'ROUND HISTORY · 历史复盘':'LEADERBOARD · 同口径榜单';
+ $('#historyPageTitle').textContent=IS_RECORDS?'历史战绩':'排行榜';
+ $('#historyPageSubtitle').textContent=IS_RECORDS?'按赛题、难度与运行模式筛选历史轮次，打开只读复盘、工程文件与评审记录。':'跨轮次对比模型与思考档位的正式胜负、通过率、用时和 Token 成本；榜单按运行模式、题目版本与评分版本分组。';
+ $('#leaderboardPanel').hidden=IS_RECORDS;
+ $('#recordsPanel').hidden=!IS_RECORDS;
+ $('#histFootLeaderboard').hidden=IS_RECORDS;
+ if(IS_RECORDS)$('#viewRecordsLink').setAttribute('aria-current','page');else $('#viewRecordsLink').removeAttribute('aria-current');
+ if(IS_RECORDS)$('#viewLeaderboardLink').removeAttribute('aria-current');else $('#viewLeaderboardLink').setAttribute('aria-current','page');
+}
 
 const taskCell=(title,tid,tv,diff,lv)=>'<td class="wrap" style="min-width:130px"><b>'+esc(title||tid)+'</b><br><small class="muted">v'+esc(tv)+' · '+esc(diff||'—')+(lv?' '+esc(lv):'')+'</small></td>';
 function syncHistoryFilters(){
@@ -92,7 +106,9 @@ function renderHistory(){
     '<td class="mono" style="font-size:11.5px">'+minsec(a.seconds)+' / '+minsec(b.seconds)+'</td>'+
     '<td style="white-space:nowrap"><a class="tbl-link" title="只读复盘本轮" href="/rounds/'+esc(id)+'">复盘</a><a class="tbl-link" href="/files/'+esc(id)+'/" target="_blank" rel="noopener">文件</a><a class="tbl-link" title="自动规则评分报告" href="/files/'+esc(id)+'/'+encodeURIComponent('自动评审.md')+'" target="_blank" rel="noopener">自动</a>'+(r.manual?'<a class="tbl-link" title="人工评审记录" href="/files/'+esc(id)+'/'+encodeURIComponent('赛后评审.md')+'" target="_blank" rel="noopener">人工</a>':'')+'</td></tr>';
   }).join(''):'<tr><td colspan="9" class="muted" style="padding:16px">'+(tf||df||mf?'当前筛选条件下暂无历史轮次。':'暂无历史轮次。运行一轮后 results.json 与赛后评审.md 会保存在 Runs 下。')+'</td></tr>')+'</tbody>';
- $('#histFoot').textContent=(tf||df||mf?('筛选后显示 '+rrows.length+' / '+data.rounds.length+' 轮、榜单 '+srows.length+' / '+data.stats.length+' 组，上方汇总已按同一筛选范围重算。'+(mf?('当前模式榜：'+modeLabel(mf)+'。'):'')):('共收录 '+rrows.length+' 轮结果（新→旧）。'))+'「复盘」打开只读历史详情；「自动」查看逐项自动评分，「人工」（如有）查看人工评审记录。';
+ const filtered=!!(tf||df||mf);
+ $('#histFoot').textContent=(filtered?('筛选后显示 '+rrows.length+' / '+data.rounds.length+' 轮、榜单 '+srows.length+' / '+data.stats.length+' 组，上方汇总已按同一筛选范围重算。'+(mf?('当前模式榜：'+modeLabel(mf)+'。'):'')):('共收录 '+rrows.length+' 轮结果（新→旧）。'))+'「复盘」打开只读历史详情；「自动」查看逐项自动评分，「人工」（如有）查看人工评审记录。';
+ $('#histFootLeaderboard').textContent=filtered?('筛选后显示 '+srows.length+' / '+data.stats.length+' 个同口径榜单分组；汇总已按同一筛选范围重算。'+(mf?('当前模式榜：'+modeLabel(mf)+'。'):'')):('共收录 '+srows.length+' 个同口径榜单分组；按通过率、通过作品中位分与用时中位数排序，不以总分替代硬门槛。');
 }
 
 let refreshSeq=0;
@@ -107,6 +123,7 @@ async function refresh(){
   data=nextData;
   if(Array.isArray(nextTasks)&&nextTasks.length)tasksList=nextTasks;
   if(nextState)state=nextState;
+  if(nextState&&window.Platform?.syncState)window.Platform.syncState(nextState,true,'');
   $('#historyError').hidden=true;
   renderHistory();
   $('#emptyHistory').hidden=data.rounds.length>0;
@@ -124,4 +141,5 @@ $('#histDiffFilter').onchange=renderHistory;
 $('#histModeFilter').onchange=renderHistory;
 $('#histResetFilter').onclick=()=>{$('#histTaskFilter').value='';$('#histDiffFilter').value='';$('#histModeFilter').value='';renderHistory();};
 window.addEventListener('platform:pricing-saved',refresh);
+syncHistoryView();
 refresh();

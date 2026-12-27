@@ -100,6 +100,7 @@
    ?'<a class="tool-link" id="'+id+'" href="/rounds/'+encodeURIComponent(id==='roundPrev'?nav.older:nav.newer)+'" title="轮次 '+esc(id==='roundPrev'?nav.older:nav.newer)+'">'+label+'</a>'
    :'<span class="tool-link nav-disabled" id="'+id+'" aria-disabled="true">'+label+'</span>';
   $('#roundNav').innerHTML=navLink('roundPrev','← 上一轮')+navLink('roundNext','下一轮 →')+
+   '<a class="tool-link" id="roundHistory" href="/history-records">返回历史战绩</a>'+
    '<a class="tool-link" id="roundLeaderboard" href="/leaderboard">返回榜单</a>'+
    '<a class="tool-link" id="roundFiles" href="/files/'+encodeURIComponent(run)+'/">本轮文件</a>';
  }

@@ -86,6 +86,7 @@
 .round-error-card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:24px;margin-top:24px;max-width:760px}
 .round-error-card h1{font-size:22px;margin-bottom:10px}
 .round-error-card p{font-size:13px;line-height:1.7;margin-bottom:16px;overflow-wrap:anywhere}
+.round-error-actions{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap}
 .round-drc-btn{font:inherit;font-size:11px;color:var(--muted);background:#10161E;border:1px solid var(--line);border-radius:5px;padding:2px 6px;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
 .round-drc-btn:hover{border-color:var(--line2);color:var(--ink);background:var(--raise)}
 .round-drc-btn b{font-family:var(--mono);color:#D5DCE6}

@@ -129,7 +129,7 @@ import webbrowser, psutil, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from judge import GROUP_MAX, parse_drc_report
 from datetime import datetime
-from urllib.parse import urlsplit, unquote, parse_qs
+from urllib.parse import urlsplit, unquote, parse_qs, urlencode
 import tasks
 
 DEFAULT_TASK=tasks.get_task(tasks.DEFAULT_TASK_ID)
@@ -1271,24 +1271,25 @@ def files_for(project):
 
 FILES=files_for(_meta_of(DEFAULT_TASK)['project'])
 
-def round_page(data):
+def round_page(data,busy=False):
     title=str((data.get('task') or {}).get('title') or '历史轮次')
     raw=(json.dumps(data,ensure_ascii=False).replace('<','\\u003c').replace('>','\\u003e')
          .replace('&','\\u0026').replace('\u2028','\\u2028').replace('\u2029','\\u2029'))
     return Template((ROOT/'web'/'round.html').read_text('utf-8')).substitute(
-        task_title=escape(title),run=escape(data['run']),round_data=raw)
+        task_title=escape(title),run=escape(data['run']),round_data=raw,
+        shell_busy='1' if busy else '0')
 
-def round_error_page(message):
+def round_error_page(message,busy=False):
     return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
             '<title>无法打开历史复盘 · KiCad 硬件评测平台</title><link rel="icon" href="data:,">'
             '<link rel="stylesheet" href="/assets/platform.css"><link rel="stylesheet" href="/assets/round.css"></head>'
-            '<body data-page="round-error"><div data-platform-header="history"></div>'
+            f'<body data-page="round-error" data-shell-busy="{1 if busy else 0}"><div data-platform-header="history"></div>'
             '<main id="mainContent" class="round-main" tabindex="-1"><section class="round-error-card" role="alert">'
             '<small class="eyebrow">ROUND REVIEW · 历史复盘</small><h1>无法打开历史复盘</h1>'
-            '<p id="roundError">'+escape(message)+'</p><a id="roundErrorBack" class="tool-link" href="/leaderboard">返回排行榜</a>'
+            '<p id="roundError">'+escape(message)+'</p><div class="round-error-actions"><a id="roundErrorBack" class="tool-link" href="/leaderboard">返回排行榜</a><a id="roundErrorHistory" class="tool-link" href="/history-records">返回历史战绩</a></div>'
             '</section></main><script src="/assets/platform.js"></script></body></html>')
 
-def file_page(folder):
+def file_page(folder,busy=False):
     groups={'本轮汇总':[], 'A 组':[], 'B 组':[]}
     for name in files_for(round_project(folder)):
         if not (folder/name).is_file():continue
@@ -1298,7 +1299,8 @@ def file_page(folder):
     listing=''.join(f'<section><h2>{label}</h2>'+(''.join(links) or '暂无文件')+'</section>'
                     for label,links in groups.items())
     return Template((ROOT/'web'/'files.html').read_text('utf8')).substitute(
-        run=folder.name,folder=escape(str(folder)),listing=listing,task_title=escape(str(round_task(folder).get('title') or '当前赛题')))
+        run=folder.name,folder=escape(str(folder)),listing=listing,task_title=escape(str(round_task(folder).get('title') or '当前赛题')),
+        shell_busy='1' if busy else '0')
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
@@ -1312,15 +1314,33 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cross-Origin-Resource-Policy','same-origin')
         self.send_header('Content-Length',str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        try:self.wfile.write(data)
+        except (BrokenPipeError,ConnectionAbortedError,ConnectionResetError):pass
+    def redirect(self,location):
+        self.send_response(302)
+        self.send_header('Location',location)
+        self.send_header('Cache-Control','no-store')
+        self.send_header('X-Frame-Options','DENY')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Cross-Origin-Resource-Policy','same-origin')
+        self.send_header('Content-Length','0')
+        self.end_headers()
     def valid(self):
         return self.headers.get('Host')==self.server.address
     def do_GET(self):
         if not self.valid():return self.reply('Forbidden',code=403)
         split=urlsplit(self.path)
         path=split.path
-        if path=='/':return self.reply((ROOT/'web'/'index.html').read_bytes(),'text/html')
-        if path in ('/leaderboard','/leaderboard/'):return self.reply((ROOT/'web'/'history.html').read_bytes(),'text/html')
+        if path=='/':
+            params=parse_qs(split.query,keep_blank_values=True)
+            if 'task_id' in params or 'taskPicker' in params:
+                kept=[(k,v) for k in ('task_id','taskPicker') for v in params.get(k,[])]
+                kept.append(('new','1'))
+                return self.redirect('/arena?'+urlencode(kept))
+            return self.reply((ROOT/'web'/'home.html').read_bytes(),'text/html')
+        if path in ('/arena','/arena/'):return self.reply((ROOT/'web'/'index.html').read_bytes(),'text/html')
+        if path in ('/leaderboard','/leaderboard/','/history-records','/history-records/'):
+            return self.reply((ROOT/'web'/'history.html').read_bytes(),'text/html')
         if path in ('/task-library','/task-library/'):return self.reply((ROOT/'web'/'task-library.html').read_bytes(),'text/html')
         m=re.fullmatch(r'/assets/([A-Za-z0-9_-]+\.(?:css|js))',path)
         if m:
@@ -1342,10 +1362,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply('预览文件不存在',code=404)
         m=re.fullmatch(r'/rounds/('+RUN_ID+r')/?',path)
         if m:
-            try:return self.reply(round_page(round_review(m[1])),'text/html')
-            except RoundReviewError as e:return self.reply(round_error_page(e.message),'text/html',code=e.code)
+            try:return self.reply(round_page(round_review(m[1]),bool(busy)),'text/html')
+            except RoundReviewError as e:return self.reply(round_error_page(e.message,bool(busy)),'text/html',code=e.code)
         if path.startswith('/rounds/'):
-            return self.reply(round_error_page('轮次编号或路径无效'),'text/html',code=404)
+            return self.reply(round_error_page('轮次编号或路径无效',bool(busy)),'text/html',code=404)
         if path=='/tasks':
             return self.reply(json.dumps([tasks.public_task(t) for t in tasks.REGISTRY.values()],ensure_ascii=False),'application/json')
         if path=='/brief':
@@ -1366,10 +1386,12 @@ class Handler(BaseHTTPRequestHandler):
                 meta=round_task(cur_dir,cur_lanes)
                 rmode=round_mode(cur_dir,cur_lanes) if cur_dir else DEFAULT_MODE
                 rseries=round_series(cur_dir) if cur_dir else None
+                fresh_lanes=[dict(model=s['model'],effort=s['effort']) for s in fresh()]
             return self.reply(json.dumps(dict(busy=cur_busy,lanes=views,outcome=round_outcome(views) if cur_dir and not cur_busy else None,models=OPTIONS,
                                               pricing=pricing,run=cur_dir.name if cur_dir else '',limit=meta.get('limit',DEFAULT_LIMIT),task=meta,
                                               default_task=tasks.DEFAULT_TASK_ID,mode=rmode,
                                               default_mode=DEFAULT_MODE,modes=mode_public_info(),
+                                              fresh_lanes=fresh_lanes,
                                               task_modes={tid:allowed_modes_for_task(tid) for tid in tasks.REGISTRY},
                                               dependencies=dependency_status(),series=rseries,
                                               series_running=cur_series_running,series_completed=cur_series_completed,
@@ -1380,7 +1402,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/pricing':return self.reply(json.dumps(load_pricing(),ensure_ascii=False),'application/json')
         m=re.fullmatch(r'/files/('+RUN_ID+r')/(.*)',path)
         if m and (folder:=round_folder(m[1])):
-            if not m[2]:return self.reply(file_page(folder),'text/html')
+            if not m[2]:return self.reply(file_page(folder,bool(busy)),'text/html')
             name=unquote(m[2])
             if name in files_for(round_project(folder)):
                 f=folder/name

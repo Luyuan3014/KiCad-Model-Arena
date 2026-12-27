@@ -10,8 +10,8 @@
 </div>
 <main id="mainContent" class="history-main" tabindex="-1" aria-busy="true">
   <div class="history-hero">
-    <div><small class="eyebrow">LEADERBOARD &amp; ROUND HISTORY</small><h1>战绩与排行榜</h1><p>跨轮次对比模型与思考档位的正式胜负、通过率、用时和 Token 成本；榜单按运行模式与版本口径分组。</p></div>
-    <div class="history-actions"><a class="tool-link" href="/">进入竞技场</a><button id="priceOpenBtn" class="price-open" type="button">单价设置</button><button id="histRefresh" type="button">刷新战绩</button></div>
+    <div><small class="eyebrow" id="historyPageEyebrow">LEADERBOARD</small><h1 id="historyPageTitle">排行榜</h1><p id="historyPageSubtitle">跨轮次对比模型与思考档位的正式胜负、通过率、用时和 Token 成本；榜单按运行模式、题目版本与评分版本分组。</p></div>
+    <div class="history-actions"><nav class="view-switch" aria-label="战绩视图切换"><a id="viewLeaderboardLink" class="tool-link" href="/leaderboard">排行榜</a><a id="viewRecordsLink" class="tool-link" href="/history-records">历史战绩</a></nav><a class="tool-link" href="/arena">进入竞技场</a><a class="tool-link" href="/arena?new=1">创建比赛</a><button id="priceOpenBtn" class="price-open" type="button">单价设置</button><button id="histRefresh" type="button">刷新战绩</button></div>
   </div>
   <div id="historyError" class="history-error" role="alert" hidden></div>
   <section class="panel history-controls" aria-label="战绩筛选与汇总">
@@ -28,19 +28,20 @@
   <section id="emptyHistory" class="empty-state" hidden>
     <h2>还没有已保存的比赛战绩</h2>
     <p>完成一轮比赛后会自动生成独立评分报告和战绩记录。你也可以先去浏览赛题或调整双方配置。</p>
-    <a href="/">去竞技场创建比赛</a>
+    <a href="/arena?new=1">去竞技场创建比赛</a>
   </section>
 
-  <section class="panel" aria-labelledby="leaderboardHeading">
+  <section class="panel" id="leaderboardPanel" aria-labelledby="leaderboardHeading">
     <div class="panel-head"><div><h2 id="leaderboardHeading">模型战绩榜</h2><span class="board-head-note">同模式、同题版本与评分版本分榜；「模式榜」筛选会同步重算下方轮次与上方汇总。</span></div></div>
     <div class="table-wrap history-table-wrap"><table class="data" id="statsTable"></table></div>
   </section>
 
-  <section class="panel" aria-labelledby="roundsHeading">
-    <div class="panel-head"><div><h2 id="roundsHeading">历史轮次</h2><span class="board-head-note">每轮可打开工程文件或查看自动/人工评审记录。</span></div></div>
+  <section class="panel" id="recordsPanel" aria-labelledby="roundsHeading" hidden>
+    <div class="panel-head"><div><h2 id="roundsHeading">历史轮次</h2><span class="board-head-note">每轮可打开只读复盘、工程文件或自动/人工评审记录。</span></div></div>
     <div class="table-wrap history-table-wrap"><table class="data" id="historyTable"></table></div>
     <p class="hist-note" id="histFoot" role="status">正在加载战绩…</p>
   </section>
+  <p class="hist-note" id="histFootLeaderboard" role="status" hidden>正在加载排行榜…</p>
 </main>
 <script src="/assets/platform.js"></script>
 <script src="/assets/history.js"></script>
