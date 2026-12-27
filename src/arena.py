@@ -415,14 +415,16 @@ def _load_snapshot_doc(folder):
     except (OSError,ValueError):pass
     return None
 
-def load_round_snapshot(folder):
-    d=_load_snapshot_doc(folder)
-    if not d:return None
+def _snapshot_parts(d):
+    if not isinstance(d,dict):return None
     task,brief=d.get('task'),d.get('brief')
     if isinstance(task,dict) and isinstance(task.get('id'),str) and isinstance(task.get('title'),str) and task['title'].strip() \
             and isinstance(brief,str) and brief.strip():
         return task,brief
     return None
+
+def load_round_snapshot(folder):
+    return _snapshot_parts(_load_snapshot_doc(folder))
 
 def _round_lanes(folder,lanes_data=None):
     if lanes_data is not None:return lanes_data if isinstance(lanes_data,list) else None
@@ -522,6 +524,15 @@ def round_folder(name):
     folder=RUNS/name
     if re.fullmatch(RUN_ID,name) and folder.is_dir() and folder.resolve()==RUNS.resolve()/name:
         return folder
+
+def _round_file(folder,rel):
+    if not folder:return None
+    try:
+        base=Path(folder).resolve()
+        f=base/rel
+        if f.is_symlink() or not f.is_file() or f.resolve()!=base/rel:return None
+        return f
+    except OSError:return None
 
 def valid_result(s):
     counts=('calls','seconds','sch','pcb','parts','nets','footprints','erc','drc','open','parity','warns')
@@ -870,7 +881,9 @@ def _load_preview_views(review):
     if not review:return out
     fin=lambda v:isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v)
     for kind in ('sch','pcb'):
-        try:m=json.loads((Path(review)/f'{kind}.view.json').read_text('utf-8'))
+        f=Path(review)/f'{kind}.view.json'
+        if f.is_symlink():continue
+        try:m=json.loads(f.read_text('utf-8'))
         except (OSError,ValueError):continue
         if not isinstance(m,dict) or m.get('v')!=1 or m.get('kind')!=kind:continue
         if not (fin(m.get('k')) and m['k']>0 and fin(m.get('ox')) and fin(m.get('oy'))):continue
@@ -946,6 +959,106 @@ def round_outcome(views):
         w='A' if sa>sb else 'B'
         return make('higher_score',w,w,True,f'双方通过，{w} 组质量分更高（{sa} 比 {sb} 分），计入正式战绩')
     return make('draw','tie',None,True,f'双方通过且同分（{_clean_num(sa)} 分），正式平局，计入战绩')
+
+class RoundReviewError(Exception):
+    def __init__(self,message,code=404):
+        super().__init__(message);self.message=message;self.code=code
+
+def _read_round_results(folder):
+    f=folder/'results.json'
+    if f.is_symlink():raise RoundReviewError('轮次结果损坏（results.json 不可读取）',422)
+    if not f.exists():raise RoundReviewError('轮次结果缺失（results.json 不存在）',404)
+    if not f.is_file() or f.resolve()!=folder.resolve()/'results.json':
+        raise RoundReviewError('轮次结果损坏（results.json 路径无效）',422)
+    try:saved=json.loads(f.read_text('utf-8'))
+    except (OSError,UnicodeError,ValueError):raise RoundReviewError('轮次结果损坏（results.json 无法解析）',422)
+    if not (isinstance(saved,list) and len(saved)==2 and all(map(valid_result,saved))):
+        raise RoundReviewError('轮次结果损坏（需包含 A/B 两条有效记录）',422)
+    return saved
+
+def _read_round_snapshot(folder):
+    f=folder/'task.json'
+    if f.is_symlink():raise RoundReviewError('题目快照损坏（task.json 不可读取）',422)
+    if not f.exists():return None
+    if not f.is_file() or f.resolve()!=folder.resolve()/'task.json':
+        raise RoundReviewError('题目快照损坏（task.json 路径无效）',422)
+    try:doc=json.loads(f.read_text('utf-8'))
+    except (OSError,UnicodeError,ValueError):raise RoundReviewError('题目快照损坏（task.json 无法解析）',422)
+    if _snapshot_parts(doc) is None:
+        raise RoundReviewError('题目快照损坏（task.json 缺少有效题目或题面）',422)
+    if 'mode' in doc and not valid_mode(doc['mode']):
+        raise RoundReviewError('题目快照损坏（运行模式无效）',422)
+    if doc.get('series') is not None and _clean_series(doc.get('series')) is None:
+        raise RoundReviewError('题目快照损坏（重复对测信息无效）',422)
+    return doc
+
+def _clean_score_detail(items):
+    out=[]
+    for it in items[:500] if isinstance(items,list) else []:
+        if not isinstance(it,dict):continue
+        g,n,got,mx=it.get('group'),it.get('name'),it.get('got'),it.get('max')
+        if not isinstance(g,str) or not isinstance(n,str) or not _valid_num(got) or not _valid_num(mx) or mx<=0:continue
+        note=it.get('note')
+        out.append(dict(group=g,name=n,got=_clean_num(got),max=_clean_num(mx),ok=it.get('ok') is True,
+                        note=note if isinstance(note,str) else ''))
+    return out
+
+def _round_openable(name):
+    folder=round_folder(name)
+    if not folder:return False
+    try:_read_round_results(folder);_read_round_snapshot(folder);return True
+    except RoundReviewError:return False
+
+def _round_neighbors(run):
+    try:names=sorted(p.name for p in RUNS.iterdir()
+                     if p.is_dir() and re.fullmatch(RUN_ID,p.name) and round_folder(p.name))
+    except OSError:names=[]
+    if run not in names:return dict(older=None,newer=None)
+    idx=names.index(run)
+    older=next((n for n in reversed(names[:idx]) if _round_openable(n)),None)
+    newer=next((n for n in names[idx+1:] if _round_openable(n)),None)
+    return dict(older=older,newer=newer)
+
+def round_review(run):
+    if not isinstance(run,str) or not re.fullmatch(RUN_ID,run):raise RoundReviewError('轮次编号或路径无效',404)
+    folder=round_folder(run)
+    if not folder:raise RoundReviewError('轮次不存在',404)
+    saved=_read_round_results(folder)
+    snapshot=_read_round_snapshot(folder)
+    pricing={'currency':'¥','models':{}}
+    views=[]
+    for side,s in zip('AB',saved):
+        v=history_lane(folder,side,s,pricing)
+        try:_,det=ensure_score(folder,side,s)
+        except Exception:det=s.get('score_detail') if isinstance(s.get('score_detail'),list) else []
+        detail=_clean_score_detail(det)
+        v['score_detail']=detail
+        present={it['group'] for it in detail}
+        v['groups']={g:([v['groups'][g][0],v['groups'][g][1]] if g in present else [None,v['groups'][g][1]])
+                     for g in v['groups']}
+        metas=_load_preview_views(folder/(side+'-review'))
+        pv={}
+        for kind in ('sch','pcb'):
+            image=_round_file(folder,f'{side}-review/{kind}.png')
+            pv[kind]=dict(available=bool(image),meta=metas.get(kind) if image else None)
+        v['previews']=pv
+        views.append(v)
+    outcome=round_outcome(views)
+    if outcome is None:
+        mirror=views[0]['model']==views[1]['model'] and views[0].get('effort')==views[1].get('effort')
+        outcome=dict(outcome_version=OUTCOME_VERSION,reason='pending',winner=None,leader=None,counted=False,
+                     mirror=mirror,note='复核未结束，暂不判胜')
+    tmeta=round_task(folder,saved)
+    rmode=round_mode(folder,saved)
+    minfo=MODES.get(rmode) if isinstance(rmode,str) else None
+    neighbors=_round_neighbors(run)
+    used={v['model'] for v in views if isinstance(v.get('model'),str)}
+    models={k:OPTIONS[k] for k in used if k in OPTIONS}
+    return dict(run=run,task=tmeta,brief=snapshot['brief'] if snapshot else None,snapshot=snapshot is not None,
+                mode=dict(id=rmode,label=minfo['label'] if minfo else ('未知模式' if rmode is None else str(rmode)),
+                          description=minfo['desc'] if minfo else ''),
+                series=round_series(folder),legacy=any('audit_status' not in s for s in saved),
+                lanes=views,outcome=outcome,models=models,neighbors=neighbors)
 
 def build_history():
     pricing=load_pricing();rounds=[];agg={}
@@ -1138,6 +1251,23 @@ def files_for(project):
 
 FILES=files_for(_meta_of(DEFAULT_TASK)['project'])
 
+def round_page(data):
+    title=str((data.get('task') or {}).get('title') or '历史轮次')
+    raw=(json.dumps(data,ensure_ascii=False).replace('<','\\u003c').replace('>','\\u003e')
+         .replace('&','\\u0026').replace('\u2028','\\u2028').replace('\u2029','\\u2029'))
+    return Template((ROOT/'web'/'round.html').read_text('utf-8')).substitute(
+        task_title=escape(title),run=escape(data['run']),round_data=raw)
+
+def round_error_page(message):
+    return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+            '<title>无法打开历史复盘 · KiCad 硬件评测平台</title><link rel="icon" href="data:,">'
+            '<link rel="stylesheet" href="/assets/platform.css"><link rel="stylesheet" href="/assets/round.css"></head>'
+            '<body data-page="round-error"><div data-platform-header="history"></div>'
+            '<main id="mainContent" class="round-main" tabindex="-1"><section class="round-error-card" role="alert">'
+            '<small class="eyebrow">ROUND REVIEW · 历史复盘</small><h1>无法打开历史复盘</h1>'
+            '<p id="roundError">'+escape(message)+'</p><a id="roundErrorBack" class="tool-link" href="/leaderboard">返回排行榜</a>'
+            '</section></main><script src="/assets/platform.js"></script></body></html>')
+
 def file_page(folder):
     groups={'本轮汇总':[], 'A 组':[], 'B 组':[]}
     for name in files_for(round_project(folder)):
@@ -1177,6 +1307,20 @@ class Handler(BaseHTTPRequestHandler):
             f=ROOT/'web'/'assets'/m[1]
             if f.is_file():return self.reply(f.read_bytes(),'text/css' if f.suffix=='.css' else 'text/javascript')
             return self.reply('Not found',code=404)
+        m=re.fullmatch(r'/rounds/('+RUN_ID+r')/previews/([AB])/(sch|pcb)\.png',path)
+        if m:
+            folder=round_folder(m[1])
+            f=_round_file(folder,f'{m[2]}-review/{m[3]}.png') if folder else None
+            if not f:return self.reply('预览文件不存在',code=404)
+            return self.reply(f.read_bytes(),'image/png')
+        if path.startswith('/rounds/') and '/previews/' in path:
+            return self.reply('预览文件不存在',code=404)
+        m=re.fullmatch(r'/rounds/('+RUN_ID+r')/?',path)
+        if m:
+            try:return self.reply(round_page(round_review(m[1])),'text/html')
+            except RoundReviewError as e:return self.reply(round_error_page(e.message),'text/html',code=e.code)
+        if path.startswith('/rounds/'):
+            return self.reply(round_error_page('轮次编号或路径无效'),'text/html',code=404)
         if path=='/tasks':
             return self.reply(json.dumps([tasks.public_task(t) for t in tasks.REGISTRY.values()],ensure_ascii=False),'application/json')
         if path=='/brief':

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>历史复盘 · $task_title · $run</title><link rel="icon" href="data:,">
+<link rel="stylesheet" href="/assets/platform.css">
+<link rel="stylesheet" href="/assets/review-compare.css">
+<link rel="stylesheet" href="/assets/round.css">
+</head>
+<body data-page="round">
+<div data-platform-header="history"></div>
+<main id="mainContent" class="round-main" tabindex="-1" aria-busy="true">
+  <header class="round-hero">
+    <div class="round-hero-main">
+      <small class="eyebrow">ROUND REVIEW · 历史复盘</small>
+      <h1 id="roundTitle">正在加载历史轮次…</h1>
+      <p id="roundSubtitle" class="round-subtitle"></p>
+      <div id="roundMeta" class="round-meta"></div>
+    </div>
+    <nav id="roundNav" class="round-nav" aria-label="历史轮次导航"></nav>
+  </header>
+  <div id="roundError" class="round-error" role="alert" hidden></div>
+
+  <section id="roundVerdict" class="round-verdict" aria-label="本轮判定" hidden>
+    <div class="round-verdict-main"><span class="round-verdict-dot" aria-hidden="true"></span><strong id="roundVerdictText"></strong></div>
+    <p id="roundVerdictNote"></p>
+  </section>
+
+  <section class="round-section" aria-labelledby="roundLanesTitle">
+    <div class="round-section-head"><div><h2 id="roundLanesTitle">双方结果</h2><p>模型档位、硬门槛、用时、工具调用与 Token 均来自该轮磁盘结果。</p></div></div>
+    <div id="roundLanes" class="round-lanes"></div>
+  </section>
+
+  <section class="round-section" aria-labelledby="roundPreviewTitle">
+    <div class="round-section-head">
+      <div><h2 id="roundPreviewTitle">图纸复盘</h2><p id="roundPreviewNote">原理图 / PCB 只读切换；滚轮缩放、拖拽平移，旧版无坐标变换时按原图显示。</p></div>
+      <div id="roundViewSwitch" class="round-seg" role="group" aria-label="图纸视图">
+        <button type="button" data-kind="sch" aria-pressed="true">原理图</button>
+        <button type="button" data-kind="pcb" aria-pressed="false">PCB</button>
+      </div>
+    </div>
+    <div id="roundPreviews" class="round-previews"></div>
+  </section>
+
+  <section class="review-compare" id="reviewCompare" aria-labelledby="compareTitle" tabindex="-1" hidden>
+    <div class="compare-head">
+      <div><div class="compare-title-row"><h2 id="compareTitle">本轮对比</h2><span id="compareDataBadge" class="pill ok">数据完整</span></div><p id="compareScopeNote" class="compare-scope-note">数据来自本轮磁盘结果、题目快照与受限预览文件；差值均为 A−B，仅用于解释评分构成。</p></div>
+      <a class="tool-link compare-top-link" href="#roundPreviews">返回图纸</a>
+    </div>
+    <div class="compare-lane-legend" id="compareLaneLegend" aria-label="双方模型"></div>
+    <div class="compare-kpis">
+      <div class="compare-kpi"><span class="kpi-label">总分差（A−B）</span><div class="score-diff-line"><strong id="compareScoreDiff">—</strong><small>分</small></div><div id="compareScoreLead" class="kpi-sub"></div><div class="formal-slot"><span id="compareFormalVerdict" class="pill mut">正式判定：—</span></div></div>
+      <div class="compare-kpi"><span class="kpi-label">双方硬门槛结论</span><div id="compareGateSummary" class="compare-gates"></div></div>
+      <div class="compare-kpi"><span class="kpi-label">最大分项差值</span><strong id="compareMaxGroup" class="max-group-val">—</strong><p id="compareMaxNote" class="kpi-sub max-note"></p></div>
+    </div>
+    <div class="compare-tables">
+      <div class="compare-table-card"><h3>五类评分子项</h3><div class="compare-table-wrap" tabindex="0" role="region" aria-label="五类评分对比表，可横向滚动"><table class="compare-table" id="compareGroupsTable"><caption class="sr-only">五类评分子项双方得分与差值（A−B）</caption><thead><tr><th scope="col">评分子项</th><th scope="col">A 组</th><th scope="col">B 组</th><th scope="col">差值 A−B</th><th scope="col">成对条形</th></tr></thead><tbody></tbody></table></div></div>
+      <div class="compare-table-card"><h3>工程指标差异</h3><div class="compare-table-wrap" tabindex="0" role="region" aria-label="工程指标差异表"><table class="compare-table" id="compareMetricsTable"><caption class="sr-only">双方工程指标与差值（A−B）</caption><thead><tr><th scope="col">工程指标</th><th scope="col">A 组</th><th scope="col">B 组</th><th scope="col">差值 A−B</th></tr></thead><tbody></tbody></table></div></div>
+    </div>
+    <p id="compareOutcomeNote" class="compare-outcome-note"></p>
+  </section>
+
+  <section class="round-section" aria-labelledby="roundScoreTitle">
+    <div class="round-section-head"><div><h2 id="roundScoreTitle">评分明细</h2><p>逐项得分与判定依据只读自该轮自动评分；不重算或改写历史结果。</p></div></div>
+    <div id="roundScoreDetail" class="round-score-wrap"></div>
+  </section>
+
+  <section class="round-section" id="roundBriefSection" aria-labelledby="roundBriefTitle" hidden>
+    <details class="round-brief" open><summary id="roundBriefTitle">本轮冻结题面</summary><pre id="roundBrief"></pre></details>
+  </section>
+</main>
+<script id="roundData" type="application/json">$round_data</script>
+<script src="/assets/platform.js"></script>
+<script src="/assets/review-compare.js"></script>
+<script src="/assets/round.js"></script>
+</body></html>

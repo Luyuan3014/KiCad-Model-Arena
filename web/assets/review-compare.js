@@ -70,7 +70,8 @@
 
   const coreComplete=ma.status==='已交卷'&&mb.status==='已交卷'&&ma.auditComplete&&mb.auditComplete&&sa!==null&&sb!==null&&rows.every(r=>r.ag!==null&&r.am!==null&&r.bg!==null&&r.bm!==null);
   const metricsComplete=mrows.every(r=>r.aVal!==null&&r.bVal!==null);
-  let level='complete',badgeText='数据完整',badgeCls='pill ok',scopeNote='数据来自本轮 /state 已返回字段；差值均为 A−B，仅用于解释评分构成，不代表因果。';
+  const source=typeof state?.compareSource==='string'&&state.compareSource?state.compareSource:'本轮 /state 已返回字段';
+  let level='complete',badgeText='数据完整',badgeCls='pill ok',scopeNote='数据来自'+source+'；差值均为 A−B，仅用于解释评分构成，不代表因果。';
   if(!coreComplete){level='incomplete';badgeText='数据不完整';badgeCls='pill warn';scopeNote='数据不完整，仅供定位差异：分数、门槛或分项尚未确认/缺失；缺失值以「—」标注，不产生新的胜负结论。';}
   else if(!metricsComplete){level='partial-metrics';badgeText='部分指标缺失';badgeCls='pill mut';scopeNote='评分与门槛字段完整；部分工程指标缺失并以「—」显示。对比仅供定位差异，不代表根因。';}
   const outcomeNote=o&&typeof o.note==='string'&&o.note?o.note:(coreComplete?'本轮未返回后端 outcome 说明。':'后端胜负结论未完成：当前差值仅供定位差异，不产生正式胜方。');
