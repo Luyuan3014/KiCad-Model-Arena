@@ -1579,7 +1579,7 @@ def write_report(folder,lanes):
                 lines.append('- 未通过/未确认原因（passed_reasons）：')
                 for reason in pr:lines.append(f'  - {md(reason)}')
             else:
-                lines.append('- 未通过原因：无（passed=True）。')
+                lines.append('- 硬门槛通过。' if v.get('passed') is True and v.get('audit_status')=='complete' else '- 未保存具体原因。')
             lines.append(f"- 规则检查状态：`{md(v.get('rule_status') or '—')}`，复核状态：`{md(v.get('audit_status'))}`")
         lines+=['','## 五拍循环与引脚功能核对','']
         for side,v in zip('AB',views):

@@ -275,18 +275,18 @@
   }).join(''):'<li style="'+liStyle+'">未触发 49/59/79 分上限。</li>';
   const pr=Array.isArray(s.passed_reasons)?s.passed_reasons.filter(x=>typeof x==='string'):[];
   const prHtml=pr.length?'<ul style="'+ulStyle+'">'+pr.map(x=>'<li style="'+liStyle+'">'+esc(x)+'</li>').join('')+'</ul>'
-   :'<p class="muted" style="margin:4px 0">无（passed=true）。</p>';
+   :'<p class="muted" style="margin:4px 0">'+(s.passed===true&&s.audit_status==='complete'?'硬门槛通过。':'未保存具体原因。')+'</p>';
   const fc=Array.isArray(s.functional_checks)?s.functional_checks.filter(r=>r&&typeof r==='object'):[];
   const cyc=fc.find(r=>r.rule==='five_step_cycle');
   const cycHtml=cyc?('<p style="margin:4px 0;overflow-wrap:anywhere"><b>五拍循环结论</b>（'+esc(stLabel[cyc.status]||cyc.status||'—')+'）：'+esc(cyc.actual||'')+'</p>')
    :'<p class="muted" style="margin:4px 0">无五拍循环推演记录。</p>';
-  const fcItems=fc.map(r=>'<li style="'+liStyle+'"><b>'+esc(r.name||r.rule||'')+'</b>［'+esc(stLabel[r.status]||r.status||'—')+'，满足='+esc(r.ok?'是':'否')+'］<br>期望：'+esc(r.expected||'')+'<br>实际：'+esc(r.actual||'')+'<br><small class="muted">影响：'+esc(r.impact||'')+'</small></li>').join('');
+  const fcItems=fc.map(r=>'<li style="'+liStyle+'"><b>'+esc(r.name||r.rule||'')+'</b>［'+esc(stLabel[r.status]||r.status||'—')+'］<br>期望：'+esc(r.expected||'')+'<br>实际：'+esc(r.actual||'')+'<br><small class="muted">影响：'+esc(r.impact||'')+'</small></li>').join('');
   return '<div class="round-v2-extra" style="padding:4px 11px 10px;border-bottom:1px solid var(--line);font-size:12px;line-height:1.5">'
    +'<div style="margin:4px 0 6px"><b>最终分</b> '+esc(scV===null?'—':fmtNum(scV))+' / 100 · <b>原始分（六项合计）</b> '+esc(rawV===null?'—':fmtNum(rawV))+' · 评分 v2</div>'
    +'<div style="font-weight:600;margin-top:6px">封顶原因与实际上限</div><ul style="'+ulStyle+'">'+capsItems+'</ul>'
-   +'<div style="font-weight:600;margin-top:6px">未通过 / 未确认原因（passed_reasons）</div>'+prHtml
+   +'<div style="font-weight:600;margin-top:6px">硬门槛与复核结果</div>'+prHtml
    +'<div style="font-weight:600;margin-top:6px">五拍循环与引脚功能核对</div>'+cycHtml
-   +'<details class="round-func-list" open><summary>逐条引脚功能规则（'+fc.length+' 条，点击折叠）</summary><ul style="'+ulStyle+'">'+fcItems+'</ul></details>'
+   +'<details class="round-func-list"><summary>逐条引脚功能规则（'+fc.length+' 条）</summary><ul style="'+ulStyle+'">'+fcItems+'</ul></details>'
    +'<div class="muted" style="margin-top:4px;font-size:11px">'+esc('仅验证指定电路的网表连接与逻辑推演，未进行 SPICE 仿真或实物验证')+'</div>'
    +'</div>';
  }

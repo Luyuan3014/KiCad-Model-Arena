@@ -105,6 +105,11 @@ if True:
     for src_s in v2_lanes:
         s2 = {k: v for k, v in src_s.items() if k != 'score_detail'}
         nd_lanes.append(s2)
+    nd_lanes[0].update(passed=False, passed_reasons=[])
+    nd_lanes[1].update(passed=True, audit_status='failed', passed_reasons=[])
+    arena.write_report(run_nd, nd_lanes)
+    incomplete_report = (run_nd / '自动评审.md').read_text(encoding='utf-8')
+    assert incomplete_report.count('未保存具体原因') == 2 and 'passed=True' not in incomplete_report
     (run_nd / 'results.json').write_text(json.dumps(nd_lanes, ensure_ascii=False), encoding='utf-8')
     (run_nd / '自动评审.md').write_text('缺明细旧报告\n', encoding='utf-8')
 
@@ -163,6 +168,7 @@ try:
                 cell0 = page.locator('#compareGroupsTable tbody tr').nth(0).locator('td').nth(1).text_content()
                 assert '—' in cell0 and '0 /' not in cell0, cell0
                 expect(page.locator('#roundScoreDetail')).to_contain_text('未保存逐项评分明细')
+                expect(page.locator('#roundScoreDetail')).to_contain_text('未保存具体原因')
                 assert page.locator('#roundScoreDetail .round-score-table').count() == 0
                 assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), label
 
@@ -195,6 +201,12 @@ try:
                     box = page.locator('#scoreModal').bounding_box()
                     assert box and box['width'] <= width + 1, (width, box)
                     page.evaluate("document.getElementById('scoreModal').close()")
+
+                no_reason = dict(v2_lanes[0], passed=False, passed_reasons=[])
+                with patch.multiple(arena, run_dir=run_v2, lanes=[no_reason, v2_lanes[1]], busy=False):
+                    page.goto(base_url + '/arena', wait_until='domcontentloaded')
+                    page.locator('.score-btn:not([disabled])').first.click()
+                    expect(page.locator('#scoreBody')).to_contain_text('未保存具体原因')
 
                 with patch.multiple(arena, run_dir=run_v1, lanes=v1_lanes, busy=False):
                     page.goto(base_url + '/arena', wait_until='domcontentloaded')
