@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>赛题库 · KiCad 硬件评测平台</title><link rel="icon" href="data:,">
+<link rel="stylesheet" href="/assets/platform.css"><link rel="stylesheet" href="/assets/task-library.css">
+</head>
+<body data-page="tasks">
+<div data-platform-header="tasks"></div>
+<main id="mainContent" class="library-main" tabindex="-1">
+  <header class="library-hero">
+    <div><small class="eyebrow">TASK LIBRARY · 评测基准</small><h1>赛题库</h1><p>按电路拓扑、难度与工程规模浏览全部评测赛题，查看完整题面。选用此题只会带回竞技场设置，绝不自动开赛。</p></div>
+    <div class="library-hero-actions"><a class="tool-link" href="/">进入竞技场</a><button id="libReloadBtn" type="button">刷新题库</button></div>
+  </header>
+
+  <section class="lib-toolbar" aria-label="赛题筛选与状态">
+    <div class="library-filters" role="group" aria-label="题库筛选">
+      <label>难度 <select id="libDifficultyFilter" aria-label="难度筛选"></select></label>
+      <label class="lib-search-box">搜索 <input id="libSearch" class="lib-search-input" type="search" placeholder="搜索题名或摘要…" aria-label="搜索题名或摘要"></label>
+      <button id="libResetFilters" type="button">重置筛选</button>
+    </div>
+    <div class="lib-status-row"><p id="libCount" class="lib-count" role="status">正在加载题库…</p><p id="libSelectHint" class="lib-select-hint">只跳转回竞技场设置，不会自动启动比赛</p></div>
+    <p id="libSelectBanner" class="lib-select-banner" role="status" hidden></p>
+    <div id="libLoadError" class="lib-error" role="alert" hidden><span id="libLoadErrorText"></span><button id="libRetryTasks" class="mini" type="button">重试题库</button></div>
+  </section>
+
+  <div id="taskGrid" class="task-grid" aria-label="赛题卡片列表" hidden></div>
+  <section id="libEmpty" class="lib-empty" aria-labelledby="libEmptyTitle" hidden>
+    <h2 id="libEmptyTitle">没有符合筛选或搜索条件的赛题</h2>
+    <p>当前难度或关键词没有匹配的题目。清除筛选后可重新浏览全部赛题。</p>
+    <button id="libEmptyReset" type="button">清除筛选与搜索</button>
+  </section>
+</main>
+
+<dialog id="libBriefModal" class="dlg lib-brief-dialog" aria-labelledby="libBriefTitle">
+  <div class="dlg-head"><div><h2 id="libBriefTitle">完整题面</h2><p id="libBriefMeta" class="dlg-sub"></p></div><button id="libBriefClose" type="button" class="icon-btn" aria-label="关闭完整题面" title="关闭"><svg class="ico"><use href="#i-close"/></svg></button></div>
+  <div class="body">
+    <div id="libBriefTopo" class="lib-brief-topo" aria-hidden="true"></div>
+    <p id="libBriefSummary" class="lib-brief-summary"></p>
+    <div class="lib-brief-status-row"><span id="libBriefStatus" role="status">正在读取题面…</span></div>
+    <div id="libBriefError" class="lib-error" role="alert" hidden><span id="libBriefErrorText"></span><button id="libBriefRetry" class="mini" type="button">重试题面</button></div>
+    <pre id="libBriefText" tabindex="0" aria-label="完整题面正文"></pre>
+  </div>
+</dialog>
+
+<script src="/assets/platform.js"></script>
+<script src="/assets/task-topology.js"></script>
+<script src="/assets/task-library.js"></script>
+</body></html>

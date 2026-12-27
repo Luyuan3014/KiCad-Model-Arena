@@ -1,0 +1,829 @@
+const {$,esc,icon,minsec,fmtTok,pct,post,costHtml}=window.Platform,cards=[],taskTopology=window.TaskTopology;
+let mode='sch',state,closed=false,pending=false,focusMode=true,showIssues=true,lastPhase=null,modalReadonly=false,historyData=null,reviewMetaRun=null;
+let configuredRun, tasksList=[], tasksReady=false, connected=false, selectedTaskId=null, modalTaskId=null, taskErr='', connErr='', briefErr='', briefSeq=0, briefForId=null, detailForId=null;
+let selectedMode='standard', selectedRounds=1;
+const MODE_ORDER=['legacy','standard','full','engineer'];
+const MODE_LABELS={legacy:'传统模式',standard:'标准模式',full:'增强模式',engineer:'自主模式'};
+const BRIEF_HINT='点击「查看完整题面」预览题面';
+const GSHORT={'电路连接':'电路','元件与封装':'元件','原理图可读性':'原理图','PCB':'PCB','验证':'验证'};
+const hasScore=s=>s.score!==null&&s.score!==undefined;
+const auditDone=s=>s.audit_status==='complete';
+const gateLabel=s=>s.audit_status==='pending'?'复核未结束':'复核不完整';
+const gateText=s=>!auditDone(s)?'未确认（'+gateLabel(s)+'）':s.passed?'通过':'未通过';
+const levelNum=t=>{const m=/^L(\d+)/.exec(t.level||'');return m?Number(m[1]):999;};
+const sortedTasks=()=>[...tasksList].sort((a,b)=>levelNum(a)-levelNum(b)||String(a.id).localeCompare(String(b.id)));
+const taskById=id=>tasksList.find(t=>t.id===id)||null;
+const modeLabel=m=>m==null?'未知模式':(state?.modes?.[m]?.label||MODE_LABELS[m]||String(m));
+function taskModesFor(tid){
+ if(Array.isArray(state?.task_modes?.[tid]))return state.task_modes[tid];
+ return tid==='open-led'?['engineer']:['legacy','standard','full'];
+}
+function modeAllowed(m,tid){return !!tid&&MODE_ORDER.includes(m)&&taskModesFor(tid).includes(m);}
+function ensureModeForTask(){
+ if(!selectedTaskId)return;
+ const allowed=taskModesFor(selectedTaskId);
+ if(!allowed.includes(selectedMode))selectedMode=allowed.includes('standard')?'standard':(allowed[0]||'standard');
+}
+function setMaxEfforts(){
+ if(state?.busy||pending||!state?.models)return false;
+ for(const card of cards){
+  const m=card.querySelector('.model').value,eff=card.querySelector('.effort');
+  const list=state.models[m]?.efforts,max=Array.isArray(list)&&list.length?list[list.length-1]:null;
+  if(max&&[...eff.options].some(o=>o.value===max))eff.value=max;
+ }
+ render();
+ return true;
+}
+function renderModeControls(){
+ const ms=$('#runModeSelect'),rs=$('#repeatSelect');
+ const activeMode=state?.busy?state.mode:selectedMode;
+ const activeTask=state?.busy?state.task?.id:selectedTaskId;
+ $('#modeScope').textContent=state?.run&&!state.busy?'下轮模式':'本轮模式';
+ $('#runConfigBar').hidden=!!state&&!state.modes;
+ if(ms.options.length!==MODE_ORDER.length){
+  ms.replaceChildren(...MODE_ORDER.map(m=>new Option(modeLabel(m),m)));
+  rs.innerHTML='<option value="1">1 轮</option><option value="3">3 轮</option><option value="5">5 轮</option>';
+ }
+ for(const o of ms.options){o.textContent=modeLabel(o.value);o.disabled=activeTask?!modeAllowed(o.value,activeTask):o.value==='engineer';}
+ ms.value=activeMode;rs.value=String(state?.busy?(state.series?.total||1):selectedRounds);
+ ms.disabled=!!state?.busy||pending;rs.disabled=!!state?.busy||pending;
+ $('#maxEffortBtn').disabled=!!state?.busy||pending||!state?.models;
+ const mi=state?.modes?.[activeMode];
+ ms.title=mi?(mi.description+(mi.sim_hint?'\n'+mi.sim_hint:'')):'运行模式';
+ const depBox=$('#modeDepBadges'),deps=state?.dependencies;
+ const showDeps=(activeMode==='full'||activeMode==='engineer')&&!!deps;
+ depBox.hidden=!showDeps;
+ if(showDeps){
+  depBox.innerHTML=['freerouting','ngspice'].filter(k=>deps[k]).map(k=>'<span class="pill '+(deps[k].available?'ok':'mut')+'" title="'+esc(deps[k].detail)+'">'+(k==='ngspice'?'ngspice CLI':'FreeRouting')+'：'+(deps[k].available?'已检测':'未检测')+'</span>').join('');
+ }
+ const ser=state?.series;
+ if(state?.busy&&ser&&ser.total>1)$('#roundsPlan').textContent='第 '+ser.index+' / '+ser.total+' 轮 · 已完成 '+(state.series_completed??Math.max(0,ser.index-1))+' 轮';
+ else $('#roundsPlan').textContent=state?.busy?'单轮进行中':'将启动 '+selectedRounds+' 轮';
+}
+const taskDiffText=t=>t?t.difficulty+(t.level?' '+t.level:''):'—';
+const taskTimeText=t=>t?minsec(t.limit):'—';
+function canStart(){return connected&&!!state?.modes&&tasksReady&&!pending&&!!selectedTaskId&&!!taskById(selectedTaskId)&&modeAllowed(selectedMode,selectedTaskId)&&[1,3,5].includes(selectedRounds);}
+function syncErrors(){
+ const parts=[connErr,taskErr].filter(Boolean);
+ $('#taskErrRow').hidden=!parts.length;
+ $('#taskError').textContent=parts.join('；');
+ $('#taskRetry').hidden=tasksReady;
+}
+
+function gateBadge(s,compact){
+ if(!auditDone(s))return '<span class="gate-tag mut" title="'+esc(gateText(s))+'">'+icon('shield')+'<span>'+(compact?'复核中':gateLabel(s))+'</span></span>';
+ return s.passed
+  ?'<span class="gate-tag ok" title="硬门槛通过"><svg class="ico" style="width:14px;height:14px"><use href="#i-shield-ok"/></svg><span>'+(compact?'硬门槛过':'硬门槛通过')+'</span></span>'
+  :'<span class="gate-tag no" title="未过硬门槛"><svg class="ico" style="width:14px;height:14px"><use href="#i-shield-no"/></svg><span>'+(compact?'门槛未过':'未过硬门槛')+'</span></span>';
+}
+
+const laneUi=[0,1].map(()=>({z:1,px:0,py:0,issues:[],issueKey:'',issueSeq:0,sel:-1,skipped:0,loaded:false}));
+
+for(let i=0;i<2;i++){
+ const card=document.createElement('article');
+ card.innerHTML='<div class="top"><div class="badge">'+('AB'[i])+'</div><div class="lane-title"><h2></h2><div class="subline"><code></code><span class="effort-tag"></span></div></div><span class="push status"></span><button type="button" class="issue-btn" title="在图上显示错误位置 / 打开问题列表">'+icon('pin')+'<b></b></button></div>'
+    +'<div class="view"><div class="stage-world"><img hidden alt="KiCad 图纸预览" tabindex="0" role="button"><svg class="pins-svg" aria-label="错误位置标注"></svg></div>'
+  +'<div class="placeholder"><div><svg width="220" height="86" viewBox="0 0 245 96" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="15" y="6" width="215" height="82" rx="6"/><g opacity=".7"><path d="M46 26v14l24 24h17M122 26v14l-6 6v14M198 26v16l-17 17h-23"/></g><rect x="87" y="49" width="71" height="23" rx="2" fill="#0D1219"/>'+[46,84,122,160,198].map((x,j)=>'<circle cx="'+x+'" cy="24" r="6" fill="'+(j===0?'#34D399':'#0D1219')+'"/>').join('')+'</svg><span></span></div></div>'
+  +'<div class="report"></div><div class="metrics"></div>'
+  +'<div class="zoom-tools"><button type="button" data-z="in" title="放大" aria-label="放大">+</button><button type="button" data-z="out" title="缩小" aria-label="缩小">−</button><button type="button" data-z="fit" class="zoom-val" title="复位到当前视图" aria-label="复位视图">适应</button><button type="button" data-z="full" title="全屏放大预览" aria-label="全屏放大">'+icon('expand')+'</button></div>'
+  +'<div class="issue-pop" hidden></div></div>';
+ card.insertAdjacentHTML('beforeend',
+  '<div class="scorebar"><div class="score-num"><svg class="score-ring" viewBox="0 0 46 46" aria-hidden="true"><circle class="track" cx="23" cy="23" r="20"/><circle class="val" cx="23" cy="23" r="20"/></svg><div class="score-val-txt"><strong></strong><small>/ 100</small></div></div><div class="groups"></div><div class="gate-slot"></div><button class="score-btn push" type="button">'+icon('bars')+'明细</button></div>'
+  +'<div class="tokenbar"></div>'
+  +'<details class="log"><summary><span class="log-arrow">'+icon('right')+'</span><span>工具动态</span><span class="log-count"></span><small class="push"></small><span class="last-event"></span></summary><div class="log-body"><pre></pre><p class="msg"></p></div></details>');
+ const settingsFold='<details class="settings-fold"><summary>'+icon('sliders')+'<span class="settings-summary-label">本轮模型与档位</span><span class="fold-arrow">'+icon('chevron')+'</span></summary><div class="settings"><label><span class="model-label">参赛模型</span><select class="model"></select></label><label><span class="effort-label">思考强度</span><select class="effort"></select></label></div></details>';
+ card.querySelector('.view').insertAdjacentHTML('beforebegin',settingsFold);
+ $('#cards').append(card);cards.push(card);
+ card.querySelector('.score-btn').onclick=()=>showScore(i);
+ const model=card.querySelector('.model'), effort=card.querySelector('.effort');
+ model.setAttribute('aria-label','AB'[i]+' 组模型');
+ effort.setAttribute('aria-label','AB'[i]+' 组思考强度');
+ model.onchange=()=>{setEfforts(card);render()};
+ effort.onchange=render;
+ card.querySelector('.issue-btn').onclick=()=>toggleCardIssues(i);
+ card.querySelector('.zoom-tools').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-z]');if(!b)return;
+  const act=b.dataset.z;
+  if(act==='full')openZoom(i);
+  else if(act==='fit')resetStage(i);
+  else zoomBy(i,act==='in'?1.25:0.8);
+ });
+ const view=card.querySelector('.view');
+ view.addEventListener('wheel',e=>{
+  if(card.querySelector('img').hidden)return;
+  e.preventDefault();
+  const r=view.getBoundingClientRect(),cx=e.clientX-r.left-r.width/2,cy=e.clientY-r.top-r.height/2;
+  const st=laneUi[i],z2=Math.max(0.5,Math.min(6,st.z*(e.deltaY<0?1.14:0.88)));
+  const k=z2/st.z;st.px=cx-(cx-st.px)*k;st.py=cy-(cy-st.py)*k;st.z=z2;layoutStage(i);
+ },{passive:false});
+ let drag=null;
+ view.addEventListener('pointerdown',e=>{
+  if(e.button!==0||e.target.closest('.pin,button,.report,.metrics,.issue-pop'))return;
+  if(card.querySelector('img').hidden)return;
+  drag={x:e.clientX,y:e.clientY,px:laneUi[i].px,py:laneUi[i].py,moved:false};
+  try{view.setPointerCapture(e.pointerId)}catch(_){}
+ });
+ view.addEventListener('pointermove',e=>{
+  if(!drag)return;
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+  if(Math.hypot(dx,dy)>4)drag.moved=true;
+  if(drag.moved){laneUi[i].px=drag.px+dx;laneUi[i].py=drag.py+dy;view.querySelector('.stage-world').classList.add('dragging');layoutStage(i);}
+ });
+ const endDrag=e=>{
+  if(!drag)return;
+  const wasMove=drag.moved;drag=null;view.querySelector('.stage-world').classList.remove('dragging');
+  try{view.releasePointerCapture(e.pointerId)}catch(_){}
+  if(!wasMove&&e.type==='pointerup')openZoom(i);
+ };
+ view.addEventListener('pointerup',endDrag);
+ view.addEventListener('pointercancel',endDrag);
+ card.querySelector('img').addEventListener('load',()=>layoutStage(i));
+ card.querySelector('img').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();openZoom(i)}});
+ card.querySelector('.pins-svg').addEventListener('click',e=>{
+  const g=e.target.closest('.pin');if(!g)return;
+  e.stopPropagation();const ids=(g.dataset.indices||g.dataset.idx||'').split(',').map(Number).filter(n=>Number.isInteger(n));if(!ids.length)return;const cur=ids.indexOf(laneUi[i].sel);selectIssue(i,ids[(cur+1)%ids.length],false);
+ });
+ card.querySelector('.issue-pop').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-act]');if(!b)return;
+  const act=b.dataset.act,idx=laneUi[i].sel;
+  if(act==='close'){closeIssuePop(i);return;}
+  if(!laneUi[i].issues.length)return;
+  if(act==='prev')selectIssue(i,(idx-1+laneUi[i].issues.length)%laneUi[i].issues.length,true);
+  if(act==='next')selectIssue(i,(idx+1)%laneUi[i].issues.length,true);
+  if(act==='locate')focusIssue(i,idx);
+ });
+ if(window.ResizeObserver)new ResizeObserver(()=>layoutStage(i)).observe(view);
+}
+
+const zv={z:1,x:0,y:0};
+function renderZoom(){
+ const st=$('#zoomStage'),img=$('#zoomImg');
+ if(!st.clientWidth||!st.clientHeight)return;
+ const nw=img.naturalWidth||1600,nh=img.naturalHeight||1120;
+ const S=Math.min(st.clientWidth/nw,st.clientHeight/nh)*0.96*zv.z;
+ img.style.width=nw+'px';img.style.height=nh+'px';
+ img.style.transform='translate('+((st.clientWidth-nw*S)/2+zv.x).toFixed(2)+'px,'+((st.clientHeight-nh*S)/2+zv.y).toFixed(2)+'px) scale('+S.toFixed(5)+')';
+ $('#zoomPct').textContent=Math.round(zv.z*100)+'%';
+}
+function zoomModalBy(f,cx,cy){
+ const st=$('#zoomStage'),nw=$('#zoomImg').naturalWidth||1600,nh=$('#zoomImg').naturalHeight||1120;
+ if(cx===undefined){cx=st.clientWidth/2;cy=st.clientHeight/2;}
+ const S0=Math.min(st.clientWidth/nw,st.clientHeight/nh)*0.96,S1=S0*zv.z;
+ const u=(cx-(st.clientWidth-nw*S1)/2-zv.x)/S1,v=(cy-(st.clientHeight-nh*S1)/2-zv.y)/S1;
+ zv.z=Math.max(0.5,Math.min(12,zv.z*f));
+ const S2=S0*zv.z;
+ zv.x=cx-(st.clientWidth-nw*S2)/2-u*S2;zv.y=cy-(st.clientHeight-nh*S2)/2-v*S2;
+ renderZoom();
+}
+function resetZoomModal(){zv.z=1;zv.x=0;zv.y=0;renderZoom();}
+function openZoom(i){
+ const srcImg=cards[i].querySelector('img'),img=$('#zoomImg'),dlg=$('#zoom');
+ if(!srcImg||srcImg.hidden||!srcImg.src)return;
+ img.src=srcImg.src;resetZoomModal();
+ if(!dlg.open)dlg.showModal();dlg.focus({preventScroll:true});
+ renderZoom();
+}
+$('#zoomImg').addEventListener('load',renderZoom);
+$('#zoom').addEventListener('wheel',e=>{
+ e.preventDefault();
+ const r=$('#zoomStage').getBoundingClientRect();
+ zoomModalBy(e.deltaY<0?1.15:1/1.15,e.clientX-r.left,e.clientY-r.top);
+},{passive:false});
+$('#zoomIn').onclick=()=>zoomModalBy(1.25);
+$('#zoomOut').onclick=()=>zoomModalBy(0.8);
+$('#zoomReset').onclick=resetZoomModal;
+$('#zoomStage').addEventListener('dblclick',resetZoomModal);
+$('#zoomStage').addEventListener('pointerdown',e=>{
+ if(e.button!==0)return;
+ const st=$('#zoomStage');st._drag={x:e.clientX,y:e.clientY,px:zv.x,py:zv.y};
+ st.classList.add('dragging');try{st.setPointerCapture(e.pointerId)}catch(_){}
+});
+$('#zoomStage').addEventListener('pointermove',e=>{
+ const d=$('#zoomStage')._drag;if(!d)return;
+ zv.x=d.px+e.clientX-d.x;zv.y=d.py+e.clientY-d.y;renderZoom();
+});
+const endZoomDrag=e=>{const st=$('#zoomStage');st._drag=null;st.classList.remove('dragging');try{st.releasePointerCapture(e.pointerId)}catch(_){}};
+$('#zoomStage').addEventListener('pointerup',endZoomDrag);
+$('#zoomStage').addEventListener('pointercancel',endZoomDrag);
+window.addEventListener('resize',()=>{if($('#zoom').open)renderZoom()});
+
+function setEfforts(card,previous){
+ const option=state?.models?.[card.querySelector('.model').value], select=card.querySelector('.effort');
+ if(!option)return;
+ select.replaceChildren(...option.efforts.map(level=>new Option(level,level)));
+ select.value=option.efforts.includes(previous)?previous:option.default;
+}
+function choices(){return cards.map(card=>({model:card.querySelector('.model').value,effort:card.querySelector('.effort').value}));}
+function currentViewMeta(i){return state?.lanes?.[i]?.previews?.[mode]||null;}
+function stageGeom(i){
+ const meta=currentViewMeta(i),img=cards[i].querySelector('img');
+ const w=meta?.w||img.naturalWidth||1600,h=meta?.h||img.naturalHeight||1120;
+ let r=[0,0,w,h];
+ if(focusMode&&meta&&Array.isArray(meta.focus)&&meta.focus.length===4){
+  const [fx,fy,fw,fh]=meta.focus;
+  if(Number.isFinite(fx)&&Number.isFinite(fy)&&fw>10&&fh>10)r=[fx,fy,fw,fh];
+ }
+ return {w,h,r};
+}
+function layoutStage(i){
+ const card=cards[i],view=card.querySelector('.view'),world=card.querySelector('.stage-world'),img=card.querySelector('img');
+ if(img.hidden||!img.getAttribute('src')){renderPins(i);return;}
+ if(view.scrollLeft||view.scrollTop){view.scrollLeft=0;view.scrollTop=0;}
+ const {w,h,r}=stageGeom(i),vw=view.clientWidth,vh=view.clientHeight;
+ if(!vw||!vh)return;
+ const st=laneUi[i],base=Math.min(vw/r[2],vh/r[3])*0.94,S=base*st.z;
+ world.style.width=(w*S)+'px';world.style.height=(h*S)+'px';
+ world.style.left=((vw-r[2]*S)/2-r[0]*S+st.px)+'px';
+ world.style.top=((vh-r[3]*S)/2-r[1]*S+st.py)+'px';
+ card.querySelector('.zoom-val').textContent=Math.round(st.z*100)+'%';
+ renderPins(i);
+}
+function resetStage(i){const st=laneUi[i];st.z=1;st.px=0;st.py=0;layoutStage(i);}
+function zoomBy(i,f){const st=laneUi[i];st.z=Math.max(0.5,Math.min(6,st.z*f));layoutStage(i);}
+
+const posOf=o=>{
+ if(!o||typeof o!=='object')return null;
+ const cands=[o.pos,...((o.items||[]).map(it=>it?.pos))];
+ for(const p of cands)if(p&&Number.isFinite(p.x)&&Number.isFinite(p.y))return {x:p.x,y:p.y};
+ return null;
+};
+function parseIssues(data,m,meta){
+ if(!meta||!meta.k)return {list:[],skipped:0};
+ const raw=[];
+ if(m==='pcb'){
+  for(const v of (data.violations||[]))if(v&&v.severity!=='warning')raw.push({kind:'drc',tag:'DRC',type:v.type||'DRC',desc:v.description||'',layer:v.layer||'',pos:posOf(v),extra:(v.items||[]).map(it=>it?.description).filter(Boolean).slice(0,2).join('；')});
+  for(const v of (data.unconnected_items||[]))raw.push({kind:'open',tag:'未连接',type:'未连接 (ratsnest)',desc:(v.items||[]).map(it=>it?.description).filter(Boolean).join(' ↔ ')||v.description||'未布通连接',layer:v.layer||'',pos:posOf(v),extra:''});
+ }else{
+  for(const s of (data.sheets||[]))for(const v of (s.violations||[]))if(v&&v.severity!=='warning')raw.push({kind:'erc',tag:'ERC',type:v.type||'ERC',desc:v.description||'',layer:'原理图',pos:posOf(v),extra:''});
+ }
+ const list=[];let skipped=0;
+ for(const it of raw){
+  if(!it.pos)continue;
+  const px=it.pos.x*meta.k+meta.ox,py=it.pos.y*meta.k+meta.oy;
+  if(px<0||py<0||px>meta.w||py>meta.h){skipped++;continue;}
+  list.push({...it,px,py});
+  if(list.length>=300)break;
+ }
+ return {list,skipped};
+}
+
+async function syncIssues(i,force=false){
+ const s=state?.lanes?.[i],meta=currentViewMeta(i);
+ const key=s&&state?.run&&meta?`${state.run}|${i}|${mode}|${s[mode]||0}|${s.drc??''}|${s.erc??''}|${s.open??''}`:'';
+ if(!force&&laneUi[i].issueKey===key)return;
+ laneUi[i].issueKey=key;
+ const seq=++laneUi[i].issueSeq;
+ if(!key){
+  laneUi[i].issues=[];laneUi[i].sel=-1;laneUi[i].skipped=0;laneUi[i].loaded=false;
+  updateIssueUI(i);renderPins(i);renderIssuePop(i);return;
+ }
+ const file=mode==='pcb'?'drc.json':'erc.json',url='/files/'+encodeURIComponent(state.run)+'/'+('AB'[i])+'-review/'+file;
+ try{
+  const r=await fetch(url,{cache:'no-store'});
+  const data=r.ok?await r.json():{};
+  if(seq!==laneUi[i].issueSeq)return;
+  const parsed=parseIssues(data,mode,meta);
+  laneUi[i].issues=parsed.list;laneUi[i].skipped=parsed.skipped;laneUi[i].loaded=true;
+  if(laneUi[i].sel>=laneUi[i].issues.length)laneUi[i].sel=-1;
+ }catch(_){
+  if(seq!==laneUi[i].issueSeq)return;
+  laneUi[i].issues=[];laneUi[i].skipped=0;laneUi[i].loaded=true;laneUi[i].sel=-1;
+ }
+ updateIssueUI(i);renderPins(i);renderIssuePop(i);
+}
+
+function updateIssueUI(i){
+ const s=state?.lanes?.[i],btn=cards[i].querySelector('.issue-btn'),count=laneUi[i].issues.length;
+ const hasErr=s&&(mode==='pcb'?(s.drc>0||s.open>0):(s.erc>0));
+ btn.hidden=!!(s&&s[mode]&&!hasErr&&laneUi[i].loaded&&!count);
+ btn.classList.toggle('has-issues',count>0||!!hasErr);
+ btn.querySelector('b').textContent=count?String(count):(hasErr?'!':'0');
+ btn.title=count?('图上有 '+count+' 处可定位问题，点击查看列表与前后定位'):(hasErr?'当前问题缺少可映射坐标或变换':'打开错误标注');
+}
+
+function renderPins(i){
+ const card=cards[i],svg=card.querySelector('.pins-svg'),meta=currentViewMeta(i),view=card.querySelector('.view');
+ if(!meta||card.querySelector('img').hidden){svg.innerHTML='';return;}
+ const {w,h,r}=stageGeom(i),vw=view.clientWidth||1,vh=view.clientHeight||1;
+ const S=(Math.min(vw/r[2],vh/r[3])*0.94)*laneUi[i].z,ms=Math.max(S,0.05);
+ const clusters=[];
+ laneUi[i].issues.forEach((it,idx)=>{
+  let c=clusters.find(c=>Math.hypot(c.sx/c.idxs.length-it.px,c.sy/c.idxs.length-it.py)*S<16);
+  if(!c){c={sx:0,sy:0,idxs:[]};clusters.push(c);}
+  c.sx+=it.px;c.sy+=it.py;c.idxs.push(idx);
+ });
+ const rad=7.5/ms,hit=13/ms,badgeR=8.5/ms;
+ svg.setAttribute('viewBox','0 0 '+w+' '+h);
+ let out='';
+ for(const c of clusters){
+  const px=c.sx/c.idxs.length,py=c.sy/c.idxs.length,sel=c.idxs.includes(laneUi[i].sel);
+  const it=laneUi[i].issues[c.idxs[0]],col=it.kind==='open'?'#FBBF24':'#F87171';
+  const many=c.idxs.length>1,tip=esc(many?(c.idxs.length+' 处相近问题（点击切换）：'):'')+esc(it.tag+'：'+it.type+(it.desc?' — '+it.desc:''));
+  out+='<g class="pin'+(sel?' sel':'')+'" data-idx="'+c.idxs[0]+'" data-indices="'+c.idxs.join(',')+'" transform="translate('+px.toFixed(2)+' '+py.toFixed(2)+')">'
+   +'<title>'+tip+'</title><circle r="'+hit.toFixed(2)+'" fill="transparent"/>';
+  if(many){
+   const r=10.5/ms,fs=10.5/ms;
+   out+='<circle r="'+(r*1.45).toFixed(2)+'" fill="transparent"/>'
+    +(sel?'<circle r="'+(r+3.5/ms).toFixed(2)+'" fill="none" stroke="#FFFFFF" stroke-width="1.5" vector-effect="non-scaling-stroke"/>':'')
+    +'<circle r="'+r.toFixed(2)+'" fill="'+(it.kind==='open'?'#D97706':'#E5484D')+'" stroke="rgba(255,255,255,.85)" stroke-width="1.2" vector-effect="non-scaling-stroke"/>'
+    +'<text y="'+(fs*0.35).toFixed(2)+'" text-anchor="middle" fill="#FFFFFF" font-family="Consolas,monospace" font-weight="700" font-size="'+fs.toFixed(2)+'">'+c.idxs.length+'</text>';
+  }else{
+   out+=(sel?'<circle r="'+(rad*1.9).toFixed(2)+'" fill="none" stroke="#FFFFFF" stroke-width="1.5" opacity=".85" vector-effect="non-scaling-stroke"/>':'')
+    +'<circle r="'+rad.toFixed(2)+'" fill="'+(it.kind==='open'?'rgba(251,191,36,.2)':'rgba(248,113,113,.22)')+'" stroke="'+col+'" stroke-width="'+(sel?2.2:1.5)+'" vector-effect="non-scaling-stroke"/>'
+    +(it.kind==='open'
+      ?'<circle r="'+(rad*0.4).toFixed(2)+'" fill="'+col+'"/>'
+      :'<path d="M '+(-rad*0.45).toFixed(2)+' 0 L '+(rad*0.45).toFixed(2)+' 0 M 0 '+(-rad*0.45).toFixed(2)+' L 0 '+(rad*0.45).toFixed(2)+'" stroke="'+col+'" stroke-width="1.4" vector-effect="non-scaling-stroke"/>');
+  }
+  out+='</g>';
+ }
+ svg.innerHTML=out;
+}
+
+function renderIssuePop(i){
+ const pop=cards[i].querySelector('.issue-pop'),st=laneUi[i],it=st.issues[st.sel];
+ if(!it||st.sel<0){pop.hidden=true;return;}
+ pop.innerHTML='<div class="issue-pop-head"><b>'+esc(it.tag)+' · '+(st.sel+1)+' / '+st.issues.length+'</b><button type="button" class="icon-btn" data-act="close" title="关闭" aria-label="关闭问题详情">'+icon('close')+'</button></div>'
+  +'<div class="issue-pop-title">'+esc(it.type)+'</div>'
+  +'<div class="issue-pop-desc">'+esc(it.desc)+(it.extra?'<br>'+esc(it.extra):'')+'</div>'
+  +'<div class="issue-pop-meta">'+esc(it.layer||'')+(it.layer?' · ':'')+'('+it.pos.x.toFixed(2)+', '+it.pos.y.toFixed(2)+') mm</div>'
+  +(st.skipped?'<div class="muted" style="font-size:11px;margin-top:4px">另有 '+st.skipped+' 处超出当前预览范围，未标点</div>':'')
+  +'<div class="issue-pop-acts"><button type="button" data-act="prev">上一处</button><button type="button" data-act="locate" class="tool-btn">定位放大</button><button type="button" data-act="next">下一处</button></div>';
+ pop.hidden=false;
+}
+function selectIssue(i,idx,zoom){
+ if(idx<0||idx>=laneUi[i].issues.length)return;
+ laneUi[i].sel=idx;renderPins(i);renderIssuePop(i);
+ if(zoom)focusIssue(i,idx);
+}
+function focusIssue(i,idx){
+ const it=laneUi[i].issues[idx],{r}=stageGeom(i),view=cards[i].querySelector('.view');
+ if(!it)return;
+ const st=laneUi[i];st.z=Math.max(st.z,2.4);
+ layoutStage(i);
+ const meta=currentViewMeta(i),w=meta?.w||1600,h=meta?.h||1120,base=Math.min(view.clientWidth/r[2],view.clientHeight/r[3])*0.94,S=base*st.z;
+ st.px=(r[0]+r[2]/2-it.px)*S;st.py=(r[1]+r[3]/2-it.py)*S;
+ layoutStage(i);
+}
+function closeIssuePop(i){laneUi[i].sel=-1;renderPins(i);renderIssuePop(i);}
+async function toggleCardIssues(i){
+ if(laneUi[i].sel>=0&&!cards[i].querySelector('.issue-pop').hidden){closeIssuePop(i);return;}
+ await syncIssues(i,laneUi[i].issueKey==='');
+ if(laneUi[i].issues.length){selectIssue(i,0,false);return;}
+ laneUi[i].sel=-1;
+ const pop=cards[i].querySelector('.issue-pop');
+ pop.innerHTML='<div class="issue-pop-head"><b>图上错误标注</b><button type="button" class="icon-btn" data-act="close" title="关闭">'+icon('close')+'</button></div><div class="issue-pop-desc">暂无可定位的坐标标注。旧轮缺少预览变换文件时不会猜测标点，可在「完整画布」下对照报告查看数值位置。</div>';
+ pop.hidden=false;
+}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')cards.forEach((_,i)=>closeIssuePop(i));});
+function outcomeText(o){return o?o.note:'本轮尚未完成或复核未结束，暂不判胜。';}
+
+function renderVerdict(busy,run,lanes){
+ const bar=$('#verdictBar');
+ if(!run||busy){bar.hidden=true;$('#reviewCompare').hidden=true;return;}
+ const o=state.outcome,a=lanes[0],b=lanes[1];
+ bar.hidden=false;
+ const reasons={both_failed:'双方均未过硬门槛',mirror:'镜像测试对照',incomplete:'未全部正常交卷',unverified:'复核证据未完整',pending:'等待复核结果'};
+ let cls='warn',ic='info',title='',sub='';
+ if(o&&o.winner==='A'){cls='ok';ic='shield-ok';title='A 组获胜';sub='质量与硬门槛综合判定';}
+ else if(o&&o.winner==='B'){cls='ok';ic='shield-ok';title='B 组获胜';sub='质量与硬门槛综合判定';}
+ else if(o&&o.winner==='tie'){cls='warn';ic='info';title='双方平局';sub='双方通过且同分';}
+ else{
+  title=(o&&o.reason==='pending')?'暂不判胜':'未分胜负';
+  sub=(o?(reasons[o.reason]||'不计正式胜负'):'复核进行中')+(o&&o.leader?' · '+o.leader+' 组分项领先':'');
+  if(o&&o.reason==='both_failed'){cls='bad';ic='shield-no';}
+ }
+ bar.className='verdict-bar '+cls;
+ $('#verdictIcon').innerHTML='<svg class="ico"><use href="#i-'+ic+'"/></svg>';
+ $('#verdictTitle').textContent=title;
+ $('#verdictSub').textContent=sub+(hasScore(a)&&hasScore(b)?'　（'+a.score+' : '+b.score+'）':'');
+ $('#verdictNote').textContent=(o?o.note+'　':'')+'轮次 '+run;
+ $('#verdictGates').innerHTML=lanes.map((s,i)=>'<div class="gate-summary-item"><b>'+('AB'[i])+'</b>'+gateBadge(s,false)+'</div>').join('');
+ renderReviewLinks(run);
+ window.ReviewCompare.render($('#reviewCompare'),state);
+}
+
+function renderReviewLinks(run){
+ const item=run&&historyData?.rounds?.find(r=>r.run===run),base='/files/'+encodeURIComponent(run||'')+'/';
+ const auto=$('#autoReport'),manual=$('#manualReport');
+ auto.hidden=!item;manual.hidden=!(item&&item.manual);
+ if(item)auto.href=base+encodeURIComponent('自动评审.md');else auto.removeAttribute('href');
+ if(item&&item.manual)manual.href=base+encodeURIComponent('赛后评审.md');else manual.removeAttribute('href');
+}
+
+function applyPhaseLayout(phase,run){
+ const setup=phase==='setup',review=phase==='review',changed=phase!==lastPhase;
+ document.body.dataset.phase=phase;$('#workState').dataset.phase=phase;$('#phaseBadge').dataset.phase=phase;
+ const badgeText={setup:'赛前配置',live:'赛中观赛',review:'赛后复盘'}[phase];
+ if($('#phaseBadge').textContent!==badgeText)$('#phaseBadge').textContent=badgeText;
+ const lanes=state?.lanes||[],complete=lanes.length===2&&lanes.every(s=>s.status==='已交卷'&&auditDone(s));
+ const summary=setup?'配置本轮赛题、双方模型与赛制；确认「同时开赛」后才会调用模型。':phase==='live'?'模型正在独立工程中设计与验证 · 关闭标签页不会停止比赛。':(complete?'本轮已完成并生成结果 · 查看判定、硬门槛、最终图纸与评分明细。':'本轮已结束或中止 · 已有结果与工程证据保留在下方供复盘。');
+ if($('#phaseSummary').textContent!==summary)$('#phaseSummary').textContent=summary;
+ const ser=state?.series;
+ $('#roundScope').textContent=run?('本轮 '+run+' · '+modeLabel(state.mode===undefined?'standard':state.mode)+(ser&&ser.total>1?' · 第 '+ser.index+' / '+ser.total+' 轮':'')):'待开赛配置 · 尚未产生本轮成绩';
+ if(changed){
+  const place=(id,parent)=>{const el=document.getElementById(id),target=document.getElementById(parent);if(el.parentElement!==target)target.appendChild(el);};
+  place('taskPickBtn',review?'nextTaskPickSlot':'taskPickSlot');
+  place('runConfigBar',review?'nextRunConfigSlot':'setupRunConfigSlot');
+  place('go',review?'nextGoSlot':'topGoSlot');
+  place('brief',setup?'setupBriefSlot':'briefToolbarSlot');
+  $('#setupPanel').hidden=!setup;$('#nextConfig').hidden=!review;$('#clockWrap').hidden=review;
+  $('#reviewCompare').hidden=!review;
+  $('#taskPickSlot').hidden=!setup;
+  cards.forEach(card=>{card.querySelector('.settings-fold').open=setup;});
+  lastPhase=phase;
+ }
+}
+
+function render(){
+ if(closed)return;
+ if(!state){applyPhaseLayout('setup','');renderModeControls();$('#go').disabled=!canStart();renderPickerBar(taskById(selectedTaskId),null,false,false);$('#taskBar').hidden=true;return;}
+ const {busy,lanes,run,models}=state;
+ const phase=busy?'live':(run?'review':'setup');
+ const selTask=taskById(selectedTaskId),curTask=state.task||null;
+ const viewTask=run?(curTask||selTask):(selTask||curTask);
+ const limit=run?state.limit:(viewTask?.limit??state.limit);
+ applyPhaseLayout(phase,run);
+ renderPickerBar(selTask,curTask,run,busy);
+ renderModeControls();
+ $('#taskBar').hidden=phase!=='review'||!selTask;
+ $('#taskLabel').hidden=!viewTask?.title;
+ $('#taskLabel').textContent=run?'本轮赛题':'本轮拟用题';
+ $('#taskTitle').textContent=viewTask?.title||'当前赛题';
+ $('#taskSummary').textContent=viewTask?.summary||'点击「换题」选择赛题并查看完整题面';
+ $('#setupSummary').textContent=viewTask?.summary||'';
+  $('#taskMeta').innerHTML=viewTask
+   ?('<span class="sr-only">难度 </span><b>'+esc(viewTask.difficulty)+(viewTask.level?' '+esc(viewTask.level):'')+'</b><span class="meta-sep">·</span><span class="mi">'+icon('clock')+'</span><span class="sr-only">限时 </span><span class="mi">'+minsec(viewTask.limit)+'</span><span class="meta-sep">·</span><span class="mi" title="器件数">'+icon('cpu')+esc(viewTask.parts)+'</span><span class="meta-sep">·</span><span class="mi" title="网络数">'+icon('net')+esc(viewTask.nets)+'</span>'+(run?'<span class="meta-sep">·</span><span class="pill mut" title="本轮运行模式">'+esc(modeLabel(state.mode===undefined?'standard':state.mode))+'</span>':'')):'';
+ $('#clockLabel').textContent=run?'剩余时间':'本轮时限';
+ $('#modal h2').textContent=(run?curTask:viewTask)?.title||'赛题详情';
+ const rem=Math.max(0,limit-Math.max(...lanes.map(s=>s.seconds||0)));
+ $('#clock').textContent=minsec(rem);
+ const ratio=limit>0?Math.max(0,Math.min(1,rem/limit)):1,cRing=$('#clockRing');
+ cRing.classList.toggle('warn',ratio<0.2&&ratio>=0.05);
+ cRing.classList.toggle('danger',ratio<0.05&&busy);
+ $('#clockRingVal').style.strokeDashoffset=(100.53*(1-ratio)).toFixed(2);
+ if(configuredRun!==run){
+  cards.forEach((card,i)=>{
+   const model=card.querySelector('.model'), lane=lanes[i];
+   model.replaceChildren(...Object.keys(models).map(id=>new Option(id,id)));
+   if(Object.hasOwn(models,lane.model))model.value=lane.model;
+   setEfforts(card,model.value===lane.model?lane.effort:null);
+   laneUi[i].z=1;laneUi[i].px=0;laneUi[i].py=0;laneUi[i].issueKey='';
+   card.querySelector('.settings-fold').open=!run;
+  });
+  configuredRun=run;
+ }
+ if(run)$('#files').setAttribute('href','/files/'+run+'/');
+ else $('#files').removeAttribute('href');
+ $('#files').setAttribute('aria-disabled',String(!run));
+ $('#briefLabel').textContent=run?'本轮题面':'赛题题面';
+ $('#close').disabled=busy;
+ $('#go').disabled=busy?pending:!canStart();
+  const multi=!!(state.series&&state.series.total>1);
+  $('#go').innerHTML=icon(busy?'stop':'play')+'<span>'+(busy?(multi?'停止对测':'停止本轮'):(selectedRounds>1?'连续对测 '+selectedRounds+' 轮':(run?'再赛一轮':'同时开赛')))+'</span>';
+  $('#go').title=busy?(multi?'停止当前轮次与后续轮次':'停止本轮'):('将启动 '+selectedRounds+' 轮对测');
+ $('#go').classList.toggle('stop',busy);
+ $('#note').textContent=run?'本轮 '+run+(busy?'　·　关闭标签页不会停止比赛。请勿在比赛中用编辑器打开本轮工程。':'　·　结果已保留。再次开赛将创建新目录。'):'开赛将调用所选模型，使用本机配置的模型额度。';
+ renderVerdict(busy,run,lanes);
+ lanes.forEach((s,i)=>{
+  const card=cards[i],q=sel=>card.querySelector(sel),st=laneUi[i];
+  q('.settings').hidden=busy;q('.model').disabled=busy;q('.effort').disabled=busy;
+  q('.model-label').textContent=run?'下轮模型':'参赛模型';
+  q('.effort-label').textContent=run?'下轮档位':'思考强度';
+  q('.settings-summary-label').textContent=run?'下轮模型与档位':'本轮模型与档位';
+  const model=run?s.model:q('.model').value, effort=run?s.effort:q('.effort').value;
+  q('h2').textContent=models[model]?.name||model;
+  q('h2').title=models[model]?.name||model;
+  q('code').textContent=model;
+  q('code').title=model+' · '+effort;
+  q('.effort-tag').textContent=effort;
+  q('.status').textContent=s.status;q('.status').title=s.status;
+  const img=q('img'), src='/'+('AB'[i])+'/'+mode+'.png?v='+s[mode];
+  if(s[mode]&&img.getAttribute('src')!==src){st.z=1;st.px=0;st.py=0;img.src=src;}
+  img.hidden=!s[mode];q('.placeholder').hidden=!!s[mode];
+  q('.metrics').hidden=!s[mode];q('.report').hidden=!s[mode];q('.zoom-tools').hidden=!s[mode];
+  q('.placeholder span').textContent=!run?'赛题示意 · 等待开赛':busy?'等待保存图纸':'暂无可显示的图纸';
+  q('.metrics').innerHTML=[['原理图器件',s.parts??0,viewTask?.parts],['匹配网络',s.nets??'—',viewTask?.nets],['PCB 封装',s.footprints??0,viewTask?.parts],['MCP 调用',s.calls]].map(([label,num,total])=>'<div><small>'+label+'</small><strong>'+esc(num)+(Number.isFinite(total)?'<small> / '+total+'</small>':'')+'</strong></div>').join('');
+  q('.report').innerHTML=[['ERC',s.erc,'ERC 错误'],['DRC',s.drc,'DRC 错误'],['未连',s.open,'未连接'],['差异',s.parity,'图板差异'],['警告',s.warns,'警告']].map(([short,v,full])=>'<span class="'+(v?'bad-chip':'')+'" title="'+full+'">'+short+'<b class="'+(v?'bad':'')+'">'+(v??'—')+'</b></span>').join('');
+  const has=hasScore(s);
+  q('.score-num strong').textContent=has?s.score:(s.status==='独立复核中'?'…':'—');
+  const ringVal=q('.score-ring .val');
+  ringVal.style.strokeDashoffset=(125.66*(1-(has?Math.max(0,Math.min(1,s.score/100)):0))).toFixed(2);
+  ringVal.style.stroke=!has?'#55657A':(auditDone(s)?(s.passed?'#34D399':'#F87171'):'#8B95A4');
+  q('.score-num strong').style.color=(state.outcome?.counted&&state.outcome.winner==='AB'[i])?(i===0?'var(--a)':'var(--b)'):'';
+  if(has){
+   q('.groups').innerHTML='<div class="segbar">'+Object.entries(s.groups||{}).map(([k,v])=>{
+    const r=v[1]>0?Math.max(0,Math.min(1,v[0]/v[1])):0,col=v[0]>=v[1]?'#34D399':(v[0]>0?'#FBBF24':'#F87171');
+    return '<span class="seg'+(v[0]===0?' zero':'')+'" style="flex:'+v[1]+' 0 0" title="'+esc(k)+' '+v[0]+'/'+v[1]+'"><i style="width:'+(r*100).toFixed(1)+'%;background:'+col+'"></i></span>';
+   }).join('')+'</div><div class="seg-lbl">'+Object.entries(s.groups||{}).map(([k,v])=>'<span style="flex:'+v[1]+' 0 0" title="'+esc(k)+' '+v[0]+'/'+v[1]+'">'+esc(GSHORT[k]||k)+'</span>').join('')+'</div>';
+  }else q('.groups').innerHTML='<span class="muted" style="font-size:11.5px">'+(s.audit_status==='failed'?gateText(s):(run&&s.status==='独立复核中'?'正在独立复核与评分…':'赛后自动出分（满分 100）'))+'</span>';
+  q('.gate-slot').innerHTML=run?gateBadge(s,true):'';
+  q('.score-btn').disabled=!s.score_detail||!s.score_detail.length;
+  const t=s.tokens,cur=(state.pricing&&state.pricing.currency)||'¥';
+   q('.tokenbar').innerHTML=(t?'<span title="输入 '+t.input.toLocaleString()+'（含缓存 '+t.cached.toLocaleString()+'）">输入 <b>'+fmtTok(t.input)+'</b></span><span title="输出 '+t.output.toLocaleString()+'（含推理 '+t.reasoning.toLocaleString()+'）">输出 <b>'+fmtTok(t.output)+'</b></span><span title="缓存命中率 = 缓存输入 / 输入">缓存 <b>'+pct(t.cache_hit)+'</b></span>':'<span>'+(run?'Token：回合结束后上报':'Token · 赛后统计')+'</span>')+'<span title="工具调用失败次数（仅统计，不存原始报错）">失败 <b>'+(s.tool_failures??'—')+'</b></span><span title="工具返回证据被截断次数">截断 <b>'+(s.truncated_evidence??'—')+'</b></span>'+'<span class="cost-push">成本 '+costHtml(s.cost,t,cur)+'</span>';
+  q('.log small').textContent='用时 '+minsec(s.seconds);
+  q('.log-count').textContent=s.calls?String(s.calls):'';
+  q('.last-event').textContent=s.events[0]||'';
+  q('pre').textContent=s.events.length?s.events.join('\n'):'暂无工具调用';
+  const msg=(run&&!auditDone(s)?gateLabel(s)+'，硬门槛结论未确认。\n':'')+(s.passed===undefined?'':s.passed?'自动项通过，请复核图纸。\n':'自动项未通过。\n')+(s.message||'');
+  q('.log p').innerHTML=esc(msg).replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>')||'<span class="muted">暂无模型总结</span>';
+  if(s[mode])layoutStage(i);else renderPins(i);
+  updateIssueUI(i);
+  syncIssues(i);
+ });
+}
+
+async function poll(){
+ if(closed)return;
+ const prevBusy=state?.busy,prevRun=state?.run;
+ try{
+  const r=await fetch('/state',{cache:'no-store'});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  state=await r.json();connected=true;connErr=state.modes?'':'服务仍在运行旧版。请在空闲时点右上角「关闭服务」，再双击 Start.cmd 启用新赛制。';
+   if(!selectedTaskId&&tasksReady){selectedTaskId=taskById(state.default_task)?state.default_task:tasksList[0].id;ensureModeForTask();}
+  syncErrors();render();$('#link').textContent='本机已连接';
+  if(state.run&&!state.busy&&(reviewMetaRun!==state.run||(prevBusy&&!state.busy)))loadReviewMeta();
+ }catch{
+  connected=false;connErr='连接服务端失败，无法获取比赛状态，已暂停开赛（网络恢复后自动重连）。';
+  syncErrors();$('#link').textContent='服务未连接';if(state)render();else $('#go').disabled=true;
+ }
+}
+
+async function action(path){
+ if(path==='start'&&!canStart()){taskErr='题库未就绪或连接已断开，已阻止开赛（不会回退为默认题）。';syncErrors();return;}
+ pending=true;$('#go').disabled=true;
+ try{
+  const body=path==='start'?{task_id:selectedTaskId,mode:selectedMode,rounds:selectedRounds,lanes:choices()}:undefined;
+  const r=await post('/'+path,body);
+  if(!r.ok){const msg=await r.text();taskErr=(path==='start'?'开赛被拒绝：':'操作失败：')+(msg||('HTTP '+r.status));syncErrors();return;}
+  taskErr='';syncErrors();
+  if(path==='close'){closed=true;$('#link').textContent='服务已关闭';$('#note').textContent='服务已关闭，可关闭此页。';$('#close').disabled=true}
+ }catch{taskErr='网络请求失败，操作未完成，请检查本地服务。';syncErrors();}
+ finally{pending=false;await poll()}
+}
+
+async function loadTasks(){
+ try{
+  const r=await fetch('/tasks',{cache:'no-store'});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  const data=await r.json();
+  if(!Array.isArray(data)||!data.length)throw Error('题库为空或返回格式无效');
+  tasksList=data;tasksReady=true;
+  if(!selectedTaskId){const defId=state?.default_task;selectedTaskId=taskById(defId)?defId:tasksList[0].id;}
+  else if(!taskById(selectedTaskId))selectedTaskId=tasksList[0].id;
+  ensureModeForTask();taskErr='';syncErrors();render();if($('#taskModal').open)renderModalList();return true;
+ }catch(e){
+  tasksReady=false;taskErr='题库加载失败（'+(e?.message||'网络异常')+'），已禁止开赛且不会改用默认题。';
+  syncErrors();render();$('#go').disabled=true;if($('#taskModal').open)renderModalList();return false;
+ }
+}
+
+function renderPickerBar(selTask,curTask,run,busy){
+ $('#taskPickBtn').disabled=!!busy;
+ if(busy&&$('#taskModal').open&&!modalReadonly)$('#taskModal').close();
+ if(!run){
+  $('#pickRole').textContent='待开赛题目';
+  $('#pickInfo').textContent=selTask?'已选当前赛题，开赛后作为本轮赛题':'题库未就绪，暂不可开赛';
+  return;
+ }
+ $('#pickRole').textContent='下轮设置';
+ if(!selTask){$('#pickInfo').textContent='题库未就绪';return;}
+ $('#pickInfo').textContent=(curTask&&selTask.id===curTask.id)
+  ?('与本轮相同 · 时限 '+minsec(selTask.limit)+'，可改选')
+  :(selTask.title+' · '+taskDiffText(selTask)+' · 时限 '+minsec(selTask.limit));
+}
+
+function openTaskModal(forceView=false){
+ if(state?.busy&&!forceView)return;
+ modalReadonly=!!state?.busy;
+ $('#taskModalTitle').textContent=modalReadonly?'赛题库（观赛只读）':'题库选题';
+ $('#taskModal .dlg-sub').textContent=modalReadonly?'比赛进行中，仅可浏览赛题与完整题面，选用与确认已锁定。':'浏览题库与完整题面；选用只更新赛前或下一轮设置，不启动比赛';
+ modalTaskId=selectedTaskId||sortedTasks()[0]?.id||null;
+ briefErr='';briefForId=null;detailForId=modalTaskId;$('#taskModal').classList.remove('brief-open');$('#taskSearch').value='';renderDiffOptions();
+ $('#taskDiffFilter').value='';$('#taskBriefTitle').textContent='完整题面';
+ $('#taskBriefPre').textContent=BRIEF_HINT;$('#taskBriefPre').classList.add('hint-state');
+ if(!$('#taskModal').open)$('#taskModal').showModal();
+ renderModalList();
+ if(!tasksReady)loadTasks();
+}
+function renderDiffOptions(){
+ const seen=new Map();
+ for(const t of sortedTasks())if(!seen.has(t.difficulty))seen.set(t.difficulty,t.level||'');
+ const sel=$('#taskDiffFilter'),cur=sel.value;
+ sel.replaceChildren(new Option('全部难度',''),...[...seen.entries()].map(([d,lv])=>new Option(lv?d+' '+lv:d,d)));
+ sel.value=seen.has(cur)?cur:'';
+}
+function modalFiltered(){
+ const q=$('#taskSearch').value.trim().toLowerCase(),d=$('#taskDiffFilter').value;
+ return sortedTasks().filter(t=>(!d||t.difficulty===d)&&(!q||t.title.toLowerCase().includes(q)||String(t.summary||'').toLowerCase().includes(q)));
+}
+function updateModalError(){
+ const msg=briefErr||(!tasksReady?(taskErr||'题库未加载成功，请稍后重试'):'');
+ $('#taskModalError').hidden=!msg;$('#taskModalError').textContent=msg;
+}
+function clearBriefPreview(msg){
+ briefSeq++;briefForId=null;briefErr='';$('#taskModal').classList.remove('brief-open');
+ $('#taskBriefTitle').textContent='完整题面';
+ $('#taskBriefPre').textContent=msg||BRIEF_HINT;$('#taskBriefPre').classList.add('hint-state');
+ updateModalError();
+}
+function syncModalConfirmUI(){
+ const list=modalFiltered(),chosen=taskById(modalTaskId);
+ const ok=tasksReady&&!state?.busy&&!!chosen&&list.some(t=>t.id===modalTaskId);
+ $('#taskConfirm').disabled=!ok;
+ const hint=$('#taskChosenHint');
+ if(!tasksReady)hint.textContent='题库未就绪，暂不可确认';
+ else if(!list.length)hint.textContent='当前筛选无题目，请调整筛选后选用';
+ else if(!ok)hint.textContent='当前选中的题不在筛选结果中，请点可见题目的「选用」';
+ else hint.textContent='已选中：'+chosen.title+'（'+taskDiffText(chosen)+'）';
+ $('#taskPickCount').textContent='显示 '+list.length+' / '+tasksList.length+' 道';
+}
+function renderTaskDetail(t){
+ const hero=$('#taskDetailHero');
+ if(!t){hero.innerHTML='<p class="muted" style="font-size:12px;padding:18px 0;text-align:center">没有符合筛选条件的赛题</p>';return;}
+ detailForId=t.id;
+ hero.innerHTML='<div class="detail-hero-top"><h3>'+esc(t.title)+'</h3><span class="pill ok">'+esc(taskDiffText(t))+'</span></div>'
+  +'<div class="detail-topo">'+taskTopology(t.id)+'</div>'
+  +'<div class="detail-specs">'
+  +'<div title="限时">'+icon('clock')+esc(minsec(t.limit))+'</div>'
+  +'<div title="器件数量">'+icon('cpu')+esc(t.parts)+'</div>'
+  +'<div title="网络数量">'+icon('net')+esc(t.nets)+'</div>'
+  +'<div title="难度等级">'+icon('board')+esc(t.level||t.difficulty)+'</div></div>'
+   +'<p class="detail-summary">'+esc(t.summary||'')+'</p>'
+   +'<div class="muted" style="font-size:11px;margin-top:5px">适用模式：'+esc(taskModesFor(t.id).map(modeLabel).join(' / '))+'</div>';
+}
+function currentDetailTask(){return taskById(briefForId)||taskById(modalTaskId)||modalFiltered()[0]||null;}
+function renderModalList(){
+ briefErr='';
+ const list=modalFiltered(),visIds=new Set(list.map(t=>t.id));
+ if(briefForId&&!visIds.has(briefForId))clearBriefPreview('预览的题面不在当前筛选结果中，已清空；请重新查看可见题目的题面。');
+ else updateModalError();
+ syncModalConfirmUI();
+ if(!list.length){$('#taskList').innerHTML='<p class="muted" style="padding:14px 4px;font-size:12.5px">没有符合筛选或搜索条件的题目。</p>';renderTaskDetail(null);return;}
+ $('#taskList').innerHTML=list.map(t=>{
+  const on=t.id===modalTaskId;
+  return '<div class="task-opt'+(on?' sel':'')+'" data-task-id="'+esc(t.id)+'" tabindex="0">'
+   +'<input type="radio" class="task-radio" name="taskPickRadio" aria-label="选择 '+esc(t.title)+'"'+(on?' checked':'')+'>'
+   +'<span class="sel-mark">'+icon('check')+'</span>'
+   +'<div class="task-thumb">'+taskTopology(t.id)+'</div>'
+   +'<div class="body"><div class="task-headline"><b>'+esc(t.title)+'</b><span class="pill ok">'+esc(taskDiffText(t))+'</span></div>'
+    +'<div class="task-meta"><span title="限时">'+icon('clock')+esc(taskTimeText(t))+'</span><span title="器件">'+icon('cpu')+esc(t.parts)+'</span><span title="网络">'+icon('net')+esc(t.nets)+'</span>'+(t.id==='open-led'?'<span class="pill mut" title="仅限 engineer 自主模式">engineer</span>':'')+'</div></div>'
+   +'<div class="acts"><button type="button" class="task-brief-btn">题面</button><button type="button" class="task-use-btn"'+(state?.busy?' disabled':'')+'>选用</button></div></div>';
+ }).join('');
+ renderTaskDetail(currentDetailTask());
+}
+function syncModalSelection(){
+ $('#taskList').querySelectorAll('.task-opt').forEach(row=>{
+  const on=row.dataset.taskId===modalTaskId;
+  row.classList.toggle('sel',on);row.querySelector('.task-radio').checked=on;
+ });
+ if(briefForId&&briefForId!==modalTaskId)clearBriefPreview();
+ renderTaskDetail(taskById(modalTaskId)||currentDetailTask());
+ syncModalConfirmUI();
+}
+async function showTaskBrief(t){
+ const seq=++briefSeq;briefForId=t.id;briefErr='';updateModalError();renderTaskDetail(t);
+ $('#taskBriefTitle').textContent=t.title+' · 完整题面';
+ $('#taskBriefPre').textContent='正在读取题面…';$('#taskBriefPre').classList.remove('hint-state');
+ try{
+  const r=await fetch('/brief?task_id='+encodeURIComponent(t.id),{cache:'no-store'});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  const txt=await r.text();
+  if(seq!==briefSeq||briefForId!==t.id)return;
+  $('#taskModal').classList.add('brief-open');$('#taskBriefPre').textContent=txt;
+ }catch(e){
+  if(seq!==briefSeq||briefForId!==t.id)return;
+  briefErr='题面加载失败（'+(e?.message||'网络异常')+'），请重试。';$('#taskModal').classList.remove('brief-open');
+  updateModalError();$('#taskBriefPre').textContent='';
+ }
+}
+$('#taskList').addEventListener('click',e=>{
+ const row=e.target.closest('.task-opt');if(!row)return;
+ const t=taskById(row.dataset.taskId);if(!t)return;
+ if(e.target.closest('.task-brief-btn')){showTaskBrief(t);return;}
+ if(e.target.closest('.task-use-btn')||e.target.closest('.task-radio')||!e.target.closest('button')){modalTaskId=t.id;syncModalSelection();}
+});
+$('#taskList').addEventListener('change',e=>{
+ if(e.target.classList.contains('task-radio')&&e.target.checked){modalTaskId=e.target.closest('.task-opt').dataset.taskId;syncModalSelection();}
+});
+$('#taskList').addEventListener('keydown',e=>{
+ const row=e.target.closest('.task-opt');
+ if(row&&e.target===row&&(e.key==='Enter'||e.key===' ')){e.preventDefault();modalTaskId=row.dataset.taskId;syncModalSelection();}
+});
+$('#taskDiffFilter').onchange=renderModalList;
+$('#taskSearch').oninput=renderModalList;
+$('#taskConfirm').onclick=()=>{
+ const list=modalFiltered(),chosen=taskById(modalTaskId);
+ if(state?.busy||!tasksReady||!chosen||!list.some(t=>t.id===modalTaskId)){
+  syncModalConfirmUI();
+  briefErr=!list.length?'当前筛选没有可确认的题目，请先调整筛选或搜索条件。':'所选题目不在当前筛选结果中，请点击当前可见题目的「选用」后再确认。';
+  updateModalError();return;
+ }
+ selectedTaskId=modalTaskId;ensureModeForTask();taskErr='';syncErrors();$('#taskModal').close();render();
+};
+$('#taskCancel').onclick=$('#taskClose').onclick=()=>$('#taskModal').close();
+$('#taskModal').addEventListener('close',()=>{const readonly=modalReadonly;modalReadonly=false;const back=readonly?document.querySelector('.platform-nav a[data-nav="tasks"]'):$('#taskPickBtn');if(back)back.focus();});
+$('#taskModal').addEventListener('click',e=>{
+ if(e.target!==$('#taskModal'))return;
+ const r=e.target.getBoundingClientRect();
+ if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)$('#taskModal').close();
+});
+$('#taskPickBtn').onclick=()=>openTaskModal();
+$('#taskRetry').onclick=()=>loadTasks();
+$('#go').onclick=()=>{if(state?.busy){if(confirm(state.series?.total>1?'停止本次重复对测？已完成的轮次与当前进度会保留，后续轮次不再启动。':'停止本轮所有任务并保留已保存的工程？'))action('stop')}else action('start')};
+$('#runModeSelect').onchange=e=>{selectedMode=e.target.value;render();};
+$('#repeatSelect').onchange=e=>{const n=Number(e.target.value);selectedRounds=[1,3,5].includes(n)?n:1;render();};
+$('#maxEffortBtn').onclick=()=>setMaxEfforts();
+document.addEventListener('keydown',e=>{
+ if(e.defaultPrevented||closed||state?.busy||pending||!e.shiftKey||e.ctrlKey||e.metaKey||e.altKey||e.key.toLowerCase()!=='h')return;
+ const t=e.target;
+ if(t&&(t.closest('input,textarea,select')||t.isContentEditable)||document.querySelector('dialog[open]'))return;
+ if(setMaxEfforts())e.preventDefault();
+});
+$('#close').onclick=()=>action('close');
+$('#taskInfoBtn').onclick=e=>{
+ e.stopPropagation();
+ const pop=$('#taskPop');pop.hidden=!pop.hidden;
+ $('#taskInfoBtn').setAttribute('aria-expanded',String(!pop.hidden));
+};
+document.addEventListener('click',e=>{
+ if(!e.target.closest('#taskPop')&&!e.target.closest('#taskInfoBtn')){$('#taskPop').hidden=true;$('#taskInfoBtn').setAttribute('aria-expanded','false');}
+});
+$('#brief').onclick=async()=>{
+ $('#modal pre').textContent='正在读取题面…';$('#modal').showModal();
+ try{
+  const tid=selectedTaskId||state?.task?.id;
+  if(!state?.run&&!tid)throw Error('题库未就绪');
+  $('#modal h2').textContent=((state?.run?state.task:taskById(tid))?.title)||'赛题详情';
+  const r=await fetch(state?.run?'/brief':'/brief?task_id='+encodeURIComponent(tid),{cache:'no-store'});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  $('#modal pre').textContent=await r.text();
+ }catch(e){$('#modal pre').textContent='题面加载失败：'+(e?.message||'网络异常');}
+};
+document.querySelectorAll('#mode button').forEach(b=>{
+ b.innerHTML=icon(b.dataset.k==='sch'?'sch':'pcb')+'<span>'+(b.dataset.k==='sch'?'原理图':'PCB')+'</span>';
+ b.onclick=()=>{mode=b.dataset.k;document.querySelectorAll('#mode button').forEach(x=>{const on=x===b;x.classList.toggle('on',on);x.setAttribute('aria-pressed',String(on));});laneUi.forEach((_,i)=>{closeIssuePop(i);resetStage(i)});render();};
+});
+$('#focusBtn').onclick=()=>{
+ focusMode=!focusMode;
+ $('#focusBtn').classList.toggle('on',focusMode);
+ $('#focusBtn').setAttribute('aria-pressed',String(focusMode));
+ $('#focusBtn span').textContent=focusMode?'板框聚焦':'完整画布';
+ cards.forEach((_,i)=>resetStage(i));
+};
+
+async function loadReviewMeta(){
+ if(closed||!state?.run||state.busy)return;
+ const run=state.run;reviewMetaRun=run;
+ try{
+  const r=await fetch('/history',{cache:'no-store'});
+  if(!r.ok)throw Error();
+  const data=await r.json();
+  if(state?.run===run){historyData=data;renderReviewLinks(run);}
+ }catch{if(state?.run===run){historyData=null;renderReviewLinks(run);}}
+}
+
+function showScore(i){
+ const s=state?.lanes?.[i];if(!s)return;
+ $('#scoreTitle').textContent=('AB'[i])+' 组自动评分明细 · 总分 '+(s.score??'—')+' / 100';
+ const det=s.score_detail||[];
+ const order=Object.keys(s.groups||{}).length?Object.keys(s.groups):[...new Set(det.map(it=>it.group))];
+ const groupHtml=order.map(g=>{
+  const items=det.filter(it=>it.group===g);
+  if(!items.length)return '';
+  const maxSum=items.reduce((a,it)=>a+(it.max||0),0),gotSum=items.reduce((a,it)=>a+(it.got||0),0);
+  const miss=items.filter(it=>it.got<it.max),full=items.filter(it=>it.got>=it.max);
+  const cells=items.map(it=>{
+   const r=it.max>0?Math.max(0,Math.min(1,it.got/it.max)):0,col=it.got>=it.max?'#34D399':(it.got>0?'#FBBF24':'#F87171');
+   return '<div class="cell" style="flex:'+it.max+' 0 0" title="'+esc(it.name)+' '+it.got+'/'+it.max+'"><i style="width:'+(r*100).toFixed(1)+'%;background:'+col+'"></i></div>';
+  }).join('');
+  const missHtml=miss.map(it=>{
+   const r=it.max>0?Math.max(0,Math.min(1,it.got/it.max)):0,col=it.got>=it.max?'#34D399':(it.got>0?'#FBBF24':'#F87171');
+   return '<div class="miss-row"><span>'+esc(it.name)+'</span><div class="miss-bar"><i style="width:'+(r*100).toFixed(1)+'%;background:'+col+'"></i></div><span class="miss-score" style="color:'+col+'">'+it.got+'/'+it.max+'</span><div class="miss-note">'+esc(it.note||'')+'</div></div>';
+  }).join('');
+  const fullHtml=full.length?'<details class="full-items"><summary>'+(miss.length?'其余 '+full.length+' 项全部满分':'全部 '+full.length+' 项全部满分')+'</summary><div class="chips">'+full.map(it=>'<span>'+esc(it.name)+' '+it.got+'/'+it.max+'</span>').join('')+'</div></details>':'';
+  return '<div class="score-group"><div class="score-group-head"><b>'+esc(g)+'</b><span>'+gotSum+' / '+maxSum+'</span></div><div class="stacked-bar">'+cells+'</div>'+missHtml+fullHtml+'</div>';
+ }).join('');
+ $('#scoreBody').innerHTML='<div class="score-hero"><span class="big">'+esc(s.score??'—')+'</span><div style="flex:1;min-width:200px"><div style="font-weight:600">'+esc(state.models?.[s.model]?.name||s.model)+' <span class="effort-tag">'+esc(s.effort)+'</span></div><div class="muted" style="font-size:12px;margin-top:4px">'+esc(s.status)+' · 自动规则评分</div></div>'+gateBadge(s,false)+'</div>'
+  +(groupHtml||'<p class="muted">尚未生成分项明细。</p>')
+  +'<details class="rules"><summary>判分口径说明</summary><p class="hist-note">胜负按统一规则：双方通过才比总分；仅一方通过则通过方胜；双方均未通过不计正式胜负。可读性/布局分项是按源文件几何与标注包围盒自动判定的代理指标。</p></details>';
+ if(!$('#scoreModal').open)$('#scoreModal').showModal();
+}
+
+function applyTaskParam(id){
+ if(state?.busy){taskErr='比赛进行中，链接未更改下轮选题；赛题仅可只读浏览。';syncErrors();return false;}
+ if(!state||!connected||!tasksReady||!id||!taskById(id)){taskErr='链接指定的赛题无效或题库未就绪，已保持原选题且不会自动开赛。';syncErrors();return false;}
+ selectedTaskId=id;ensureModeForTask();taskErr='';syncErrors();render();return true;
+}
+
+window.addEventListener('platform:pricing-saved',()=>{if(state)poll();});
+if(!window.__platformRedirect){
+ const bootTasks=loadTasks(),bootState=poll(),params=new URLSearchParams(location.search);
+ const taskParams=params.getAll('task_id'),hasTaskParam=taskParams.length>0,taskParam=taskParams.length===1?taskParams[0]:null;
+ const pickerParam=params.get('taskPicker');
+ if(hasTaskParam||pickerParam==='1')window.history.replaceState(null,'',location.pathname);
+ setInterval(poll,1500);
+ Promise.all([bootTasks,bootState]).then(()=>{
+  if(hasTaskParam)applyTaskParam(taskParam);
+  if(pickerParam==='1')openTaskModal(true);
+ });
+}

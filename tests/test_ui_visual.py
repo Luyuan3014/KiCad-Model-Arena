@@ -96,7 +96,24 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 page.goto(base_url + '/', wait_until='domcontentloaded')
                 expect(page.locator('#clock')).to_have_text('29:00')
                 assert page.evaluate("getComputedStyle(document.body).backgroundColor") == 'rgb(11, 15, 20)'
-                assert page.locator('#historyPanel details.rules').first.evaluate('el => el.open') is False
+                assert page.locator('body').get_attribute('data-phase') == 'review'
+                expect(page.locator('#phaseBadge')).to_have_text('赛后复盘')
+                expect(page.locator('#clockWrap')).to_be_hidden()
+                expect(page.locator('#setupPanel')).to_be_hidden()
+                expect(page.locator('#nextConfig')).to_be_visible()
+                expect(page.locator('#verdictGates')).to_contain_text('未过硬门槛')
+                assert page.locator('#verdictGates .gate-tag.no').count() == 2
+                expect(page.locator('#cards article .scorebar').nth(0)).to_be_visible()
+                assert float(page.locator('#cards article .view').nth(0).bounding_box()['height']) >= 390
+                score_box = page.locator('#cards article .scorebar').nth(0).bounding_box()
+                fold_box = page.locator('#cards article .settings-fold').nth(0).bounding_box()
+                assert fold_box['y'] >= score_box['y'] + score_box['height'] - 1, (score_box, fold_box)
+                assert page.locator('#historyPanel, #statsTable, #historyTable').count() == 0
+                expect(page.locator('#leaderboardLink')).to_be_visible()
+                expect(page.locator('#reviewCompare')).to_be_visible()
+                assert page.locator('#compareGroupsTable tbody tr').count() == 5
+                assert page.locator('#compareMetricsTable tbody tr').count() == 6
+                expect(page.locator('#compareFormalVerdict')).to_contain_text('不计正式胜负')
                 expect(page.locator('#verdictBar')).to_be_visible()
                 assert page.locator('#verdictTitle').text_content() == '未分胜负'
                 assert '双方均未过硬门槛' in page.locator('#verdictSub').text_content()
@@ -217,6 +234,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 cb = page.locator('#cards article').nth(0).bounding_box()
                 mb = page.locator('#cards article .metrics').nth(0).bounding_box()
                 assert mb['x'] >= cb['x'] - 1 and mb['x'] + mb['width'] <= cb['x'] + cb['width'] + 1, (cb, mb)
+                expect(page.locator('#nextConfig')).to_be_visible()
+                expect(page.locator('#nextConfig #go')).to_be_visible()
                 ctx.close()
 
                 c2 = browser.new_context(viewport={'width': 1280, 'height': 900})

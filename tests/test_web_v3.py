@@ -1,5 +1,5 @@
 """Offline V3-01D tests: backend history metadata and real Chromium UI checks (no model/KiCad calls)."""
-import base64, json, sys, tempfile, threading, time
+import base64, json, sys, tempfile, threading, time, urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -109,12 +109,66 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert page.locator('#clock').text_content() == '45:00'
                     m0_txt = page.locator('#cards article').nth(0).locator('.metrics').text_content()
                     assert '/ 20' in m0_txt and '/ 17' in m0_txt, m0_txt
+                    expect(page.locator('#phaseBadge')).to_have_text('赛前配置')
+                    assert page.locator('body').get_attribute('data-phase') == 'setup'
+                    expect(page.locator('#setupPanel')).to_be_visible()
+                    expect(page.locator('#nextConfig')).to_be_hidden()
+                    expect(page.locator('#clockWrap')).to_be_visible()
+                    expect(page.locator('#cards article .settings').nth(0)).to_be_visible()
+                    assert page.locator('#cards article .settings-fold').nth(0).evaluate('el => el.open') is True
+                    nav_hrefs = page.locator('.platform-nav a').evaluate_all('els => els.map(e => e.getAttribute("href"))')
+                    assert nav_hrefs == ['/', '/leaderboard', '/task-library'], nav_hrefs
+                    assert page.locator('.platform-nav a[data-nav="arena"]').get_attribute('aria-current') == 'page'
+                    expect(page.locator('#cards article .view').nth(0)).to_be_hidden()
+                    expect(page.locator('.stage-toolbar')).to_be_hidden()
+                    expect(page.locator('#cards article .scorebar').nth(0)).to_be_hidden()
+                    expect(page.locator('#cards article .metrics').nth(0)).to_be_hidden()
+                    expect(page.locator('#brief')).to_be_visible()
+                    assert page.locator('#historyPanel, #statsTable, #historyTable, #priceModal').count() == 0
+                    setup_card_h = float(page.locator('#cards article').nth(0).bounding_box()['height'])
+                    assert setup_card_h < 230, setup_card_h
+                    page.evaluate('document.activeElement && document.activeElement.blur()')
+                    page.keyboard.press('Tab')
+                    assert page.evaluate('document.activeElement.classList.contains("skip-link")') is True
+                    page.keyboard.press('Enter')
+                    expect(page.locator('#mainContent')).to_be_focused()
+                    page.evaluate('window.scrollTo(0, 0)')
+                    page.locator('#priceBtn').click()
+                    expect(page.locator('#priceModal')).to_be_visible()
+                    page.keyboard.press('Escape')
+                    expect(page.locator('#priceModal')).to_be_hidden()
+                    page.set_viewport_size({'width': 390, 'height': 844})
+                    page.wait_for_timeout(100)
+                    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+                    assert page.locator('.model').nth(0).bounding_box()['y'] < 820
+                    page.set_viewport_size({'width': 1280, 'height': 900})
+                    page.locator('#brief').click()
+                    expect(page.locator('#modal')).to_be_visible()
+                    expect(page.locator('#modal pre')).to_contain_text('Chase 工程')
+                    page.locator('#modal button').click()
 
                     # Desktop two columns side by side, no horizontal overflow.
                     b0 = page.locator('#cards article').nth(0).bounding_box()
                     b1 = page.locator('#cards article').nth(1).bounding_box()
                     assert abs(b0['y'] - b1['y']) < 5 and b0['x'] < b1['x'], (b0, b1)
                     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+
+                    # Shared nav destinations are real pages/modals, not dead anchors.
+                    page.locator('.platform-nav a[data-nav="history"]').click()
+                    expect(page).to_have_url(base_url + '/leaderboard')
+                    expect(page.locator('.platform-nav a[data-nav="history"]')).to_have_attribute('aria-current', 'page')
+                    expect(page.locator('#historyTable')).to_be_visible()
+                    expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                    page.goto(base_url + '/', wait_until='domcontentloaded')
+                    expect(page.locator('#taskTitle')).to_have_text('五灯流水板')
+                    page.goto(base_url + '/?taskPicker=1', wait_until='domcontentloaded')
+                    expect(page).to_have_url(base_url + '/')
+                    expect(page.locator('#taskModal')).to_be_visible()
+                    expect(page.locator('#taskModalTitle')).to_have_text('题库选题')
+                    page.keyboard.press('Escape')
+                    expect(page.locator('#taskModal')).to_be_hidden()
+                    expect(page.locator('#taskPickBtn')).to_be_focused()
+                    expect(page.locator('#taskTitle')).to_have_text('五灯流水板')
 
                     # User chooses non-default models/efforts; selection must survive task switch and polls.
                     sels = page.locator('#cards article .model')
@@ -231,7 +285,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.locator('.task-opt[data-task-id="led-chaser"] .task-use-btn').click()
                     page.keyboard.press('Escape')
                     expect(page.locator('#taskModal')).to_be_hidden()
-                    assert page.evaluate('document.activeElement.id') == 'taskPickBtn'
+                    expect(page.locator('#taskPickBtn')).to_be_focused()
                     assert page.locator('#taskTitle').text_content() == 'LED 指示板'
 
                     page.locator('#taskPickBtn').click()
@@ -243,6 +297,32 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     finish_ev.clear()
                     page.locator('#go').click()
                     expect(page.locator('#taskPickBtn')).to_be_disabled(timeout=5000)
+                    expect(page.locator('#phaseBadge')).to_have_text('赛中观赛')
+                    assert page.locator('body').get_attribute('data-phase') == 'live'
+                    expect(page.locator('#setupPanel')).to_be_hidden()
+                    expect(page.locator('#nextConfig')).to_be_hidden()
+                    expect(page.locator('#clockWrap')).to_be_visible()
+                    expect(page.locator('#cards article .settings-fold').nth(0)).to_be_hidden()
+                    expect(page.locator('#cards article .scorebar').nth(0)).to_be_hidden()
+                    live_view_h = float(page.locator('#cards article .view').nth(0).bounding_box()['height'])
+                    assert live_view_h >= 440, live_view_h
+                    expect(page.locator('.stage-toolbar')).to_be_visible()
+                    page.set_viewport_size({'width': 390, 'height': 844})
+                    page.wait_for_timeout(150)
+                    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+                    expect(page.locator('#go')).to_be_visible()
+                    expect(page.locator('#clockWrap')).to_be_visible()
+                    page.set_viewport_size({'width': 1280, 'height': 900})
+                    page.evaluate('openTaskModal(true)')
+                    expect(page.locator('#taskModal')).to_be_visible()
+                    expect(page.locator('#taskModalTitle')).to_contain_text('只读')
+                    expect(page.locator('#taskConfirm')).to_be_disabled()
+                    page.wait_for_timeout(1700)  # polling must not close or unlock the read-only live catalog
+                    assert page.locator('#taskModal').is_visible()
+                    expect(page.locator('#taskConfirm')).to_be_disabled()
+                    page.keyboard.press('Escape')
+                    expect(page.locator('#taskModal')).to_be_hidden()
+                    expect(page.locator('.platform-nav a[data-nav="tasks"]')).to_be_focused()
                     assert page.locator('#go').text_content().find('停止本轮') >= 0
                     assert not page.locator('#cards article .settings').nth(0).is_visible()
                     assert page.evaluate("openTaskModal() || document.querySelector('#taskModal').open") is False
@@ -259,6 +339,41 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     finish_ev.set()
                     expect(page.locator('#taskPickBtn')).to_be_enabled(timeout=8000)
                     expect(page.locator('#go')).to_contain_text('再赛一轮')
+                    expect(page.locator('#phaseBadge')).to_have_text('赛后复盘')
+                    assert page.locator('body').get_attribute('data-phase') == 'review'
+                    expect(page.locator('#clockWrap')).to_be_hidden()
+                    expect(page.locator('#setupPanel')).to_be_hidden()
+                    expect(page.locator('#nextConfig')).to_be_visible()
+                    expect(page.locator('#nextConfig #taskPickBtn')).to_be_visible()
+                    expect(page.locator('#nextConfig #go')).to_be_visible()
+                    expect(page.locator('#leaderboardLink')).to_be_visible()
+                    assert page.locator('#leaderboardLink').get_attribute('href') == '/leaderboard'
+                    assert page.locator('#cards article .settings').nth(0).is_visible() is False
+                    expect(page.locator('#verdictGates .gate-tag.ok')).to_have_count(2)
+                    expect(page.locator('#autoReport')).to_be_visible(timeout=8000)
+                    assert page.evaluate("async()=> (await fetch(document.querySelector('#autoReport').href)).status") == 200
+                    expect(page.locator('#manualReport')).to_be_hidden()
+
+                    # Next-round model edits survive polls without replacing current-round cards.
+                    cur_lane_model = page.locator('#cards article .subline code').nth(0).text_content()
+                    cur_review_img = page.locator('#cards article img').nth(0).get_attribute('src')
+                    fold0 = page.locator('#cards article .settings-fold').nth(0)
+                    fold0.locator('summary').click()
+                    expect(sels.nth(0)).to_be_visible()
+                    other_models = [m for m in MODELS if m != cur_lane_model]
+                    if other_models:
+                        next_model = other_models[0]
+                        sels.nth(0).select_option(next_model)
+                    else:
+                        levels = arena.OPTIONS[cur_lane_model]['efforts']
+                        effs.nth(0).select_option(levels[0] if levels[-1] == effs.nth(0).input_value() else levels[-1])
+                    next_model_val, next_eff_val = sels.nth(0).input_value(), effs.nth(0).input_value()
+                    page.wait_for_timeout(3200)
+                    assert sels.nth(0).input_value() == next_model_val and effs.nth(0).input_value() == next_eff_val
+                    assert page.locator('#cards article .subline code').nth(0).text_content() == cur_lane_model
+                    assert page.locator('#cards article img').nth(0).get_attribute('src') == cur_review_img
+                    fold0.locator('summary').click()
+                    expect(sels.nth(0)).to_be_hidden()
 
                     # Existing results: current round title/summary/metrics/clock/img/files preserved when picking next task.
                     cur_title = page.locator('#taskTitle').text_content()
@@ -294,82 +409,6 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.locator('#modal button').click()
 
                     mark('simulated busy/complete & next-task preservation ok')
-                    # Seed extra history rounds for led-chaser and timer-led to test filters & summary consistency.
-                    extra_specs = [
-                        ('20261120-090000-000001', 'led-chaser', 1, 2700, 88, 300000),
-                        ('20261121-090000-000002', 'led-chaser', 1, 2700, 76, 400000),
-                        ('20261122-090000-000003', 'timer-led', 1, 1500, 91, 250000),
-                        ('20261123-090000-000004', 'timer-led', 1, 1500, 85, 350000),
-                    ]
-                    for rid, tid, tv, lim, sc, tin in extra_specs:
-                        d = runs/rid
-                        d.mkdir(parents=True)
-                        ls = [lane_dict(mA, eA, sc, True, tid, tv, lim, tin), lane_dict(mB, eB, sc-10, False, tid, tv, lim, tin)]
-                        (d/'results.json').write_text(json.dumps(ls, ensure_ascii=False), encoding='utf-8')
-                    page.locator('#histRefresh').click()
-                    expect(page.locator('#histTaskFilter')).to_contain_text('555 单灯指示板')
-                    page.wait_for_function("document.querySelectorAll('#historyTable tbody tr').length === 5")
-
-                    # Unfiltered stats/rounds show title, version, difficulty.
-                    assert '555 单灯指示板' in page.locator('#historyTable').text_content()
-                    assert '中等 L3' in page.locator('#statsTable').text_content() or '入门 L1' in page.locator('#statsTable').text_content()
-
-                    # Verify backend fields and hand-computed filter consistency.
-                    import urllib.request
-                    hist_json = json.loads(urllib.request.urlopen(base_url + '/history').read().decode('utf-8'))
-                    assert all('task_title' in s and 'task_difficulty' in s for s in hist_json['stats'])
-                    assert all('task_title' in r and 'task_id' in r for r in hist_json['rounds'])
-
-                    page.locator('#histTaskFilter').select_option('timer-led')
-                    assert page.locator('#historyTable tbody tr').count() == 2
-                    for i in range(page.locator('#historyTable tbody tr').count()):
-                        cell_txt = page.locator('#historyTable tbody tr').nth(i).locator('td').nth(1).text_content()
-                        assert '555 单灯指示板' in cell_txt and '简单' in cell_txt, cell_txt
-                    for i in range(page.locator('#statsTable tbody tr').count()):
-                        cell_txt = page.locator('#statsTable tbody tr').nth(i).locator('td').nth(0).text_content()
-                        assert '555 单灯指示板' in cell_txt and '简单' in cell_txt
-                    exp_in, exp_cached, exp_cost = expected_totals_text([r for r in hist_json['rounds'] if r['task_id'] == 'timer-led'])
-                    tot_txt = page.locator('#histTotals').text_content()
-                    assert fmt_tok(exp_in) in tot_txt and f'{exp_cost:.4f}' in tot_txt, (tot_txt, exp_in, exp_cost)
-                    assert '筛选后显示 2 / 5 轮' in page.locator('#histFoot').text_content(), page.locator('#histFoot').text_content()
-
-                    # Difficulty filter: 入门 only -> only led-indicator rows and matching summary totals.
-                    page.locator('#histTaskFilter').select_option('')
-                    page.locator('#histDiffFilter').select_option('入门')
-                    assert page.locator('#historyTable tbody tr').count() == 1
-                    assert 'LED 指示板' in page.locator('#historyTable tbody tr td').nth(1).text_content()
-                    exp_in2, _, exp_cost2 = expected_totals_text([r for r in hist_json['rounds'] if r['task_difficulty'] == '入门'])
-                    tot_txt2 = page.locator('#histTotals').text_content()
-                    assert fmt_tok(exp_in2) in tot_txt2 and f'{exp_cost2:.4f}' in tot_txt2, (tot_txt2, exp_in2, exp_cost2)
-                    page.locator('#histResetFilter').click()
-                    assert page.locator('#historyTable tbody tr').count() == 5
-
-                    mark('history filters & totals ok')
-                    # Mode leaderboard: legacy (no mode field) vs standard kept in separate buckets and filterable.
-                    std_rid = '20261225-170000-000001'
-                    std_dir = runs/std_rid
-                    std_dir.mkdir(parents=True, exist_ok=True)
-                    std_ls = [lane_dict(mA, eA, 92, True, 'led-indicator'), lane_dict(mB, eB, 85, True, 'led-indicator')]
-                    for l in std_ls:
-                        l.update(mode='standard', tool_failures=3, truncated_evidence=1, tool_failure_kinds={'timeout': 3})
-                    (std_dir/'results.json').write_text(json.dumps(std_ls, ensure_ascii=False), encoding='utf-8')
-                    page.locator('#histRefresh').click()
-                    page.wait_for_function("document.querySelectorAll('#historyTable tbody tr').length === 6")
-                    h_modes = json.loads(urllib.request.urlopen(base_url + '/history').read().decode('utf-8'))
-                    n_std = sum(1 for r in h_modes['rounds'] if r['mode'] == 'standard')
-                    n_leg = sum(1 for r in h_modes['rounds'] if r['mode'] == 'legacy')
-                    assert n_std == 2 and n_leg == 4 and all(s['mode'] in arena.MODE_IDS for s in h_modes['stats'])
-                    page.locator('#histModeFilter').select_option('standard')
-                    assert page.locator('#historyTable tbody tr').count() == n_std
-                    assert '标准模式' in page.locator('#historyTable tbody tr').first.text_content()
-                    assert '工具失败' in page.locator('#statsTable').text_content()
-                    assert set(h_modes['boards']) == {'legacy', 'standard', 'full', 'engineer'}
-                    page.locator('#histModeFilter').select_option('legacy')
-                    assert page.locator('#historyTable tbody tr').count() == n_leg
-                    page.locator('#histResetFilter').click()
-                    assert page.locator('#historyTable tbody tr').count() == 6 and page.locator('#histModeFilter').input_value() == ''
-                    mark('history mode board ok')
-
                     # Desktop 1440x900 with unexpanded brief: all three tasks fully visible without list clipping.
                     page.set_viewport_size({'width': 1440, 'height': 900})
                     page.locator('#taskPickBtn').click()
@@ -421,6 +460,34 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     ctx.close()
                     mark('mobile layout ok')
 
+                    # Files page reuses the platform shell; its task-bank link lands on the real picker on '/'.
+                    files_ctx = browser.new_context(viewport={'width': 1280, 'height': 900})
+                    fp = files_ctx.new_page()
+                    fp_errors = []
+                    fp.on('pageerror', lambda e: fp_errors.append(str(e)))
+                    fp.goto(base_url + files_href, wait_until='domcontentloaded')
+                    assert fp.locator('.platform-nav a').count() == 3
+                    expect(fp.locator('h1')).to_contain_text('LED 指示板')
+                    expect(fp.locator('#open')).to_be_visible()
+                    expect(fp.locator('#copy')).to_be_visible()
+                    assert fp.evaluate('getComputedStyle(document.body).backgroundColor') == 'rgb(11, 15, 20)'
+                    fp.locator('#copy').click()
+                    expect(fp.locator('#notice')).not_to_contain_text('刷新本页可查看新文件')
+                    fp.locator('.platform-nav a[data-nav="history"]').click()
+                    expect(fp).to_have_url(base_url + '/leaderboard')
+                    expect(fp.locator('.platform-nav a[data-nav="history"]')).to_have_attribute('aria-current', 'page')
+                    expect(fp.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                    fp.goto(base_url + files_href, wait_until='domcontentloaded')
+                    fp.locator('.platform-nav a[data-nav="tasks"]').click()
+                    expect(fp).to_have_url(base_url + '/task-library')
+                    expect(fp.locator('.platform-nav a[data-nav="tasks"]')).to_have_attribute('aria-current', 'page')
+                    expect(fp.locator('.task-card')).to_have_count(len(tasks.REGISTRY))
+                    assert fp_errors == [], fp_errors
+                    fp.evaluate('stopLibraryPolling()')
+                    fp.wait_for_function('window.__libStateInFlight === 0')
+                    files_ctx.close()
+                    mark('files shell & cross-page nav ok')
+
                     # XSS safety: hostile strings in tasks/state/history rendered as text only.
                     xss_ctx = browser.new_context(viewport={'width': 1280, 'height': 800})
                     xp = xss_ctx.new_page()
@@ -432,30 +499,30 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                         route.fulfill(status=200, content_type='application/json; charset=utf-8', body=json.dumps(obj, ensure_ascii=False))
                     real_state = json.loads(urllib.request.urlopen(base_url + '/state').read().decode('utf-8'))
                     real_state['task'] = hostile_task
-                    real_hist = json.loads(urllib.request.urlopen(base_url + '/history').read().decode('utf-8'))
-                    for r in real_hist['rounds']:
-                        r['task_title'] = payload
-                        r['task_difficulty'] = payload
                     xp.route('**/tasks', lambda r: json_route(r, [hostile_task]))
                     xp.route('**/state', lambda r: json_route(r, real_state))
-                    xp.route('**/history', lambda r: json_route(r, real_hist))
+                    xp.route('**/history', lambda r: json_route(r, {'rounds': []}))
                     xp.goto(base_url + '/', wait_until='domcontentloaded')
                     expect(xp.locator('#taskTitle')).to_contain_text('<img', timeout=8000)
                     xp.locator('#taskPickBtn').click()
                     expect(xp.locator('#taskList')).to_contain_text('<script>')
                     assert xp.evaluate('window.__xss || 0') == 0
-                    assert xp.locator('#taskBar img, #taskList img, #taskTitle img, #historyTable img').count() == 0
+                    assert xp.locator('#taskBar img, #taskList img, #taskTitle img').count() == 0
                     xp.keyboard.press('Escape')
                     xss_ctx.close()
                     mark('xss safety ok')
 
                     # Network failure scenarios: never fall back to default task start.
+                    def stub_empty_history(route):
+                        route.fulfill(status=200, content_type='application/json; charset=utf-8', body='{"rounds":[]}')
+
                     # (a) /tasks fails (503) while /state works.
                     c1 = browser.new_context()
                     p1 = c1.new_page()
                     p1.set_default_timeout(8000)
                     p1_posts = []
                     p1.on('request', lambda r: p1_posts.append(r.post_data) if r.method == 'POST' and r.url.endswith('/start') else None)
+                    p1.route('**/history', stub_empty_history)
                     p1.route('**/tasks', lambda r: r.fulfill(status=503, body='题库不可用'))
                     p1.goto(base_url + '/', wait_until='domcontentloaded')
                     expect(p1.locator('#taskErrRow')).to_be_visible(timeout=8000)
@@ -492,6 +559,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     p3.set_default_timeout(8000)
                     p3_errors = []
                     p3.on('pageerror', lambda e: p3_errors.append(str(e)))
+                    p3.route('**/history', stub_empty_history)
                     p3.route('**/start', lambda r: r.fulfill(status=400, body='mock 非法赛题拒绝'))
                     p3.goto(base_url + '/', wait_until='domcontentloaded')
                     expect(p3.locator('#go')).to_be_enabled(timeout=8000)
@@ -519,6 +587,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     def start_route(route):
                         mc_posts.append(json.loads(route.request.post_data))
                         route.fulfill(status=200, body='OK')
+                    mp.route('**/history', stub_empty_history)
                     mp.route('**/start', start_route)
                     mp.route('**/stop', lambda r: r.fulfill(status=200, body='OK'))
                     mc.on('dialog', lambda d: d.accept())

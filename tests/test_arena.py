@@ -40,6 +40,25 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         arena.score_cache.clear()
         arena.run_dir,arena.lanes=arena.latest()
         assert not arena.run_dir
+        index_html=(ROOT/'web'/'index.html').read_text('utf-8')
+        assert '/assets/platform.css' in index_html and '/assets/arena.js' in index_html and '/assets/review-compare.js' in index_html and 'data-platform-header="arena"' in index_html
+        for asset,kind in [('/assets/platform.css','text/css'),('/assets/arena.css','text/css'),('/assets/platform.js','text/javascript'),('/assets/arena.js','text/javascript'),('/assets/history.css','text/css'),('/assets/history.js','text/javascript'),('/assets/task-topology.js','text/javascript'),('/assets/task-library.css','text/css'),('/assets/task-library.js','text/javascript'),('/assets/review-compare.js','text/javascript')]:
+            conn=HTTPConnection(server.address,timeout=5)
+            conn.request('GET',asset)
+            response=conn.getresponse()
+            payload=response.read()
+            assert response.status==200 and response.getheader('Content-Type').startswith(kind) and payload==(ROOT/'web'/asset.lstrip('/')).read_bytes(), (asset,response.status)
+            conn.close()
+        for bad_asset in ('/assets/missing.css','/assets/%2e%2e%2farena.py','/assets/sub%2fplatform.css'):
+            assert request(bad_asset)[0]==404, bad_asset
+        for page_path in ('/leaderboard','/leaderboard/'):
+            code,board_html=request(page_path)
+            assert code==200 and b'/assets/history.css' in board_html and b'/assets/history.js' in board_html and b'data-platform-header="history"' in board_html
+        for page_path in ('/task-library','/task-library/'):
+            code,lib_html=request(page_path)
+            assert code==200 and b'/assets/task-library.js' in lib_html and b'/assets/task-topology.js' in lib_html and b'data-platform-header="tasks"' in lib_html
+        code,tasks_json=request('/tasks')
+        assert code==200 and isinstance(json.loads(tasks_json),list) and len(tasks_json)>0
         assert json.loads(request('/state')[1])['outcome'] is None
         assert json.loads(request('/history')[1])['rounds']==[]
         model=next(iter(arena.OPTIONS))
@@ -81,6 +100,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             assert args[args.index('-m')+1]==model and args[args.index('--effort')+1]==choice['effort']
         assert state['pricing']['currency']=='¥'
         url='/files/'+state['run']+'/'
+        code,file_html=request(url)
+        assert code==200 and b'data-platform-header="arena"' in file_html and b'/assets/platform.js' in file_html
 
         # Token math and cost pricing: cached subset of input, reasoning subset of output.
         t=arena.token_info(dict(input_tokens=1_000_000,cached_input_tokens=400_000,output_tokens=100_000,reasoning_output_tokens=50_000))
@@ -241,7 +262,8 @@ fresh_pair=arena.fresh([dict(model=mA,effort='high'),dict(model=mB,effort='high'
 # Frontend outcomeText must render backend note only (no local weighted comparison).
 import re
 html=(ROOT/'web'/'index.html').read_text('utf-8')
-m=re.search(r'function outcomeText\([^)]*\)\{([^}]*)\}',html)
+arena_js=(ROOT/'web'/'assets'/'arena.js').read_text('utf-8')
+m=re.search(r'function outcomeText\([^)]*\)\{([^}]*)\}',arena_js)
 assert m and '1e6' not in m.group(1) and '.note' in m.group(1) and 'score' not in m.group(1)
 
 assert arena.round_outcome(fresh_pair) is None

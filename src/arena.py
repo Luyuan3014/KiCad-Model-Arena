@@ -1170,6 +1170,13 @@ class Handler(BaseHTTPRequestHandler):
         split=urlsplit(self.path)
         path=split.path
         if path=='/':return self.reply((ROOT/'web'/'index.html').read_bytes(),'text/html')
+        if path in ('/leaderboard','/leaderboard/'):return self.reply((ROOT/'web'/'history.html').read_bytes(),'text/html')
+        if path in ('/task-library','/task-library/'):return self.reply((ROOT/'web'/'task-library.html').read_bytes(),'text/html')
+        m=re.fullmatch(r'/assets/([A-Za-z0-9_-]+\.(?:css|js))',path)
+        if m:
+            f=ROOT/'web'/'assets'/m[1]
+            if f.is_file():return self.reply(f.read_bytes(),'text/css' if f.suffix=='.css' else 'text/javascript')
+            return self.reply('Not found',code=404)
         if path=='/tasks':
             return self.reply(json.dumps([tasks.public_task(t) for t in tasks.REGISTRY.values()],ensure_ascii=False),'application/json')
         if path=='/brief':
