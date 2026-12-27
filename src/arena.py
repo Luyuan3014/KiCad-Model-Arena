@@ -1637,7 +1637,7 @@ def round_page(data,busy=False):
 def round_error_page(message,busy=False):
     return version_assets('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
             '<title>无法打开历史复盘 · KiCad 硬件评测平台</title><link rel="icon" href="data:,">'
-            '<link rel="stylesheet" href="/assets/platform.css"><link rel="stylesheet" href="/assets/round.css"></head>'
+            '<style>@view-transition{navigation:auto}</style><link rel="stylesheet" href="/assets/platform.css"><link rel="stylesheet" href="/assets/round.css"></head>'
             f'<body data-page="round-error" data-shell-busy="{1 if busy else 0}"><div data-platform-header="history"></div><script src="/assets/platform.js"></script><div class="platform-main">'
             '<main id="mainContent" class="round-main" tabindex="-1"><section class="round-error-card" role="alert">'
             '<small class="eyebrow">ROUND REVIEW · 历史复盘</small><h1>无法打开历史复盘</h1>'
