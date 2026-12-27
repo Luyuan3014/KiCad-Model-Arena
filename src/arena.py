@@ -127,7 +127,7 @@ def command(folder,model,effort,mode=DEFAULT_MODE):
 
 import webbrowser, psutil, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from judge import GROUP_MAX
+from judge import GROUP_MAX, parse_drc_report
 from datetime import datetime
 from urllib.parse import urlsplit, unquote, parse_qs
 import tasks
@@ -992,6 +992,9 @@ def _read_round_snapshot(folder):
         raise RoundReviewError('题目快照损坏（重复对测信息无效）',422)
     return doc
 
+def _reject_json_constant(v):
+    raise ValueError('非有限数值')
+
 def _clean_score_detail(items):
     out=[]
     for it in items[:500] if isinstance(items,list) else []:
@@ -1059,6 +1062,23 @@ def round_review(run):
                           description=minfo['desc'] if minfo else ''),
                 series=round_series(folder),legacy=any('audit_status' not in s for s in saved),
                 lanes=views,outcome=outcome,models=models,neighbors=neighbors)
+
+def round_drc_report(run,side):
+    if not isinstance(run,str) or not re.fullmatch(RUN_ID,run):raise RoundReviewError('轮次不存在或编号无效',404)
+    folder=round_folder(run)
+    if not folder:raise RoundReviewError('轮次不存在或编号无效',404)
+    if side not in ('A','B'):raise RoundReviewError('席位无效，仅支持 A/B',404)
+    rel=f'{side}-review/drc.json'
+    target=folder/rel
+    if target.is_symlink():raise RoundReviewError('DRC 报告路径无效',422)
+    if not target.exists():raise RoundReviewError('DRC 报告不存在',404)
+    f=_round_file(folder,rel)
+    if not f:raise RoundReviewError('DRC 报告路径无效',422)
+    try:data=json.loads(f.read_text('utf-8'),parse_constant=_reject_json_constant)
+    except (OSError,UnicodeError,ValueError):raise RoundReviewError('DRC 报告损坏（JSON 无法解析）',422)
+    try:parsed=parse_drc_report(data)
+    except ValueError as e:raise RoundReviewError(f'DRC 报告格式错误（{e}）',422)
+    return dict(run=run,side=side,**parsed)
 
 def build_history():
     pricing=load_pricing();rounds=[];agg={}
@@ -1307,6 +1327,11 @@ class Handler(BaseHTTPRequestHandler):
             f=ROOT/'web'/'assets'/m[1]
             if f.is_file():return self.reply(f.read_bytes(),'text/css' if f.suffix=='.css' else 'text/javascript')
             return self.reply('Not found',code=404)
+        m=re.fullmatch(r'/rounds/([^/]+)/([^/]+)/drc',path)
+        if m:
+            try:return self.reply(json.dumps(round_drc_report(m[1],m[2]),ensure_ascii=False),'application/json')
+            except RoundReviewError as e:
+                return self.reply(json.dumps({'error':e.message},ensure_ascii=False),'application/json',code=e.code)
         m=re.fullmatch(r'/rounds/('+RUN_ID+r')/previews/([AB])/(sch|pcb)\.png',path)
         if m:
             folder=round_folder(m[1])

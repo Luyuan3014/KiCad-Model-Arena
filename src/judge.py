@@ -105,6 +105,73 @@ def netlist(cli,folder,review,project='Chase'):
     run(cli,folder,xml,'sch','export','netlist','--format','kicadxml',f'{project}.kicad_sch')
     return check(ET.parse(xml).getroot())
 
+DRC_UNITS={'mm':1.0,'mil':0.0254,'inch':25.4,'in':25.4}
+
+def _drc_point(v):
+    if v is None:return None
+    if not isinstance(v,dict):raise ValueError('坐标须为对象')
+    x,y=v.get('x'),v.get('y')
+    if isinstance(x,bool) or isinstance(y,bool) or not isinstance(x,(int,float)) or not isinstance(y,(int,float)) \
+            or not math.isfinite(x) or not math.isfinite(y):
+        raise ValueError('坐标须为有限数值')
+    return {'x':x,'y':y}
+
+def _drc_str(v,field,default=''):
+    if v is None:return default
+    if not isinstance(v,str):raise ValueError(f'{field} 须为字符串')
+    return v
+
+def _drc_optional_str(v,field):
+    if v is None:return None
+    if not isinstance(v,str):raise ValueError(f'{field} 须为字符串')
+    return v
+
+def _drc_items(raw):
+    if raw is None:return []
+    if not isinstance(raw,list):raise ValueError('items 须为数组')
+    out=[]
+    for idx,it in enumerate(raw):
+        if not isinstance(it,dict):raise ValueError(f'items[{idx}] 须为对象')
+        out.append(dict(index=idx,description=_drc_str(it.get('description'),f'items[{idx}].description'),
+                        layer=_drc_optional_str(it.get('layer'),f'items[{idx}].layer'),
+                        pos=_drc_point(it.get('pos')),
+                        uuid=_drc_optional_str(it.get('uuid'),f'items[{idx}].uuid'),raw=it))
+    return out
+
+def parse_drc_report(data):
+    if not isinstance(data,dict):raise ValueError('DRC 报告根节点须为对象')
+    arrays={}
+    for name in ('violations','unconnected_items','schematic_parity'):
+        if not isinstance(data.get(name),list):raise ValueError(f'缺少数组 {name}')
+        arrays[name]=data[name]
+    units_raw=data.get('coordinate_units')
+    if units_raw is not None and not isinstance(units_raw,str):raise ValueError('coordinate_units 须为字符串')
+    units=(units_raw or '').strip()
+    unit_to_mm=DRC_UNITS.get(units.lower())
+    units_known=unit_to_mm is not None
+    unit_status='known' if units_known else ('missing' if not units else 'unknown')
+    counts={'error':0,'warning':0,'unconnected':0,'parity':0,'total':0}
+    items=[]
+    for source in ('violations','unconnected_items','schematic_parity'):
+        for idx,raw in enumerate(arrays[source]):
+            if not isinstance(raw,dict):raise ValueError(f'{source}[{idx}] 须为对象')
+            severity=_drc_optional_str(raw.get('severity'),f'{source}[{idx}].severity')
+            category=('warning' if severity=='warning' else 'error') if source=='violations' \
+                else ('unconnected' if source=='unconnected_items' else 'parity')
+            typ=_drc_str(raw.get('type'),f'{source}[{idx}].type')
+            desc=_drc_str(raw.get('description'),f'{source}[{idx}].description')
+            layer=_drc_optional_str(raw.get('layer'),f'{source}[{idx}].layer')
+            pos=_drc_point(raw.get('pos'))
+            pos_mm={'x':pos['x']*unit_to_mm,'y':pos['y']*unit_to_mm} if pos is not None and units_known else None
+            reason=None if pos_mm is not None else ('missing_pos' if pos is None else
+                                                      ('missing_units' if unit_status=='missing' else 'unknown_units'))
+            items.append(dict(id=f'{source}:{idx}',source=source,index=idx,category=category,severity=severity,
+                              type=typ,description=desc,layer=layer,pos=pos,pos_mm=pos_mm,
+                              locatable=pos_mm is not None,locate_reason=reason,items=_drc_items(raw.get('items')),raw=raw))
+            counts[category]+=1;counts['total']+=1
+    return dict(coordinate_units=units_raw,units_known=units_known,unit_to_mm=unit_to_mm,unit_status=unit_status,
+                counts=counts,zero_issues=counts['total']==0,arrays=arrays,items=items)
+
 def audit(cli,folder,review,state,project='Chase'):
     result=netlist(cli,folder,review,project=project)
     state.update(result)
@@ -114,10 +181,11 @@ def audit(cli,folder,review,state,project='Chase'):
     state['erc']=sum(v['severity']!='warning' for v in ev)
     run(cli,folder,drc,'pcb','drc','--refill-zones','--schematic-parity','--severity-all','--format','json',f'{project}.kicad_pcb')
     d=json.loads(drc.read_bytes())
+    counts=parse_drc_report(d)['counts']
     board=(folder/f'{project}.kicad_pcb').read_text('utf-8')
-    state.update(drc=sum(v['severity']!='warning' for v in d['violations']),
-                 warns=sum(v['severity']=='warning' for v in ev+d['violations']),
-                 open=len(d['unconnected_items']),parity=len(d['schematic_parity']),
+    state.update(drc=counts['error'],
+                 warns=sum(v['severity']=='warning' for v in ev)+counts['warning'],
+                 open=counts['unconnected'],parity=counts['parity'],
                  footprints=len(re.findall(r'(?m)^\s*\(footprint\s+"',board)))
     state['passed']=bool(result['bom'] and result['wiring'] and state['footprints']==20 and
                          not any(state[k] for k in ['erc','drc','open','parity']))
