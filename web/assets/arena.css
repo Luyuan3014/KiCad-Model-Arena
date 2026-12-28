@@ -451,3 +451,16 @@ body[data-phase="review"] #leaderboardLink{border-color:rgba(52,211,153,.3);colo
  #setupPanel #roundsPlan{align-self:center;justify-self:stretch;text-align:center}
  #setupPanel #maxEffortBtn{width:100%;align-self:center}
 }
+
+.rounds-side{display:inline-flex;align-items:center;gap:6px;flex-wrap:nowrap;padding:6px 8px;background:#101720;border:1px solid var(--line);border-radius:7px;max-width:100%;font-size:12px}
+#setupPanel .rounds-side #roundsPlan{padding:0;border:0;background:transparent}
+#budgetInput{width:92px;min-width:0;height:28px;padding:2px 6px;font-size:12px;background:#0D131B;color:var(--ink);border:1px solid var(--line);border-radius:5px}
+#budgetCurrency{font-size:11px}
+#budgetStatus:empty{display:none}
+#budgetStatus{max-width:260px;white-space:normal;color:var(--warn);font-size:11px}
+.cost-inc-note{font-size:10.5px;margin-left:2px;white-space:nowrap}
+@media(max-width:840px){
+ .rounds-side{gap:4px;padding:5px 6px;min-width:0;justify-content:space-between}
+ #budgetInput{width:82px;height:28px;padding:2px 4px;font-size:12px}
+ #budgetStatus{flex-basis:100%;max-width:100%}
+}

@@ -1,0 +1,249 @@
+"""V3-02 cost/budget UI browser checks (Playwright, offline temp dirs, no real contestant calls)."""
+import io, json, sys, tempfile, threading
+from http.client import HTTPConnection
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'src'))
+import arena
+
+P1 = {'input': 10, 'cached': 2, 'output': 30}
+P2 = {'input': 20, 'cached': 4, 'output': 60}
+R_MAIN1 = '20261227-140000-000001'
+R_MAIN2 = '20261227-140000-000002'
+R_USD = '20261227-140000-000003'
+R_LEG = '20261227-140000-000004'
+R_PART = '20261227-140000-000005'
+
+
+def lane_base(model, effort='high', passed=True, usage=None, um=None, snap=None):
+    d = dict(model=model, effort=effort, mode='standard', status='已交卷', score=80, score_detail=[],
+             calls=2, seconds=40, events=['00:10  run_drc'], sch=1, pcb=1, parts=20, nets=17, footprints=20,
+             erc=0, drc=0, open=0, parity=0, warns=0, audit_status='complete', passed=passed,
+             score_version=1, task_version=1, task_id='led-chaser', limit=2700,
+             usage=usage or {}, preflight={'ok': True})
+    if um is not None:
+        d['usage_meta'] = um
+    if snap is not None:
+        d['pricing_snapshot'] = snap
+    return d
+
+
+def put_round(runs, rid, la, lb, ps_round=None):
+    folder = runs / rid
+    folder.mkdir(parents=True, exist_ok=True)
+    t = {k: arena.DEFAULT_TASK[k] for k in arena.tasks.PUBLIC_FIELDS}
+    doc = dict(task=t, brief='V3-02 UI 测试题面', mode='standard')
+    if ps_round is not None:
+        doc['pricing'] = ps_round
+    (folder / 'task.json').write_text(json.dumps(doc, ensure_ascii=False), encoding='utf-8')
+    (folder / 'results.json').write_text(json.dumps([la, lb], ensure_ascii=False), encoding='utf-8')
+    (folder / '自动评审.md').write_text('auto report', encoding='utf-8')
+    return folder
+
+
+def consume_u(s, folder, events):
+    review = Path(folder).parent / (Path(folder).name + '-review')
+    review.mkdir(parents=True, exist_ok=True)
+    raw = '\n'.join(json.dumps(e) for e in events) + '\n'
+    arena.consume(SimpleNamespace(stdout=io.StringIO(raw)), s, review)
+
+
+def main():
+    mA, mB = arena.DEFAULTS[0], arena.DEFAULTS[1]
+    tmp_ctx = tempfile.TemporaryDirectory(prefix='v302-ui-')
+    tmp = Path(tmp_ctx.name).resolve()
+    runs = tmp / 'runs'
+    runs.mkdir()
+    pricing_file = tmp / 'pricing.json'
+    arena.score_cache.clear()
+    arena.history_cache['key'] = None
+
+    try:
+        with patch.multiple(
+            arena, RUNS=runs, PRICING_FILE=pricing_file, race=lambda: None,
+            run_dir=None, lanes=[], busy=False, round_ctx=None, series_plan=None, series_state=None,
+            series_stop_reason=None, budget_state=None,
+        ), patch.object(arena, '_build_preflight', return_value={'ready': True, 'checks': []}):
+            arena.save_pricing({'currency': '¥', 'models': {mA: dict(P1), mB: dict(P1)}})
+            # Create one live-state round via real /start (race mocked -> no workers) so task.json & lanes have snapshots.
+            ps_live = arena.build_pricing_snapshot(arena.load_pricing(), [mA, mB])
+
+            # Build history seed rounds.
+            snap_cny_a = arena.lane_snapshot_from_round(ps_live, mA)
+            snap_cny_b = arena.lane_snapshot_from_round(ps_live, mB)
+            u_good = dict(input_tokens=1000, cached_input_tokens=400, output_tokens=200, reasoning_output_tokens=80)
+            # Group g1 (mA effort ui-main): R_MAIN1 pass + R_MAIN2 fail -> per-pass = (0.0128+0.0128)/1 = 0.0256
+            la1 = lane_base(mA, effort='ui-main', passed=True, usage=u_good, snap=snap_cny_a)
+            lb1 = lane_base(mB, effort='ui-fill1', passed=False, usage=u_good, snap=snap_cny_b)
+            la2 = lane_base(mA, effort='ui-main', passed=False, usage=u_good, snap=snap_cny_a)
+            lb2 = lane_base(mB, effort='ui-fill1', passed=False, usage=u_good, snap=snap_cny_b)
+            put_round(runs, R_MAIN1, la1, lb1, ps_live)
+            put_round(runs, R_MAIN2, la2, lb2, ps_live)
+            # USD group (mB effort ui-usd): $ snapshot pass 0.0128 + $ snapshot fail? Make 1 pass only so per_pass $0.0128
+            ps_usd = arena.build_pricing_snapshot({'currency': '$', 'models': {mA: dict(P1), mB: dict(P1)}}, [mA, mB])
+            usd_snap_b = arena.lane_snapshot_from_round(ps_usd, mB)
+            lu_a = lane_base(mB, effort='ui-usd', passed=True, usage=u_good, snap=usd_snap_b)
+            lu_b = lane_base(mA, effort='ui-usd-fill', passed=False, usage=u_good, snap=snap_cny_a)
+            put_round(runs, R_USD, lu_a, lu_b, ps_usd)
+            # Legacy round (no snapshot): 当时 column shows 无快照; still has 现价.
+            leg_a = lane_base(mA, effort='ui-leg', passed=False, usage=u_good)
+            leg_b = lane_base(mB, effort='ui-leg', passed=False, usage=u_good)
+            put_round(runs, R_LEG, leg_a, leg_b, None)
+            # Partial-usage group (mA effort ui-part, 0 pass or partial usage) -> reason visible in stats table
+            part_um = dict(turns=2, reported_turns=1, missing_core=1, missing_cached=0, bad_values=0)
+            pa = lane_base(mA, effort='ui-part', passed=False, usage=dict(input_tokens=500, cached_input_tokens=200, output_tokens=100), um=part_um, snap=snap_cny_a)
+            pb = lane_base(mB, effort='ui-part-fill', passed=False, usage=u_good, snap=snap_cny_b)
+            put_round(runs, R_PART, pa, pb, ps_live)
+            arena.history_cache['key'] = None
+
+            with arena.ThreadingHTTPServer(('127.0.0.1', 0), arena.Handler) as server:
+                server.address = f'127.0.0.1:{server.server_port}'
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                base_url = 'http://' + server.address
+                try:
+                    with sync_playwright() as p:
+                        browser = p.chromium.launch()
+                        try:
+                            page = browser.new_page(viewport={'width': 1440, 'height': 1000})
+                            page.set_default_timeout(12000)
+
+                            # A) Budget UI input & POST body protocol on /arena (intercept /start only).
+                            posted = []
+                            def on_start(route):
+                                posted.append(route.request.post_data_json)
+                                route.fulfill(status=200, content_type='text/plain', body='OK')
+                            page.route('**/start', on_start)
+                            page.goto(base_url + '/arena', wait_until='domcontentloaded')
+                            page.wait_for_selector('.tokenbar', state='attached', timeout=12000)
+                            expect(page.locator('#budgetInput')).to_be_visible()
+                            expect(page.locator('#budgetInput')).to_be_enabled()
+
+                            page.locator('#budgetInput').fill('0.5')
+                            page.locator('#repeatSelect').select_option('3')
+                            page.locator('#go').click()
+                            for _ in range(40):
+                                if posted:
+                                    break
+                                page.wait_for_timeout(50)
+                            assert len(posted) == 1 and posted[0].get('budget') == 0.5 and posted[0]['rounds'] == 3, posted
+                            expect(page.locator('#go')).to_be_enabled()
+                            assert set(posted[0]) <= {'task_id', 'lanes', 'mode', 'rounds', 'budget'}
+
+                            # Clearing budget restores exact old protocol (no budget key).
+                            page.locator('#budgetInput').fill('')
+                            page.locator('#go').click()
+                            for _ in range(40):
+                                if len(posted) >= 2:
+                                    break
+                                page.wait_for_timeout(50)
+                            assert len(posted) == 2 and 'budget' not in posted[1], posted
+
+                            # Negative budget blocked client-side: no new POST, visible error text.
+                            page.locator('#budgetInput').fill('-2')
+                            expect(page.locator('#go')).to_be_disabled()
+                            expect(page.locator('#budgetStatus')).to_contain_text('预算无效')
+                            page.wait_for_timeout(200)
+                            assert len(posted) == 2
+                            page.locator('#budgetInput').fill('')
+                            page.unroute('**/start')
+
+                            # B) Dual price & uncached/reasoning token breakdown on arena cards, plus budget pause status.
+                            # Populate arena.lanes via real /start with race mocked, then consume usage and double current price.
+                            arena.busy = False
+                            pairs = [dict(model=mA, effort=arena.OPTIONS[mA]['default']), dict(model=mB, effort=arena.OPTIONS[mB]['default'])]
+                            c = HTTPConnection(server.address, timeout=10)
+                            c.request('POST', '/start', json.dumps({'task_id': 'led-chaser', 'lanes': pairs}), headers={
+                                'Origin': 'http://' + server.address, 'X-Arena': '1', 'Content-Type': 'application/json'})
+                            assert c.getresponse().status == 200
+                            c.close()
+                            arena.busy = False
+                            folder_live = arena.run_dir
+                            for idx, ls in enumerate(arena.lanes):
+                                review = folder_live / (('A' if idx == 0 else 'B') + '-review')
+                                review.mkdir(exist_ok=True)
+                                raw = '\n'.join(json.dumps(e) for e in [
+                                    dict(type='turn.completed', usage=dict(input_tokens=1000, cached_input_tokens=400, output_tokens=200, reasoning_output_tokens=80))
+                                ])
+                                arena.consume(SimpleNamespace(stdout=io.StringIO(raw)), ls, review)
+                                ls.update(status='已交卷', audit_status='complete', score=80, passed=False)
+                            arena.save_pricing({'currency': '¥', 'models': {mA: dict(P2), mB: dict(P2)}})  # double current price
+                            page.goto(base_url + '/arena', wait_until='domcontentloaded')
+                            page.wait_for_selector('.tokenbar', timeout=12000)
+                            tb0 = page.locator('.tokenbar').nth(0)
+                            expect(tb0).to_contain_text('未缓存输入')
+                            expect(tb0).to_contain_text('600')
+                            expect(tb0).to_contain_text('80')
+                            expect(tb0).to_contain_text('当时')
+                            expect(tb0).to_contain_text('0.0128')
+                            expect(tb0).to_contain_text('现价')
+                            expect(tb0).to_contain_text('0.0256')
+                            expect(tb0.locator('.cost-at-start')).to_be_visible()
+
+                            # Partial usage marker & missing usage label
+                            with arena.publish_lock:
+                                arena.lanes[0]['usage_meta'] = dict(turns=2, reported_turns=1, missing_core=1, missing_cached=0, bad_values=0)
+                                arena.lanes[1].pop('usage', None)
+                                arena.lanes[1]['usage'] = {}
+                                arena.lanes[1].pop('usage_meta', None)
+                            # Make lane B tracked missing via usage_meta turns=0 (fresh consume with no turn.completed would create meta only on turn; set via consume of a missing turn)
+                            review_b = folder_live / 'B-review'
+                            arena.consume(SimpleNamespace(stdout=io.StringIO(json.dumps({'type': 'turn.completed'}) + '\n')), arena.lanes[1], review_b)
+                            # Clear prior usage_meta before missing-only simulation so it reflects only missing turn? For lane 1 it already had valid turn -> now partial too.
+                            # Set lane B to pure missing usage_meta + empty usage dict to represent process without turn.completed:
+                            with arena.publish_lock:
+                                arena.lanes[1]['usage'] = {}
+                                arena.lanes[1]['usage_meta'] = dict(turns=0, reported_turns=0, missing_core=0, missing_cached=0, bad_values=0)
+                            page.reload(wait_until='domcontentloaded')
+                            page.wait_for_selector('.tokenbar', timeout=12000)
+                            expect(page.locator('.tokenbar').nth(0)).to_contain_text('不完整')
+                            expect(page.locator('.tokenbar').nth(1)).to_contain_text('未上报')
+
+                            # Budget paused state and reason shown in #budgetStatus (kept for V3-03 recovery).
+                            with arena.publish_lock:
+                                arena.budget_state = dict(
+                                    limit=0.05, currency='¥', spent=0.0512, rounds_done=2, unpriced_lanes=0,
+                                    incomplete_lanes=0, currency_mismatch=False, paused=True, status='paused',
+                                    reason_code='budget_reached',
+                                    reason='累计快照估算成本 ¥0.051200 已达到预算上限 ¥0.05，未创建下一轮')
+                            expect(page.locator('#budgetStatus')).to_contain_text('预算')
+                            expect(page.locator('#budgetStatus')).to_contain_text('已达到预算')
+                            with arena.publish_lock:
+                                arena.budget_state = None
+
+                            # C) History-records page: 现价 / 当时 columns, currency-specific snapshot cells, legacy marker.
+                            page.goto(base_url + '/history-records', wait_until='domcontentloaded')
+                            expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                            expect(page.locator('#historyTable')).to_be_visible()
+                            expect(page.locator('#historyTable thead')).to_contain_text('当时估算')
+                            expect(page.locator('#historyTable')).to_contain_text('¥0.0128')
+                            expect(page.locator('#historyTable')).to_contain_text('$0.0128')
+                            expect(page.locator('#historyTable')).to_contain_text('无快照')
+                            expect(page.locator('#histTotals')).to_contain_text('当时估算')
+
+                            # D) Leaderboard stats: cost per qualified pass (includes failed attempts in numerator) and reasons.
+                            page.goto(base_url + '/leaderboard', wait_until='domcontentloaded')
+                            expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                            expect(page.locator('#statsTable')).to_be_visible()
+                            expect(page.locator('#statsTable thead')).to_contain_text('每个合格工程成本')
+                            expect(page.locator('#statsTable')).to_contain_text('¥0.0256')
+                            expect(page.locator('#statsTable')).to_contain_text('$0.0128')
+                            expect(page.locator('#statsTable')).to_contain_text('无合格工程')
+                            expect(page.locator('#statsTable')).to_contain_text('用量')
+
+                            page.close()
+                        finally:
+                            browser.close()
+                finally:
+                    server.shutdown()
+    finally:
+        tmp_ctx.cleanup()
+    print('V3-02 COST UI PASS', flush=True)
+
+
+if __name__ == '__main__':
+    main()

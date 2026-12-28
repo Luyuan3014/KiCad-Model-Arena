@@ -49,6 +49,16 @@
  const pct=x=>x===null||x===undefined?'—':(x*100).toFixed(1)+'%';
  const post=(path,body)=>fetch(path,{method:'POST',headers:{'X-Arena':'1',...(body!==undefined?{'Content-Type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body)});
  const costHtml=(c,t,cur)=>c!==null&&c!==undefined?'<span title="按当前单价估算，非账单">'+esc(cur)+Number(c).toFixed(4)+'</span>':(t?'<button type="button" class="linkbtn price-open" title="尚未配置该模型的 Token 单价，点击设置">未设单价</button>':'<span class="muted">—</span>');
+ const costAtStartHtml=v=>{
+  const reason=(v&&v.cost_at_start_reason)?String(v.cost_at_start_reason):'';
+  if(v&&v.cost_at_start!==null&&v.cost_at_start!==undefined){
+   const cur=v.cost_at_start_currency||'',inc=v.cost_at_start_complete===false;
+   const t=((v.pricing_snapshot&&v.pricing_snapshot.time)||'时间未记录');
+   return '<span class="cost-at-start" title="'+esc('按本轮开赛时单价快照估算（'+t+'），非账单'+(reason?'；'+reason:''))+'">'+esc(cur)+Number(v.cost_at_start).toFixed(4)+'</span>'+(inc?'<small class="muted cost-inc-note">（不完整）</small>':'');
+  }
+  const label=(v&&v.pricing_snapshot)?'未设单价':'无快照';
+  return '<span class="muted cost-at-start-none" title="'+esc(reason||label)+'">'+esc(label)+'</span>';
+ };
 
  let priceIds=[],priceLoading=false,pricePricing=null;
  function ensurePriceDialog(){
@@ -310,6 +320,6 @@
   }
  }
 
- window.Platform=Object.freeze({$,esc,icon,minsec,fmtTok,pct,post,costHtml,openPrice,openStatus:()=>{const b=$('#platformStatusBtn');if(b)b.click();},refreshState,syncState,getState:()=>shellState});
+ window.Platform=Object.freeze({$,esc,icon,minsec,fmtTok,pct,post,costHtml,costAtStartHtml,openPrice,openStatus:()=>{const b=$('#platformStatusBtn');if(b)b.click();},refreshState,syncState,getState:()=>shellState});
  document.addEventListener('click',e=>{if(e.target.closest('#priceBtn,.price-open')){e.preventDefault();openPrice();}});
 })();

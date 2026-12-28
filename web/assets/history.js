@@ -1,4 +1,4 @@
-const {$,esc,minsec,fmtTok,pct,costHtml}=window.Platform;
+const {$,esc,minsec,fmtTok,pct,costHtml,costAtStartHtml}=window.Platform;
 let data=null,state=null,tasksList=[];
 const IS_RECORDS=location.pathname.replace(/\/+$/,'')==='/history-records';
 const MODE_ORDER=['legacy','standard','full','engineer'];
@@ -46,18 +46,30 @@ function syncHistoryFilters(){
  mSel.value=MODE_ORDER.includes(mv)?mv:'';
 }
 function filteredTotals(rounds){
- const T={input:0,cached:0,output:0,cost:null,cost_lanes:0,unpriced_lanes:0,unmetered_lanes:0,cache_hit:null};
+ const T={input:0,cached:0,output:0,cost:null,cost_lanes:0,unpriced_lanes:0,unmetered_lanes:0,cache_hit:null,cost_start_by_cur:{},cost_start_missing:0};
  let costSum=0;
  for(const r of rounds)for(const v of r.lanes){
   const t=v.tokens;
   if(t){T.input+=t.input;T.cached+=t.cached;T.output+=t.output;if(v.cost!==null&&v.cost!==undefined){costSum+=v.cost;T.cost_lanes++}else T.unpriced_lanes++}
   else T.unmetered_lanes++;
+  if(v.cost_at_start!==null&&v.cost_at_start!==undefined&&v.cost_at_start_currency){const k=v.cost_at_start_currency;T.cost_start_by_cur[k]=(T.cost_start_by_cur[k]||0)+v.cost_at_start;}else T.cost_start_missing++;
  }
  if(T.cost_lanes)T.cost=Math.round(costSum*10000)/10000;
  T.cache_hit=T.input?Math.round(T.cached/T.input*10000)/10000:null;T.rounds=rounds.length;
  return T;
 }
 function miniBar(ratio,color){return '<span class="mini-bar"><i style="width:'+Math.max(0,Math.min(100,ratio*100)).toFixed(1)+'%;'+(color?'background:'+color:'')+'"></i></span>';}
+function costPerPassEntry(e){
+ if(!e)return '';
+ const val=e.per_pass!==null&&e.per_pass!==undefined?esc(e.currency||'')+Number(e.per_pass).toFixed(4):'—';
+ return '<span title="'+esc('cost='+e.cost+'，passes='+e.passes+'，attempts='+e.attempts)+'">'+val+'</span>'+(e.reason?'<br><small class="muted cpp-reason" style="display:inline-block;max-width:240px;white-space:normal">'+esc(e.reason)+'</small>':'');
+}
+function costPerPassCell(s){
+ const cpp=s.cost_per_pass;if(!cpp)return '<td>—</td>';
+ const start=cpp.at_start&&cpp.at_start.length?cpp.at_start.map(e=>costPerPassEntry(e)).join('<br>'):'<span class="muted">无快照</span>';
+ const miss=cpp.missing_snapshot?'<br><small class="muted">'+cpp.missing_snapshot+' 席无快照未计当时口径</small>':'';
+ return '<td style="font-size:11.5px;min-width:170px"><div>现价 '+costPerPassEntry(cpp.now)+'</div><div style="margin-top:4px">当时 '+start+'</div>'+miss+'</td>';
+}
 function renderHistory(){
  if(!data)return;
  syncHistoryFilters();
@@ -70,8 +82,8 @@ function renderHistory(){
   '<div><span class="muted">累计输入 Token</span><strong title="'+T.input.toLocaleString()+'">'+fmtTok(T.input)+'</strong><small class="muted">其中缓存 '+fmtTok(T.cached)+'</small><div class="meter"><i style="width:'+(inPct*100).toFixed(1)+'%"></i></div></div>'+
   '<div><span class="muted">累计输出 Token</span><strong title="'+T.output.toLocaleString()+'">'+fmtTok(T.output)+'</strong><small class="muted">输入+输出 '+fmtTok(T.input+T.output)+'</small><div class="meter"><i style="width:'+(outPct*100).toFixed(1)+'%;background:var(--b)"></i></div></div>'+
   '<div><span class="muted">整体缓存命中率</span><strong>'+pct(T.cache_hit)+'</strong><small class="muted">缓存输入 / 总输入</small><div class="meter"><i style="width:'+((T.cache_hit||0)*100).toFixed(1)+'%;background:var(--a)"></i></div></div>'+
-  '<div><span class="muted">累计估算成本（'+esc(cur)+'）</span><strong>'+(T.cost===null?'未设单价':esc(cur)+T.cost.toFixed(4))+'</strong><small class="muted">'+(T.unpriced_lanes||T.unmetered_lanes?[T.unpriced_lanes?T.unpriced_lanes+' 条未设单价':'',T.unmetered_lanes?T.unmetered_lanes+' 条无用量':''].filter(Boolean).join(' · '):('已覆盖全部 '+T.rounds+' 轮记录'))+'</small><div class="meter"><i style="width:100%;background:rgba(255,255,255,.14)"></i></div></div>';
- $('#statsTable').innerHTML='<thead><tr><th>赛题</th><th>模型 / 档位</th><th>胜-负-平</th><th>胜率</th><th>通过率</th><th>通过作品中位分</th><th>用时中位数</th><th>超时 / 异常率</th><th>平均 Token</th><th>累计估算成本</th><th title="仅统计有上报的记录">工具失败</th><th>截断证据</th></tr></thead><tbody>'+
+  '<div><span class="muted">累计估算成本（'+esc(cur)+'）</span><strong>'+(T.cost===null?'未设单价':esc(cur)+T.cost.toFixed(4))+'</strong><small class="muted">'+(T.unpriced_lanes||T.unmetered_lanes?[T.unpriced_lanes?T.unpriced_lanes+' 条未设单价':'',T.unmetered_lanes?T.unmetered_lanes+' 条无用量':''].filter(Boolean).join(' · '):('已覆盖全部 '+T.rounds+' 轮记录'))+'</small><small class="muted" style="display:block;margin-top:3px">当时估算：'+(Object.keys(T.cost_start_by_cur).length?Object.keys(T.cost_start_by_cur).sort().map(k=>esc(k)+T.cost_start_by_cur[k].toFixed(4)).join(' · '):'无快照')+(T.cost_start_missing?'（'+T.cost_start_missing+' 席缺完整当时值）':'')+'</small><div class="meter"><i style="width:100%;background:rgba(255,255,255,.14)"></i></div></div>';
+ $('#statsTable').innerHTML='<thead><tr><th>赛题</th><th>模型 / 档位</th><th>胜-负-平</th><th>胜率</th><th>通过率</th><th>通过作品中位分</th><th>用时中位数</th><th>超时 / 异常率</th><th>平均 Token</th><th>累计估算成本</th><th title="分子含同组失败尝试花费，分母为合格工程数；当时按币种分列">每个合格工程成本</th><th title="仅统计有上报的记录">工具失败</th><th>截断证据</th></tr></thead><tbody>'+
   (srows.length?srows.map(s=>{
    const winTitle='出场 '+s.rounds+' 次，正式对局 '+(s.wins+s.losses+s.draws)+' 次';
    const medTitle='仅统计通过作品：n='+s.passes+'，均分 '+s.avg_score+'，最高 '+s.best_score;
@@ -85,15 +97,15 @@ function renderHistory(){
     '<td title="仅统计通过作品的用时中位数">'+(s.median_seconds===null||s.median_seconds===undefined?'—':minsec(s.median_seconds)+(s.passes?'<br><small class="muted">(n='+s.passes+')</small>':''))+'</td>'+
     '<td title="超时率 = 已超时席位 / 出场席位；异常率同理">'+pct(s.timeout_rate)+'<br><small class="muted">异常 '+pct(s.error_rate)+'</small></td>'+
     '<td>'+(s.avg_total===null?'—':fmtTok(s.avg_total))+'</td>'+
-     '<td>'+(s.total_cost===null?(s.unpriced_lanes?'<button type="button" class="linkbtn price-open">未设单价</button>':'—'):esc(cur)+s.total_cost.toFixed(4))+'</td>'+
+     '<td>'+(s.total_cost===null?(s.unpriced_lanes?'<button type="button" class="linkbtn price-open">未设单价</button>':'—'):esc(cur)+s.total_cost.toFixed(4))+'</td>'+costPerPassCell(s)+
      '<td class="mono">'+(s.tool_failures??'—')+'</td><td class="mono">'+(s.truncated_evidence??'—')+'</td></tr>';
-  }).join(''):'<tr><td colspan="12" class="muted" style="padding:16px">'+(tf||df||mf?'当前筛选条件下暂无榜单记录。':'暂无已保存的比赛记录，开赛交卷后自动生成战绩。')+'</td></tr>')+'</tbody>';
+  }).join(''):'<tr><td colspan="13" class="muted" style="padding:16px">'+(tf||df||mf?'当前筛选条件下暂无榜单记录。':'暂无已保存的比赛记录，开赛交卷后自动生成战绩。')+'</td></tr>')+'</tbody>';
  const lcell=(v,side)=>{
   const nm=state?.models?.[v.model]?.name||v.model,g=v.groups||{};
   const bars=Object.entries(g).map(([k,p])=>'<span class="'+(p[0]>=p[1]?'f':(p[0]>0?'p':'z'))+'" style="flex:'+p[1]+'" title="'+esc(k)+' '+p[0]+'/'+p[1]+'"></span>').join('');
   return '<td class="wrap" style="min-width:170px" title="'+esc(groupText(g))+'"><div class="score-mini"><b>'+(hasScore(v)?v.score:'—')+'</b><span class="muted" style="font-size:11px">/100</span> '+gatePill(v,'硬门槛过')+(v.status!=='已交卷'?' <span class="pill mut">'+esc(v.status)+'</span>':'')+'</div><div class="score-mini-bar">'+bars+'</div><div class="muted" style="font-size:11px;margin-top:3px">'+esc(nm)+' · '+esc(v.effort)+'</div></td>';
  };
- $('#historyTable').innerHTML='<thead><tr><th>轮次</th><th>赛题</th><th>A 组</th><th>B 组</th><th>结果</th><th>总 Token</th><th>估算成本</th><th>用时</th><th>文件</th></tr></thead><tbody>'+
+ $('#historyTable').innerHTML='<thead><tr><th>轮次</th><th>赛题</th><th>A 组</th><th>B 组</th><th>结果</th><th>总 Token</th><th title="按当前单价重算">估算成本</th><th title="按本轮开赛单价快照估算，缺快照旧轮只给现价">当时估算</th><th>用时</th><th>文件</th></tr></thead><tbody>'+
   (rrows.length?rrows.map(r=>{
    const id=r.run,a=r.lanes[0],b=r.lanes[1];
    const label=id.length>=15?id.slice(0,4)+'-'+id.slice(4,6)+'-'+id.slice(6,8)+' '+id.slice(9,11)+':'+id.slice(11,13)+':'+id.slice(13,15):id;
@@ -102,10 +114,11 @@ function renderHistory(){
     return '<tr data-score-version="'+esc(a.score_version??1)+'"><td title="'+esc(id)+'" class="mono" style="font-size:11.5px">'+esc(label)+'<br><small class="muted">'+esc(modeLabel(r.mode===undefined?'legacy':r.mode))+(r.series&&r.series.total>1?' · 第'+r.series.index+'/'+r.series.total+'轮':'')+'</small></td>'+taskCell(r.task_title,r.task_id,r.task_version,r.task_difficulty,r.task_level,a.score_version??1)+lcell(a,'A')+lcell(b,'B')+
     '<td style="min-width:130px" title="'+esc(r.note)+'"><b>'+wtxt+'</b> <span class="pill '+(r.counted?'ok':'mut')+'">'+(r.counted?'计入战绩':'不计战绩')+'</span><span class="note-ellipsis">'+esc(r.note)+'</span>'+(r.legacy?'<small class="muted" style="font-size:10px">按新版规则复盘</small>':'')+'</td>'+
     '<td><div title="'+esc(ttip(a.tokens))+'">A <b class="mono">'+fmtTok(a.tokens?.total)+'</b></div><div title="'+esc(ttip(b.tokens))+'">B <b class="mono">'+fmtTok(b.tokens?.total)+'</b></div></td>'+
-    '<td><div>A '+costHtml(a.cost,a.tokens,cur)+'</div><div>B '+costHtml(b.cost,b.tokens,cur)+'</div></td>'+
+    '<td><div>A '+costHtml(a.cost,a.tokens,cur)+(a.cost!==null&&a.cost!==undefined&&!a.cost_complete?'<small class="muted" title="'+esc(a.cost_reason||'')+'">(不全)</small>':'')+'</div><div>B '+costHtml(b.cost,b.tokens,cur)+(b.cost!==null&&b.cost!==undefined&&!b.cost_complete?'<small class="muted" title="'+esc(b.cost_reason||'')+'">(不全)</small>':'')+'</div></td>'+
+    '<td><div>A '+costAtStartHtml(a)+'</div><div>B '+costAtStartHtml(b)+'</div></td>'+
     '<td class="mono" style="font-size:11.5px">'+minsec(a.seconds)+' / '+minsec(b.seconds)+'</td>'+
     '<td style="white-space:nowrap"><a class="tbl-link" title="只读复盘本轮" href="/rounds/'+esc(id)+'">复盘</a><a class="tbl-link" title="双侧同步回放" href="/rounds/'+esc(id)+'/replay">回放</a><a class="tbl-link" href="/files/'+esc(id)+'/" target="_blank" rel="noopener">文件</a><a class="tbl-link" title="自动规则评分报告" href="/files/'+esc(id)+'/'+encodeURIComponent('自动评审.md')+'" target="_blank" rel="noopener">自动</a>'+(r.manual?'<a class="tbl-link" title="人工评审记录" href="/files/'+esc(id)+'/'+encodeURIComponent('赛后评审.md')+'" target="_blank" rel="noopener">人工</a>':'')+'</td></tr>';
-  }).join(''):'<tr><td colspan="9" class="muted" style="padding:16px">'+(tf||df||mf?'当前筛选条件下暂无历史轮次。':'暂无历史轮次。运行一轮后 results.json 与赛后评审.md 会保存在 Runs 下。')+'</td></tr>')+'</tbody>';
+  }).join(''):'<tr><td colspan="10" class="muted" style="padding:16px">'+(tf||df||mf?'当前筛选条件下暂无历史轮次。':'暂无历史轮次。运行一轮后 results.json 与赛后评审.md 会保存在 Runs 下。')+'</td></tr>')+'</tbody>';
  const filtered=!!(tf||df||mf);
  $('#histFoot').textContent=(filtered?('筛选后显示 '+rrows.length+' / '+data.rounds.length+' 轮、榜单 '+srows.length+' / '+data.stats.length+' 组，上方汇总已按同一筛选范围重算。'+(mf?('当前模式榜：'+modeLabel(mf)+'。'):'')):('共收录 '+rrows.length+' 轮结果（新→旧）。'))+'「复盘」打开只读历史详情；「自动」查看逐项自动评分，「人工」（如有）查看人工评审记录。';
  $('#histFootLeaderboard').textContent=filtered?('筛选后显示 '+srows.length+' / '+data.stats.length+' 个同口径榜单分组；汇总已按同一筛选范围重算。'+(mf?('当前模式榜：'+modeLabel(mf)+'。'):'')):('共收录 '+srows.length+' 个同口径榜单分组；按通过率、通过作品中位分与用时中位数排序，不以总分替代硬门槛。');

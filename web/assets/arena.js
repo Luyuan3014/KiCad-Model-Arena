@@ -1,4 +1,4 @@
-const {$,esc,icon,minsec,fmtTok,pct,post,costHtml}=window.Platform,cards=[],taskTopology=window.TaskTopology;
+const {$,esc,icon,minsec,fmtTok,pct,post,costHtml,costAtStartHtml}=window.Platform,cards=[],taskTopology=window.TaskTopology;
 let mode='sch',state,closed=false,pending=false,focusMode=true,showIssues=true,lastPhase=null,modalReadonly=false,historyData=null,reviewMetaRun=null,forceSetup=false,cleanSetupView=false;
 let configuredRun, modelsSig='', tasksList=[], tasksReady=false, connected=false, selectedTaskId=null, modalTaskId=null, taskErr='', connErr='', briefErr='', briefSeq=0, briefForId=null, detailForId=null;
 let selectedMode='standard', selectedRounds=1;
@@ -48,6 +48,9 @@ function renderModeControls(){
  for(const o of ms.options){o.textContent=modeLabel(o.value);o.disabled=activeTask?!modeAllowed(o.value,activeTask):o.value==='engineer';}
  ms.value=activeMode;rs.value=String(state?.busy?(state.series?.total||1):selectedRounds);
  ms.disabled=!!state?.busy||pending;rs.disabled=!!state?.busy||pending;
+ const bi=$('#budgetInput');if(bi)bi.disabled=!!state?.busy||pending;
+ const bc=$('#budgetCurrency');if(bc)bc.textContent=(state?.pricing&&state.pricing.currency)||'¥';
+ renderBudgetStatus();
  $('#maxEffortBtn').disabled=!!state?.busy||pending||!state?.models;
  const mi=state?.modes?.[activeMode];
  ms.title=mi?(mi.description+(mi.sim_hint?'\n'+mi.sim_hint:'')):'运行模式';
@@ -63,7 +66,25 @@ function renderModeControls(){
 }
 const taskDiffText=t=>t?t.difficulty+(t.level?' '+t.level:''):'—';
 const taskTimeText=t=>t?minsec(t.limit):'—';
-function canStart(){return connected&&!!state?.modes&&tasksReady&&!pending&&!!selectedTaskId&&!!taskById(selectedTaskId)&&modeAllowed(selectedMode,selectedTaskId)&&[1,3,5].includes(selectedRounds)&&Object.keys(state?.models||{}).length>0;}
+function budgetSelection(){
+ const el=$('#budgetInput'),raw=el?el.value.trim():'';
+ if(raw==='')return {valid:true,value:null};
+ const n=Number(raw),ok=Number.isFinite(n)&&n>=0&&n<=1e9;
+ return {valid:ok,value:ok?n:null};
+}
+function renderBudgetStatus(){
+ const out=$('#budgetStatus');if(!out)return;
+ const bs=budgetSelection(),b=state&&state.budget,cur=(state?.pricing&&state.pricing.currency)||'¥';
+ let txt='';
+ if(b&&b.limit!==undefined&&b.limit!==null){
+  const bc=b.currency||cur;
+  txt=b.paused?('预算暂停：'+(b.reason||b.reason_code||'预算条件触发')):('预算 '+bc+b.limit+' · 已计 '+bc+Number(b.spent||0).toFixed(4)+'（当前轮仍可能超支）');
+ }else if(bs.value!==null||!bs.valid){
+  txt=bs.valid?('预算 '+cur+bs.value+' · 只限下一轮启动，当前轮仍可能超支'):'预算无效：请输入不小于 0 的数字或留空';
+ }
+ out.textContent=txt;
+}
+function canStart(){const bs=budgetSelection();return bs.valid&&connected&&!!state?.modes&&tasksReady&&!pending&&!!selectedTaskId&&!!taskById(selectedTaskId)&&modeAllowed(selectedMode,selectedTaskId)&&[1,3,5].includes(selectedRounds)&&Object.keys(state?.models||{}).length>0;}
 function hasRunContext(){return !!state?.run&&!(forceSetup&&!state?.busy);}
 function syncErrors(){
  const parts=[connErr,taskErr].filter(Boolean);
@@ -807,7 +828,10 @@ function render(){
   q('.gate-slot').innerHTML=useRun?gateBadge(s,true):'';
   q('.score-btn').disabled=!s.score_detail||!s.score_detail.length;
   const t=s.tokens,cur=(state.pricing&&state.pricing.currency)||'¥';
-   q('.tokenbar').innerHTML=(t?'<span title="输入 '+t.input.toLocaleString()+'（含缓存 '+t.cached.toLocaleString()+'）">输入 <b>'+fmtTok(t.input)+'</b></span><span title="输出 '+t.output.toLocaleString()+'（含推理 '+t.reasoning.toLocaleString()+'）">输出 <b>'+fmtTok(t.output)+'</b></span><span title="缓存命中率 = 缓存输入 / 输入">缓存 <b>'+pct(t.cache_hit)+'</b></span>':'<span>'+(useRun?'Token：回合结束后上报':'Token · 赛后统计')+'</span>')+'<span title="工具调用失败次数（仅统计，不存原始报错）">失败 <b>'+(s.tool_failures??'—')+'</b></span><span title="工具返回证据被截断次数">截断 <b>'+(s.truncated_evidence??'—')+'</b></span>'+'<span class="cost-push">成本 '+costHtml(s.cost,t,cur)+'</span>';
+   const tokMain=t?'<span class="tok-uncached" title="未缓存输入 = 输入总计 '+t.input.toLocaleString()+' - 缓存 '+t.cached.toLocaleString()+'">未缓存输入 <b>'+fmtTok(t.input-t.cached)+'</b></span><span title="输出总计（已含推理，不重复计费）">输出 <b>'+fmtTok(t.output)+'</b></span><span class="tok-reasoning" title="其中推理 Token（已含在输出内，不额外计费）">推理(含) <b>'+fmtTok(t.reasoning)+'</b></span><span title="缓存命中率 = 缓存输入 / 总输入">缓存 <b>'+pct(t.cache_hit)+'</b></span>':'<span>'+(useRun?'Token：回合结束后上报':'Token · 赛后统计')+'</span>';
+   const uHtml=s.usage_state==='partial'?'<span class="pill warn tok-usage-state" title="'+esc(s.usage_reason||'Token 计量不完整')+'">用量不完整</span>':(s.usage_state==='missing'?'<span class="muted tok-usage-state" title="'+esc(s.usage_reason||'')+'">用量未上报</span>':'');
+   const cInc=(s.cost!==null&&s.cost!==undefined&&!s.cost_complete)?'<small class="muted cost-inc-note" title="'+esc(s.cost_reason||'')+'">（不全）</small>':'';
+   q('.tokenbar').innerHTML=tokMain+uHtml+'<span title="工具调用失败次数（仅统计，不存原始报错）">失败 <b>'+(s.tool_failures??'—')+'</b></span><span title="工具返回证据被截断次数">截断 <b>'+(s.truncated_evidence??'—')+'</b></span>'+'<span class="cost-push">现价 '+costHtml(s.cost,t,cur)+cInc+' · 当时 '+costAtStartHtml(s)+'</span>';
   q('.log small').textContent='用时 '+minsec(s.seconds);
   q('.log-count').textContent=s.calls?String(s.calls):'';
   q('.last-event').textContent=s.events[0]||'';
@@ -856,17 +880,19 @@ function syncCleanSetupState(){
 }
 
 async function action(path){
+ if(path==='start'&&!budgetSelection().valid){taskErr='金额预算无效：请输入 0 ~ 1e9 的数字或留空不设预算。';syncErrors();return;}
  if(path==='start'&&!canStart()){taskErr='题库未就绪、模型为空或连接已断开，已阻止开赛（不会回退为默认题）。';syncErrors();return;}
  pending=true;$('#go').disabled=true;
  try{
-  const body=path==='start'?{task_id:selectedTaskId,mode:selectedMode,rounds:selectedRounds,lanes:choices()}:undefined;
+  const bs=budgetSelection();
+  const body=path==='start'?{task_id:selectedTaskId,mode:selectedMode,rounds:selectedRounds,lanes:choices(),...(bs.value!==null?{budget:bs.value}:{})}:undefined;
   const r=await post('/'+path,body);
   if(!r.ok){const msg=await r.text();taskErr=(path==='start'?'开赛被拒绝：':'操作失败：')+(msg||('HTTP '+r.status));syncErrors();if(path==='start')loadPreflight();return;}
   taskErr='';syncErrors();
    if(path==='start'){forceSetup=false;clearCleanSetupParam();}
   if(path==='close'){closed=true;$('#link').textContent='服务已关闭';$('#note').textContent='服务已关闭，可关闭此页。';$('#close').disabled=true}
  }catch{taskErr='网络请求失败，操作未完成，请检查本地服务。';syncErrors();}
- finally{pending=false;await poll()}
+ finally{pending=false;render();await poll()}
 }
 
 async function loadTasks(){
@@ -1045,6 +1071,7 @@ $('#taskRetry').onclick=()=>loadTasks();
 $('#go').onclick=()=>{if(state?.busy){if(confirm(state.series?.total>1?'停止本次重复对测？已完成的轮次与当前进度会保留，后续轮次不再启动。':'停止本轮所有任务并保留已保存的工程？'))action('stop')}else action('start')};
  $('#runModeSelect').onchange=e=>{selectedMode=e.target.value;render();schedulePreflight();};
 $('#repeatSelect').onchange=e=>{const n=Number(e.target.value);selectedRounds=[1,3,5].includes(n)?n:1;render();};
+$('#budgetInput').oninput=()=>{render();};
 $('#maxEffortBtn').onclick=()=>setMaxEfforts();
 document.addEventListener('keydown',e=>{
  if(e.defaultPrevented||closed||state?.busy||pending||!e.shiftKey||e.ctrlKey||e.metaKey||e.altKey||e.key.toLowerCase()!=='h')return;

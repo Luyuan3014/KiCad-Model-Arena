@@ -67,7 +67,14 @@
       <div class="run-config-bar" id="runConfigBar">
         <label><span id="modeScope">本轮模式</span> <select id="runModeSelect" aria-label="运行模式"></select></label>
         <label><span class="rounds-label">轮数</span> <select id="repeatSelect" aria-label="重复对测轮数"><option value="1">1 轮</option><option value="3">3 轮</option><option value="5">5 轮</option></select></label>
-        <span id="roundsPlan" class="rounds-plan">将启动 1 轮</span>
+        <div class="rounds-side">
+          <span id="roundsPlan" class="rounds-plan">将启动 1 轮</span>
+          <span class="budget-inline" title="可选金额预算：只限制下一轮启动，当前轮仍可能超支；开启预算需双方单价已配置">
+            <input id="budgetInput" type="number" min="0" max="1000000000" step="any" placeholder="预算(可选)" aria-label="金额预算（可选）">
+            <span id="budgetCurrency" class="muted">¥</span>
+          </span>
+          <span id="budgetStatus" class="rounds-plan" role="status"></span>
+        </div>
         <button id="maxEffortBtn" type="button" class="mini" title="将 A/B 设为各自模型最高思考档（快捷键 Shift+H）">最高档 <kbd>Shift+H</kbd></button>
         <span id="modeDepBadges" class="dep-badges" hidden></span>
       </div>
