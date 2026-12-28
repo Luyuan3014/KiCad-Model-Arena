@@ -1030,6 +1030,7 @@ busy=False
 start_time=None
 series_plan=None
 series_state=None
+budget_state=None
 series_stop_reason=None
 
 def event(s,msg):
@@ -1818,6 +1819,67 @@ def _prepare_next_round(spec,index,cur_pricing=None):
         start_time=None
         round_abort.clear()
 
+def clean_budget_state(v):
+    if not isinstance(v,dict):return None
+    lim=v.get('limit')
+    if isinstance(lim,bool) or not isinstance(lim,(int,float)) or not math.isfinite(lim) or lim<0:return None
+    cur=v.get('currency')
+    if not isinstance(cur,str) or not cur:return None
+    def num(k,d=0):
+        x=v.get(k,d)
+        return x if isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x) and x>=0 else d
+    def icnt(k):
+        x=v.get(k,0)
+        return x if type(x) is int and x>=0 else 0
+    st=v.get('status') if v.get('status') in ('active','paused','stopped','completed') else 'active'
+    return dict(limit=lim,currency=cur,spent=round(num('spent'),6),rounds_done=icnt('rounds_done'),
+                unpriced_lanes=icnt('unpriced_lanes'),incomplete_lanes=icnt('incomplete_lanes'),
+                currency_mismatch=v.get('currency_mismatch') is True,paused=v.get('paused') is True,
+                status=st,reason_code=v.get('reason_code') if isinstance(v.get('reason_code'),str) else '',
+                reason=(v.get('reason') if isinstance(v.get('reason'),str) else '')[:300])
+
+def lane_spend_for_budget(s,cur_pricing):
+    t,ustate,_=usage_summary(s)
+    lsnap=clean_lane_snapshot(s.get('pricing_snapshot') if isinstance(s,dict) else None)
+    if lsnap:
+        has_price=lsnap.get('rates') is not None
+        c=lane_cost_from_snap(lsnap,t) if has_price else None
+        return c,lsnap['currency'],ustate=='complete',has_price
+    model=s.get('model') if isinstance(s,dict) else None
+    r,_=_match_rates(model,cur_pricing)
+    has_price=r is not None
+    c=lane_cost(model,t,cur_pricing) if has_price else None
+    return c,cur_pricing.get('currency','¥'),ustate=='complete',has_price
+
+def budget_record_round(bstate,lanes_list,cur_pricing=None):
+    if not isinstance(bstate,dict) or bstate.get('limit') is None:return
+    cp=cur_pricing if isinstance(cur_pricing,dict) else load_pricing()
+    for s in lanes_list:
+        c,cur,uok,hprice=lane_spend_for_budget(s,cp)
+        if not uok:bstate['incomplete_lanes']=bstate.get('incomplete_lanes',0)+1
+        if not hprice:bstate['unpriced_lanes']=bstate.get('unpriced_lanes',0)+1
+        if cur!=bstate.get('currency'):bstate['currency_mismatch']=True
+        elif c is not None:bstate['spent']=round(bstate.get('spent',0.0)+c,6)
+    bstate['rounds_done']=bstate.get('rounds_done',0)+1
+
+def budget_next_decision(bstate,pricing_now,next_models):
+    if not isinstance(bstate,dict) or bstate.get('limit') is None:return True,'',''
+    bcur=bstate.get('currency')
+    pcur=pricing_now.get('currency') if isinstance(pricing_now,dict) else None
+    if pcur!=bcur or bstate.get('currency_mismatch'):
+        return False,'currency_changed',f'当前单价币种 {pcur} 与预算币种 {bcur} 不一致，无法对照预算，已暂停后续轮次等待显式恢复'
+    if bstate.get('unpriced_lanes',0)>0:
+        return False,'price_missing','已完成轮次存在无法定价的席位用量，无法核算预算，已暂停后续轮次'
+    models=[m for m in (next_models or []) if isinstance(m,str)]
+    missing=[m for m in dict.fromkeys(models) if _match_rates(m,pricing_now)[0] is None]
+    if missing:
+        return False,'price_missing',f'模型 {"、".join(missing[:2])} 未配置可用单价，已设金额预算，禁止启动后续收费轮'
+    if bstate.get('incomplete_lanes',0)>0:
+        return False,'usage_incomplete','已完成轮次存在 Token 用量未上报或计量不完整，无法可靠核算预算，已暂停后续轮次'
+    lim=bstate.get('limit');spent=bstate.get('spent',0.0)
+    if int(round(spent*1e6))>=int(round(lim*1e6)):
+        return False,'budget_reached',f'累计快照估算成本 {bcur}{spent:.6f} 已达到预算上限 {bcur}{lim}，未创建下一轮'
+    return True,'',''
 SERIES_ABORT_STATUS={'启动或运行失败','后台中断','调用异常'}
 def series_failure(lanes_list):
     bad=[]
@@ -1827,15 +1889,27 @@ def series_failure(lanes_list):
     return '、'.join(bad) if bad else None
 
 def race():
-    global busy,series_state,series_stop_reason
+    global busy,series_state,series_stop_reason,budget_state
     spec=series_plan if isinstance(series_plan,dict) else None
     total=spec['total'] if spec else 1
+    all_done=False
     try:
         series_stop_reason=None
         for idx in range(1,total+1):
             if stop.is_set() or series_abort.is_set():break
+            pricing_now=load_pricing()
             if idx>1:
-                try:_prepare_next_round(spec,idx)
+                bstate=budget_state
+                if bstate and bstate.get('limit') is not None:
+                    next_models=[c.get('model') for c in (spec or {}).get('choices',[]) if isinstance(c,dict)]
+                    allow,code,msg=budget_next_decision(bstate,pricing_now,next_models)
+                    if not allow:
+                        with publish_lock:
+                            bstate['paused']=True;bstate['status']='paused'
+                            bstate['reason_code']=code;bstate['reason']=msg
+                        series_stop_reason=msg
+                        break
+                try:_prepare_next_round(spec,idx,cur_pricing=pricing_now)
                 except Exception:
                     series_stop_reason='后续轮次目录创建失败'
                     break
@@ -1849,6 +1923,10 @@ def race():
             tmp.write_text(json.dumps(lanes,ensure_ascii=False,indent=2),encoding='utf8')
             tmp.replace(run_dir/'results.json')
             history_cache['key']=None
+            bstate=budget_state
+            if bstate and bstate.get('limit') is not None:
+                try:budget_record_round(bstate,lanes,pricing_now)
+                except Exception:bstate['incomplete_lanes']=bstate.get('incomplete_lanes',0)+1
             try:write_report(run_dir,lanes)
             except Exception:(run_dir/'report-error.txt').write_text(traceback.format_exc(),encoding='utf-8')
             with publish_lock:series_state=dict(index=idx,total=total,completed=idx)
@@ -1857,9 +1935,13 @@ def race():
             if series_abort.is_set() or round_abort.is_set() or abnormal:
                 series_stop_reason='preflight_failed' if (series_abort.is_set() or round_abort.is_set()) else abnormal
                 break
+        else:
+            all_done=True
     finally:
+        bstate=budget_state
+        if bstate and bstate.get('limit') is not None and bstate.get('status')=='active':
+            bstate['status']='completed' if all_done else 'stopped'
         with publish_lock:busy=False
-
 TERMINAL_STATUS={'已交卷','已超时','已停止','调用异常','后台中断','启动或运行失败'}
 EXCEPTION_STATUS={'调用异常','后台中断','启动或运行失败'}
 
@@ -2949,7 +3031,7 @@ class Handler(BaseHTTPRequestHandler):
                                               task_modes={tid:allowed_modes_for_task(tid) for tid in tasks.REGISTRY},
                                               dependencies=dependency_status(),series=rseries,
                                               series_running=cur_series_running,series_completed=cur_series_completed,
-                                              series_stop_reason=series_stop_reason),
+                                              series_stop_reason=series_stop_reason,budget=clean_budget_state(budget_state)),
                                                ensure_ascii=False),
                               'application/json')
         if path=='/history':return self.reply(json.dumps(build_history(),ensure_ascii=False),'application/json')
@@ -2976,7 +3058,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(raw,'image/png')
         self.reply('Not found',code=404)
     def do_POST(self):
-        global lanes,busy,run_dir,start_time,round_ctx,series_plan,series_state,series_stop_reason
+        global lanes,busy,run_dir,start_time,round_ctx,series_plan,series_state,series_stop_reason,budget_state
         if not self.valid() or self.headers.get('Origin')!='http://'+self.server.address or self.headers.get('X-Arena')!='1':
             return self.reply('Forbidden',code=403)
         with lock:
@@ -2990,7 +3072,7 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(body,list):
                     task_id,choices,mode,rounds=tasks.DEFAULT_TASK_ID,body,DEFAULT_MODE,1
                 elif isinstance(body,dict):
-                    if not {'task_id','lanes'}<=set(body)<={'task_id','lanes','mode','rounds'} or not isinstance(body['task_id'],str) \
+                    if not {'task_id','lanes'}<=set(body)<={'task_id','lanes','mode','rounds','budget'} or not isinstance(body['task_id'],str) \
                             or not isinstance(body['lanes'],list) or len(body['lanes'])!=2:
                         return self.reply('赛题或参赛设置无效',code=400)
                     task_id,choices=body['task_id'],body['lanes']
@@ -2999,6 +3081,12 @@ class Handler(BaseHTTPRequestHandler):
                     if not valid_mode(mode):return self.reply('未知运行模式',code=400)
                     if type(rounds) is not int or rounds not in REPEAT_ROUNDS:return self.reply('重复对测轮数须为 1、3 或 5',code=400)
                 else:return self.reply('参赛设置格式错误',code=400)
+                raw_budget=(body.get('budget') if isinstance(body,dict) else None)
+                budget_limit=None
+                if raw_budget is not None:
+                    if isinstance(raw_budget,bool) or not isinstance(raw_budget,(int,float)) or not math.isfinite(raw_budget) or raw_budget<0 or raw_budget>1e9:
+                        return self.reply('金额预算须为 0 ~ 1e9 之间的数字（省略则不设预算）',code=400)
+                    budget_limit=_clean_num(raw_budget)
                 t=tasks.get_task(task_id)
                 if not t:return self.reply('未知或未注册的赛题 ID',code=400)
                 if not task_mode_allowed(t['id'],mode):return self.reply('运行模式与赛题不匹配：open-led 仅限 engineer，且 engineer 仅用于 open-led',code=400)
@@ -3019,17 +3107,27 @@ class Handler(BaseHTTPRequestHandler):
                     detail='；'.join(f"{x['name']}：{x['message']}" for x in bad[:4])
                     return self.reply('环境预检未通过，未创建轮次：'+detail,code=409)
                 if choice_err:return self.reply(choice_err,code=400)
+                cur_pricing=load_pricing()
+                if budget_limit is not None:
+                    bad_price=[s['model'] for s in next_lanes if _match_rates(s.get('model'),cur_pricing)[0] is None]
+                    if bad_price:
+                        return self.reply('已设置金额预算，但参赛模型未配置可用单价（'+ '、'.join(bad_price[:2]) +'）；预算有限且价格缺失时不发起收费轮，请先配置单价或取消预算',code=409)
                 meta=tasks.public_task(t)
                 for s in next_lanes:
                     s.update(task_id=t['id'],task_version=t['version'],score_version=t['score_version'],limit=t['limit'],project=t['project'])
-                prev=(run_dir,lanes,round_ctx,series_plan,series_state,series_stop_reason,busy)
+                prev=(run_dir,lanes,round_ctx,series_plan,series_state,series_stop_reason,busy,budget_state)
                 try:
-                    ps_round=prepare_lane_start_pricing(next_lanes)
+                    ps_round=prepare_lane_start_pricing(next_lanes,cur_pricing)
                     new_dir,series_id=_create_round_dir(meta,brief_text,mode,rounds,index=1,pricing_snap=ps_round)
                     next_ctx={'dir':new_dir,'task':meta,'brief':brief_text,'trio':trio,'mode':mode}
                     next_plan={'total':rounds,'meta':meta,'brief_text':brief_text,'trio':trio,'mode':mode,
                                'choices':[{'model':s['model'],'effort':s['effort']} for s in next_lanes],'series_id':series_id}
                     next_state={'index':1,'total':rounds,'completed':0}
+                    next_budget=None
+                    if budget_limit is not None:
+                        next_budget=dict(limit=budget_limit,currency=cur_pricing['currency'],spent=0.0,rounds_done=0,
+                                         unpriced_lanes=0,incomplete_lanes=0,currency_mismatch=False,paused=False,
+                                         status='active',reason_code='',reason='')
                 except Exception:
                     return self.reply('创建轮次目录或写入 task.json 失败，已保留原轮次',code=500)
                 with publish_lock:
@@ -3041,6 +3139,7 @@ class Handler(BaseHTTPRequestHandler):
                     series_stop_reason=None
                     lanes=next_lanes
                     start_time=None
+                    budget_state=next_budget
                     busy=True
                 stop.clear()
                 round_abort.clear()
@@ -3049,7 +3148,7 @@ class Handler(BaseHTTPRequestHandler):
                     threading.Thread(target=race).start()
                 except Exception:
                     with publish_lock:
-                        run_dir,lanes,round_ctx,series_plan,series_state,series_stop_reason,busy=prev
+                        run_dir,lanes,round_ctx,series_plan,series_state,series_stop_reason,busy,budget_state=prev
                     shutil.rmtree(new_dir,ignore_errors=True)
                     return self.reply('启动赛程线程失败，已保留原轮次',code=500)
                 return self.reply('OK')
