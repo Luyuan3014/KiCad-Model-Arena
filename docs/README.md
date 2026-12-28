@@ -58,13 +58,13 @@
 
 ### R1 · 独立验收
 
-开发提交 `e204935`、`fff7656`、`0ecd0ca`、`3ae0ef3`。首轮复核用 `consume()` 输入报告，空元数据、未知状态和只有开始事件携带翻页标记时均误报首次 DRC 通过。返工 `6070557` 后，用同一组输入复验，三例均为否，完整 clean 报告为是。`python -B tests/test_replay_capture.py` 通过，含索引坏尾、写盘失败和导出次数检查。
+开发提交 `3b86e42`、`a9c67a4`、`1fd5e79`、`94f58ed`。首轮复核用 `consume()` 输入报告，空元数据、未知状态和只有开始事件携带翻页标记时均误报首次 DRC 通过。返工 `7d082dd` 后，用同一组输入复验，三例均为否，完整 clean 报告为是。`python -B tests/test_replay_capture.py` 通过，含索引坏尾、写盘失败和导出次数检查。
 
 独立测试在临时目录进行。两席并发争用单帧容量 5 次，每次仅保存一张。X、X、Y、X 保存为 X、Y、X。用已有工程副本替代空白模板，双路真实 KiCad 分别模拟正常交卷、停止和单侧异常。六个席位的原理图与 PCB 末帧摘要均匹配最终预览，事件未包含参数测试标记。正式文件 59 个未变。未调用真实参赛模型。
 
 ### 2026-12-27 · V2-06 · 本机联合回归已验收
 
-Orca Codex 交付[双路实机回归](../tests/test_kicad_race_local.py)（`7ff6352`）和使用说明（`69b2a2f`）。监督端逐项运行原有 27 个 `tests/test_*.py` 脚本，再独立运行新增脚本，28 项退出码均为 0。两批之间未修改业务代码。
+Orca Codex 交付[双路实机回归](../tests/test_kicad_race_local.py)（`9350b84`）和使用说明（`50494f8`）。监督端逐项运行原有 27 个 `tests/test_*.py` 脚本，再独立运行新增脚本，28 项退出码均为 0。两批之间未修改业务代码。
 
 | 命令 | 结果 |
 | --- | --- |
@@ -74,7 +74,7 @@ Orca Codex 交付[双路实机回归](../tests/test_kicad_race_local.py)（`7ff6
 | `git status --short` | 0，验收记录写入前工作区干净 |
 | `git diff --check` | 0 |
 | `git diff --cached --check` | 0 |
-| `git diff --check 32f9aa0 HEAD` | 0 |
+| `git diff --check 8caeaa8 HEAD` | 0 |
 
 双路使用临时目录及真实 KiCad 11 后台，模拟参赛进程。空白工程正常交卷时双方复核均为 `complete`，结果为 `both_failed`。双方停止、B 侧进程异常均为 `incomplete`。三轮均无正式胜场，能恢复最新有效记录，未写入正式榜单。
 
@@ -84,7 +84,7 @@ Chromium 覆盖桌面与 390px 窄屏、模型选择、历史复盘、DRC 定位
 
 ### 2026-12-27 · V2-05 · 开赛前环境预检已验收
 
-Orca Codex 交付环境检查与建轮保护（`f301e7c`）、模型目录快照修复（`684a775`）、竞技场预检面板（`3baa550`）及使用说明（`1ff3600`）。监督端在 `32f9aa0` 的隔离副本复现了缺少配置时启动失败。首轮复核还发现无效选择返回码变化、直接提交新增模型触发 `KeyError`。修复后原断言与新增用例均通过。
+Orca Codex 交付环境检查与建轮保护（`842d812`）、模型目录快照修复（`feb95b1`）、竞技场预检面板（`6240a40`）及使用说明（`d2215cb`）。监督端在 `8caeaa8` 的隔离副本复现了缺少配置时启动失败。首轮复核还发现无效选择返回码变化、直接提交新增模型触发 `KeyError`。修复后原断言与新增用例均通过。
 
 - 独立运行 `python -B tests/test_preflight.py`、`python -B tests/test_preflight_ui.py`、`python -B tests/test_arena.py`、`python -B tests/test_multi_task.py` 均返回 0。检查了环境阻断、档位错误、价格提醒、开赛前配置变化、目录与快照写入失败、窄屏重检和键盘操作。
 - 临时副本分别模拟缺配置、损坏的 TOML、空模型目录、异常嵌套字段及无历史且缺 APPDATA。五组均能访问状态、历史与诊断，拒绝开赛且未进入赛程。四组有历史的副本均恢复旧轮 96 / 88 分。正式 `Runs` 的 59 个文件 SHA-256 逐一相同。
@@ -92,7 +92,7 @@ Orca Codex 交付环境检查与建轮保护（`f301e7c`）、模型目录快照
 
 ### 2026-12-27 · V2-03 · 五灯板功能核对与评分第二版已验收
 
-从 `a9c7186` 开始，Orca 新窗口交付引脚检查与修复（`5925eec`、`4f48219`、`132797f`）、评分试算与规则基准（`0d2672c`、`7d327b7`）、赛程及页面接入（`64e96ca`、`2338f43`）。监督复核修正缺失原因时误显示通过（`4eb5f53`），说明见 `df6cf6a`、`26172e5`。
+从 `abeaea7` 开始，Orca 新窗口交付引脚检查与修复（`edbf657`、`b156191`、`7b4f32f`）、评分试算与规则基准（`636f617`、`05bb0bc`）、赛程及页面接入（`7abc383`、`1d2f6bc`）。监督复核修正缺失原因时误显示通过（`fb30cba`），说明见 `d76582d`、`dedb2c8`。
 
 以下结果来自 `20261225-042358-381034` 的临时工程副本。V1 传统模式列是原轮口径，其余列仅供对照。两组在各口径下均未通过，不计正式胜负。
 
@@ -108,33 +108,33 @@ Orca Codex 交付环境检查与建轮保护（`f301e7c`）、模型目录快照
 
 ### 2026-12-27 · 历史页跨页动画修复已验收
 
-`7cbb614` 将跨文档过渡声明提前至外部样式加载前。保留原测试的页面错误断言，新增 `tests/test_cross_doc_transition.py` 覆盖 60 次导航与 8 种页面响应。监督端在修复前复现过历史页进入新比赛时的动画中止，修复后逐个运行仓库全部 25 个测试脚本均通过，包含本机 KiCad/MCP 集成。
+`677bcdd` 将跨文档过渡声明提前至外部样式加载前。保留原测试的页面错误断言，新增 `tests/test_cross_doc_transition.py` 覆盖 60 次导航与 8 种页面响应。监督端在修复前复现过历史页进入新比赛时的动画中止，修复后逐个运行仓库全部 25 个测试脚本均通过，包含本机 KiCad/MCP 集成。
 
 ### 2026-12-27 · V2-02、V2-04 · 竞技场与历史复盘已验收
 
-- Orca 开发窗口从 `5701084` 交付 `c07e72d`（预览与报告版本核验）、`cba07c4`（共享面板与历史页）、`e2f099d`（竞技场接入与轮询）。本批没有修改正式判分规则。
+- Orca 开发窗口从 `f9d0403` 交付 `2470155`（预览与报告版本核验）、`2ae4e36`（共享面板与历史页）、`a06a1bc`（竞技场接入与轮询）。本批没有修改正式判分规则。
 - 独立复核发现比赛入口重复拼接席位目录，修复前从 `lane()` 复现 `board_missing`。修复后使用旧轮 `20261225-042358-381034` 的工程副本、模拟参赛进程和实际 KiCad CLI 重新导出与审计。A 组 3 错误、5 警告，B 组 19 错误、11 警告，双方报告均与图纸匹配。标准模式得分为 88 / 80，按 legacy 复算为 96 / 88。
 - 在 1440px 和 390px 的 Chromium 中，分别从竞技场、历史复盘定位双方共 6 个走线交叉点。24 次定位均在可视区域内，按 Alt+R 可回到原问题。标记反算回 PNG 的最大投影偏差为 0.0104 像素，独立十字标校准最大误差为 0.226 像素，限值为 3 像素。
 - 复核期间新增报告先到、绑定后到的测试。仅补写绑定后，轮询可恢复定位，移除绑定后清除标记。重点回归见 `tests/test_arena_drc_ui.py`、`tests/test_round_drc_ui.py`、`tests/test_preview_binding.py` 和 `tests/test_preview_view.py`。
-- 监督端分别运行 18 个离线脚本和 `tests/test_kicad_local.py`，本次均通过。开发窗口在当前版本和临时导出的 `5701084` 上均遇到 `tests/test_history_page.py:333` 的 Chromium `ViewTransition opt-in disabled` 报错。该跨页动画问题可间歇复现，留待 V2-06 复查。
+- 监督端分别运行 18 个离线脚本和 `tests/test_kicad_local.py`，本次均通过。开发窗口在当前版本和临时导出的 `f9d0403` 上均遇到 `tests/test_history_page.py:333` 的 Chromium `ViewTransition opt-in disabled` 报错。该跨页动画问题可间歇复现，留待 V2-06 复查。
 - 未发起付费比赛，未验证上游推理。正式 Runs 的 59 个文件内容和修改时间未变。旧预览无可靠版本关联时只读证据，不自动重写旧轮。
 
 ### 2026-12-27 · 历史复盘 DRC 诊断与定位 · 历史页范围已验收
 
-- Orca 开发窗口交付 `c571a32`、`43b1b6a`、`f3dc80b`。复核修正 `4671cc7`、`dbe6392`。从「复盘」点击双方 DRC 数字即可分别载入清单，对照分类、按类型筛选和展开原始记录。
+- Orca 开发窗口交付 `e68e942`、`0ec70d4`、`7873a90`。复核修正 `d33524f`、`8f8ab3d`。从「复盘」点击双方 DRC 数字即可分别载入清单，对照分类、按类型筛选和展开原始记录。
 - Codex 逐项核对旧轮 `20261225-042358-381034`。A 组 3 错误、5 警告，B 组 19 错误、11 警告。38 条的数组索引、对象 UUID 和问题坐标均与原报告一致。临时副本上验证缺报告返回 404、坏 JSON 返回 422、空报告返回 200 且明确为零。原图缺少坐标变换时能查看证据，不画准星。
 - 在临时工程副本用 KiCad 重新导出 PCB。1440px、390px 的 Chromium 分别点击 6 处走线交叉，标记均在屏幕内。由标记中心反算到 PNG 后，与报告坐标按变换投影的最大偏差小于 0.01 像素。另一项独立十字标校准 `python -B tests/test_preview_view.py` 实测最大误差 0.226 像素。叠图可能遮挡走线，定位时图旁显示图层和坐标，按 Alt+R 返回问题。
-- 开发窗口报告 16 个离线脚本通过。重点回归为 `tests/test_round_drc_backend.py`、`tests/test_round_drc_ui.py`、`tests/test_drc_audit_independence.py`。复查基线 `be2c4fb`，正式审计计数和评分规则未变。真实 Runs 的 59 个文件内容与修改时间均未变化。未开赛，未在原目录生成变换文件。
+- 开发窗口报告 16 个离线脚本通过。重点回归为 `tests/test_round_drc_backend.py`、`tests/test_round_drc_ui.py`、`tests/test_drc_audit_independence.py`。复查基线 `5f09594`，正式审计计数和评分规则未变。真实 Runs 的 59 个文件内容与修改时间均未变化。未开赛，未在原目录生成变换文件。
 
 ### 2026-12-27 · 历史轮次复盘 · 已验收
 
-- Orca 开发窗口交付 `1027f80`、`fbed261`、`28bf7e4`。入口为排行榜每行的「复盘」，可直接刷新 `/rounds/{run}`。回归见 `tests/test_history_page.py`、`tests/test_round_review.py`。
+- Orca 开发窗口交付 `4eb8d13`、`3991fd8`、`d0531ed`。入口为排行榜每行的「复盘」，可直接刷新 `/rounds/{run}`。回归见 `tests/test_history_page.py`、`tests/test_round_review.py`。
 - Codex 独立复验使用旧轮 `20261225-042358-381034` 的临时副本。副本不含评审文档，同时模拟另一轮比赛正在进行。1440px 和 390px 的 Chromium 均能查看双方图纸及明细，A、B 分别为 96、88 分，双方未通过，不计正式胜负。页面没有读取 `/state` 或 `/history`，没有补写报告或改变比赛状态。
 - 复核后修正了两处边界。前后轮跳过损坏的题目快照，只有总分的旧记录保留总分并将缺失分项留空。复盘仅展示已保存的最终状态，不还原过程帧。
 
 ### 2026-12-25 · BASE · 已验收
 
-- 核对基准为 HEAD `b0e7f90` 加当时已暂存的目录迁移，实际路径见 [仓库说明](../README.md)。本轮仅检查现状，没有验收目录迁移本身。
+- 核对基准为 HEAD `89bda37` 加当时已暂存的目录迁移，实际路径见 [仓库说明](../README.md)。本轮仅检查现状，没有验收目录迁移本身。
 - 在仓库根目录运行 `python -B tests/test_judge.py`，输出 `PASS` 和 `SCORE PASS`。运行 `python -B tests/test_arena.py`，输出 `PASS`。测试使用本机配置和临时比赛目录，没有调用付费模型。
 - 只读复算本机 `Runs/20261225-042358-381034/`。A 得 96 分，PCB 24/24，DRC 3 项错误。B 得 88 分，PCB 20/24，DRC 19 项错误。双方 `passed=false`，现行 `round_outcome()` 返回 A 胜且计入战绩。旧版测试还要求双未通过同分计平局，V2-01 将有意修订该断言。
 - 本地历史目录被 Git 忽略。后续回归必须有可随仓库运行的合成样例。现场这轮数据只作补充核对，不作为测试的唯一输入。
@@ -145,14 +145,14 @@ Orca Codex 交付环境检查与建轮保护（`f301e7c`）、模型目录快照
 | 记录项 | 填写内容 |
 | --- | --- |
 | 日期、任务、开发者 | 2026-12-25 · V2-01 统一胜负判定与统计口径 · 开发者（执行代理） |
-| 版本与范围 | 功能提交 `24f73a0`（`Unify round outcome rules and stats (V2-01)`）+ 本台账提交。涉及 `src/arena.py`、`web/index.html`、`tests/test_arena.py`、`使用说明.md`、`docs/README.md`。未开始 V2-02 或其他后续任务。 |
+| 版本与范围 | 功能提交 `f110d4c`（`Unify round outcome rules and stats (V2-01)`）+ 本台账提交。涉及 `src/arena.py`、`web/index.html`、`tests/test_arena.py`、`使用说明.md`、`docs/README.md`。未开始 V2-02 或其他后续任务。 |
 | 证据 | 1) TDD 先测后改：未改代码前 `python -B tests/test_arena.py` 在新增断言处失败（`KeyError: 'outcome'`，退出码 1）；单独调用旧版 `build_history()` 输入双方 `已交卷`、`passed=False`、96/88 分，旧版返回 `winner='A'`, `counted=True`，统计 A 为 `1 胜 0 负 0 平`。修改后 `python -B tests/test_judge.py` 输出 `PASS` 与 `SCORE PASS`，`python -B tests/test_arena.py` 输出 `PASS`。2) 覆盖七种 `reason`（`incomplete`/`unverified`/`mirror`/`both_failed`/`only_pass`/`higher_score`/`draw`）、同分双失败 vs 同分双通过、同模型不同档位、A/B 互换、空历史、复核失败（`audit_status=failed`）、非法分数与缺失证据、`score_version` 不一致及版本分组、排序与样本量、面板刷新与重启恢复、模型选择与 Token/成本统计保持。3) 浏览器实测（Python Playwright Chromium 159，进程内临时 HTTP 服务）：1280px 桌面与 390px 窄屏下主页结论与 `/state.outcome.note` 一致，历史列表显示“按新版胜负规则复盘”与 `note`，轮询不重置已选模型，无 JS `pageerror`，页面无横向溢出；`node --check` 通过，`outcomeText()` 仅返回后端 `note`。4) 真实 `Runs/20261225-042358-381034/` 只读复盘：96/88 分，`reason=both_failed`、`winner=null`、`leader=A`、`counted=false`、`outcome_version=2`，复盘前后 `Runs/` 下全部文件 SHA-256 与 mtime 完全一致（变化列表为空）。合成测试中已有 `自动评审.md`、`赛后评审.md` 与 `results.json` 在多次读取 `/history` 后逐字节不变。 |
 | Codex 复核 | 待监督模型复核（开发者不自行标记“已验收”）。 |
 | 下一步 | 待监督模型按方案复核 V2-01 并决定是否转为“已验收”或“需返工”。开发者未验证事项：① 未跑真实付费双模型完整开赛（仅用 mock 进程测试 `lane()` 的 `audit_status` 流转，KiCad 后台与真实模型推理端到端未现场验证）；② 未人工打开桌面 GUI 浏览器（内置 browser host 不可用，已用 Playwright 无头 Chromium 代替验证 DOM）；③ V2-03 的评分第二版（`score_version=2`）尚未实现，本次仅预留按版本分组及同轮版本不一致判 `unverified`（默认 `score_version=1`、`task_version=1`）。验收通过前不开始 V2-02。 |
 
 ### 2026-12-25 · V2-01 首次独立验收 · 需返工
 
-**复核对象**　功能提交 `24f73a0`，交付记录 `c249261`。本次以监督身份复验，下面的异常均在独立临时目录复现，未改动胜负实现或正式历史。
+**复核对象**　功能提交 `f110d4c`，交付记录 `07d057f`。本次以监督身份复验，下面的异常均在独立临时目录复现，未改动胜负实现或正式历史。
 
 **已通过**
 
@@ -179,20 +179,20 @@ Orca Codex 交付环境检查与建轮保护（`f301e7c`）、模型目录快照
 | 记录项 | 填写内容 |
 | --- | --- |
 | 日期、任务、开发者 | 2026-12-25 · V2-01 返工（R1–R3 与复核失败界面检查） · Codex 开发者 |
-| 版本与范围 | 基于监督模型 `5c7eb1d`（保留 `7f4ad47` 平台名称与赛题标题/摘要改动），按功能分三批提交：R1 `d37e43f`、R2 `23efbb4`、R3 `9dd8fe7`；本条台账记录随文档单独提交。涉及 `src/arena.py`、`tests/test_arena.py`、`web/index.html`（仅 R2 复核状态展示）、`使用说明.md`、`docs/README.md`。`task/task.json`、`task/brief.txt` 未改。 |
-| 证据 | **测试先行（修改实现前均已失败）**：R1 回归在 `True` 用例报 `AssertionError: (True, 'invalid explicit score was recomputed', 1)`；R2 未知 `audit_status` 断言失败；R3 在 `原理图设计` 报 `AssertionError: ('原理图设计', {'reason': 'incomplete', ...})`。<br>**离线测试与语法检查**：修复后运行 `python -B tests/test_arena.py` 输出 `PASS`（原七类结论、A/B 对调、镜像、复盘保护等用例全部保留）；`python -B tests/test_judge.py` 输出 `PASS` 和 `SCORE PASS`；抽取 `web/index.html` 内联脚本执行 `node --check` 退出码 0。<br>**R1（`d37e43f`）**：复用 `lane_rec()`、`put_round()`，每个变体清空独立临时 `runs2` 后写入，调用 `arena.latest()` 恢复席位，再查 `/state`、`/history` 并调用 `write_report()`。对照 A 80 通过 / B 70 未通过为 `only_pass`（双方 `valid_lanes=1`）。A `score_detail=[]` 且 `score=True/101/-1` 时，`score_design` 调用次数为 0，两接口均 `unverified`、`winner=null`、`counted=false`，A 席 `score=null`、`valid_lanes=0`、`passes=0`、`games=0`、`win_rate/pass_rate/median_score=null`，B 席 `valid_lanes=1` 且 `games=0`；报告含 `reason=unverified` 与同一 `note`、无“A 组胜”。合法 `80` 缺明细保持 `80` 且不补算，判 `only_pass`；真正缺 `score` 字段的旧记录调用补算并采用补算结果。各用例 `results.json` 读取前后字节完全一致。<br>**R2（`23efbb4`）**：`audit_status` 仅字段缺失时按证据推断；显式 `interrupted`、`unknown_state`、`null`、`123` 及 `complete` 但证据无效均不返回 `complete`。磁盘恢复后 `/state`、`/history`、新报告与统计一致判 `unverified`、不计胜负和有效席位（双方 `games=0`，A `valid_lanes=0`，B `valid_lanes=1`），`legacy=false`，报告 `passed` 格为“未确认”。缺字段且证据合法的旧记录仍推断通过并标 `legacy=true`。Chromium 实测（Python Playwright，临时 HTTP 服务与临时目录）：`failed` 与 `interrupted` 下 A 卡片显示“复核不完整”、无“未过硬门槛/硬门槛通过”，日志提示“硬门槛结论未确认”，历史行 A 显示“复核不完整”且结果“不计战绩”，评分明细弹窗显示“硬门槛 passed：未确认（复核不完整）”，`#note` 显示复核不完整；对照 B 卡片仍正常显示“未过硬门槛”和“自动项未通过。”；1440/390px 无横向溢出、零 `pageerror`。<br>**R3（`9dd8fe7`）**：`busy=True` 时，“原理图设计”“PCB 设计”“执行中”“检查中”、未列举的“自定义未列举阶段”及两席短暂同时看似完成的场景，`/state.outcome` 与 `round_outcome()` 均返回 `null`。`busy=False` 后正常交卷返回 `only_pass`（A 胜、计入战绩）；`已超时/已停止/调用异常/后台中断/启动或运行失败`（含 `audit_status=failed`）均返回 `incomplete` 且 `note` 保留具体原因；`已交卷` 但复核失败返回 `unverified`。恢复未完成的落盘记录时 `/state.outcome=null`，历史与报告 `reason=pending`、`counted=false`。Chromium 实测 `busy=True` 四种进行中状态下 `/state.outcome` 为 `null` 且 `#note` 无胜负结论；切到 `busy=False` 后 `#note` 分别正确显示“复核不完整，无法判胜”（复核失败）、“A 组已超时”（超时）与“A 组通过硬门槛，通过方胜”（正常交卷），零 `pageerror`。<br>**正式数据与配置保护**：返工前快照与本批次全部测试结束后对比，仓库 `Runs/` 下 59 个文件的 SHA-256 与 `mtime_ns` 完全一致（新增/删除/修改均为 0）。只读复算 `Runs/20261225-042358-381034/` 得 96 / 88、`both_failed`、`winner=null`、`leader=A`、`counted=false`，未调用写报告。`git diff 7f4ad47 HEAD -- task/task.json` 为空；主页 `<title>`/标题、`files.html` 返回链接、`README.md`、`使用说明.md` 均为“KiCad 模型竞技场”；`arena.TASK` 与 `task/task.json` 的 `title`/`summary` 一致且只含这两个键。 |
+| 版本与范围 | 基于监督模型 `30fabb0`（保留 `67c262e` 平台名称与赛题标题/摘要改动），按功能分三批提交：R1 `7af8dff`、R2 `a9c4350`、R3 `840c93b`；本条台账记录随文档单独提交。涉及 `src/arena.py`、`tests/test_arena.py`、`web/index.html`（仅 R2 复核状态展示）、`使用说明.md`、`docs/README.md`。`task/task.json`、`task/brief.txt` 未改。 |
+| 证据 | **测试先行（修改实现前均已失败）**：R1 回归在 `True` 用例报 `AssertionError: (True, 'invalid explicit score was recomputed', 1)`；R2 未知 `audit_status` 断言失败；R3 在 `原理图设计` 报 `AssertionError: ('原理图设计', {'reason': 'incomplete', ...})`。<br>**离线测试与语法检查**：修复后运行 `python -B tests/test_arena.py` 输出 `PASS`（原七类结论、A/B 对调、镜像、复盘保护等用例全部保留）；`python -B tests/test_judge.py` 输出 `PASS` 和 `SCORE PASS`；抽取 `web/index.html` 内联脚本执行 `node --check` 退出码 0。<br>**R1（`7af8dff`）**：复用 `lane_rec()`、`put_round()`，每个变体清空独立临时 `runs2` 后写入，调用 `arena.latest()` 恢复席位，再查 `/state`、`/history` 并调用 `write_report()`。对照 A 80 通过 / B 70 未通过为 `only_pass`（双方 `valid_lanes=1`）。A `score_detail=[]` 且 `score=True/101/-1` 时，`score_design` 调用次数为 0，两接口均 `unverified`、`winner=null`、`counted=false`，A 席 `score=null`、`valid_lanes=0`、`passes=0`、`games=0`、`win_rate/pass_rate/median_score=null`，B 席 `valid_lanes=1` 且 `games=0`；报告含 `reason=unverified` 与同一 `note`、无“A 组胜”。合法 `80` 缺明细保持 `80` 且不补算，判 `only_pass`；真正缺 `score` 字段的旧记录调用补算并采用补算结果。各用例 `results.json` 读取前后字节完全一致。<br>**R2（`a9c4350`）**：`audit_status` 仅字段缺失时按证据推断；显式 `interrupted`、`unknown_state`、`null`、`123` 及 `complete` 但证据无效均不返回 `complete`。磁盘恢复后 `/state`、`/history`、新报告与统计一致判 `unverified`、不计胜负和有效席位（双方 `games=0`，A `valid_lanes=0`，B `valid_lanes=1`），`legacy=false`，报告 `passed` 格为“未确认”。缺字段且证据合法的旧记录仍推断通过并标 `legacy=true`。Chromium 实测（Python Playwright，临时 HTTP 服务与临时目录）：`failed` 与 `interrupted` 下 A 卡片显示“复核不完整”、无“未过硬门槛/硬门槛通过”，日志提示“硬门槛结论未确认”，历史行 A 显示“复核不完整”且结果“不计战绩”，评分明细弹窗显示“硬门槛 passed：未确认（复核不完整）”，`#note` 显示复核不完整；对照 B 卡片仍正常显示“未过硬门槛”和“自动项未通过。”；1440/390px 无横向溢出、零 `pageerror`。<br>**R3（`840c93b`）**：`busy=True` 时，“原理图设计”“PCB 设计”“执行中”“检查中”、未列举的“自定义未列举阶段”及两席短暂同时看似完成的场景，`/state.outcome` 与 `round_outcome()` 均返回 `null`。`busy=False` 后正常交卷返回 `only_pass`（A 胜、计入战绩）；`已超时/已停止/调用异常/后台中断/启动或运行失败`（含 `audit_status=failed`）均返回 `incomplete` 且 `note` 保留具体原因；`已交卷` 但复核失败返回 `unverified`。恢复未完成的落盘记录时 `/state.outcome=null`，历史与报告 `reason=pending`、`counted=false`。Chromium 实测 `busy=True` 四种进行中状态下 `/state.outcome` 为 `null` 且 `#note` 无胜负结论；切到 `busy=False` 后 `#note` 分别正确显示“复核不完整，无法判胜”（复核失败）、“A 组已超时”（超时）与“A 组通过硬门槛，通过方胜”（正常交卷），零 `pageerror`。<br>**正式数据与配置保护**：返工前快照与本批次全部测试结束后对比，仓库 `Runs/` 下 59 个文件的 SHA-256 与 `mtime_ns` 完全一致（新增/删除/修改均为 0）。只读复算 `Runs/20261225-042358-381034/` 得 96 / 88、`both_failed`、`winner=null`、`leader=A`、`counted=false`，未调用写报告。`git diff 67c262e HEAD -- task/task.json` 为空；主页 `<title>`/标题、`files.html` 返回链接、`README.md`、`使用说明.md` 均为“KiCad 模型竞技场”；`arena.TASK` 与 `task/task.json` 的 `title`/`summary` 一致且只含这两个键。 |
 | Codex 复核 | 待监督模型（Codex 验收人）按首验复测清单独立复验；开发者不自行标记“已验收”。 |
 | 下一步 | 交 Codex 独立复验 V2-01。V2-02 保持“待开始”，本次未开发。未现场发起付费双模型完整比赛（本轮均为离线合成数据、mock 与无头 Chromium 验证，不调用模型、不消耗 Token）；KiCad 后台与真实模型端到端链路留待验收人按需核对。 |
 
 ### 2026-12-26 · V2-01 独立复验
 
-在 `eccfc84` 基础上检查了 R1–R3。另复现了一条遗漏路径。磁盘中有显式非法分数时，`latest()` 将其转成空值，再对恢复后的席位调用 `write_report()` 会触发补算，误报 A 获胜。Orca 开发窗口修正了 `src/arena.py` 并补充 `tests/test_arena.py`。复验后，布尔值、101、−1 均判为 `unverified`，真正缺分的旧记录仍可补算。
+在 `12bbb0c` 基础上检查了 R1–R3。另复现了一条遗漏路径。磁盘中有显式非法分数时，`latest()` 将其转成空值，再对恢复后的席位调用 `write_report()` 会触发补算，误报 A 获胜。Orca 开发窗口修正了 `src/arena.py` 并补充 `tests/test_arena.py`。复验后，布尔值、101、−1 均判为 `unverified`，真正缺分的旧记录仍可补算。
 
 监督复测运行 `python -B tests/test_arena.py` 和 `python -B tests/test_judge.py` 均通过。用临时目录独立复验恢复、历史和报告，Orca 浏览器核对了复核中断的卡片、评分明细与历史提示。只读复算原五灯板为 96 / 88，双方未通过，A 分项领先，正式胜场为零。对比正式 `Runs/` 下 59 个文件，内容与修改时间均未改变。未发起付费比赛。
 
 ### 2026-12-26 · V3-01 分难度题库与自由选题
 
-Orca 的 Codex 窗口在 `eccfc84` 基础上分批实现了题库、赛程、裁判、页面与历史统计。监督复核使用同一工作区的未提交差异。保留五灯板 V1，新增 LED 指示板与 555 单灯指示板。详见[题库使用说明](../使用说明.md#赛题与多题接口)。
+Orca 的 Codex 窗口在 `12bbb0c` 基础上分批实现了题库、赛程、裁判、页面与历史统计。监督复核使用同一工作区的未提交差异。保留五灯板 V1，新增 LED 指示板与 555 单灯指示板。详见[题库使用说明](../使用说明.md#赛题与多题接口)。
 
 | 验收范围 | 证据 |
 | --- | --- |
