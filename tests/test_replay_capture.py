@@ -5,6 +5,74 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 
+def _fixture_drc_result(verdict='PASS', status='clean', failure_mode='none', problems=None, extra_meta=None):
+    meta = dict(available=True, report_status=status, actionable_violations=0 if verdict == 'PASS' else 2,
+                unconnected_items=0, courtyard_issues=0, completeness_problems=problems or [])
+    if extra_meta:
+        meta.update(extra_meta)
+    sc = dict(verdict=verdict, failure_mode=failure_mode, metadata=meta, findings=[])
+    return dict(structuredContent=sc, content=[{'type': 'text', 'text': 'DRC envelope text (never logged)'}])
+
+
+if sys.argv[1:2] == ['replay-fixture']:
+    # Simulated contestant subprocess: reads prompt, emits JSONL events, edits saved board files.
+    sys.stdin.buffer.read()
+    mode_arg, project = sys.argv[2], sys.argv[3]
+    cwd = Path.cwd()
+    side = cwd.name
+    pcb = cwd / f'{project}.kicad_pcb'
+    sch = cwd / f'{project}.kicad_sch'
+
+    def emit(obj):
+        print(json.dumps(obj, ensure_ascii=True), flush=True)
+
+    def touch(path, tag):
+        text = '\n(note "%s")\n' % tag if path.suffix == '.kicad_sch' else '\n  (gr_text "%s")\n' % tag
+        path.write_bytes(path.read_bytes() + text.encode('utf-8'))
+        st = path.stat()
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
+
+    if mode_arg == 'submit':
+        time.sleep(0.6)  # First render pass captures starter board before the contestant edits.
+        emit(dict(type='item.started', item=dict(id='d0', type='mcp_tool_call', tool='run_drc', arguments={})))
+        emit(dict(type='item.completed', item=dict(
+            id='d0', type='mcp_tool_call', tool='run_drc', status='completed',
+            result=_fixture_drc_result('FAIL', 'findings', 'design'))))
+        emit(dict(type='item.started', item=dict(
+            id='cmd1', type='command_execution', command='echo FIXTURE_SECRET_CMD')))
+        emit(dict(type='item.started', item=dict(
+            id='badtool', type='mcp_tool_call', tool='run_shell', arguments={'cmd': 'FIXTURE_SECRET_RUN_SHELL'})))
+        touch(pcb, f'fixture-pcb-{side}-{time.time_ns()}')
+        if side == 'A':
+            touch(sch, f'fixture-sch-{side}-{time.time_ns()}')
+        emit(dict(type='item.started', item=dict(
+            id='w1', type='mcp_tool_call', tool='sch_add_wire', arguments={'note': 'FIXTURE_SECRET_WIRE'})))
+        emit(dict(type='item.completed', item=dict(
+            id='w1', type='mcp_tool_call', tool='sch_add_wire', status='completed',
+            result={'content': [{'type': 'text', 'text': 'FIXTURE_SECRET_RESULT'}]})))
+        time.sleep(0.6)
+        emit(dict(type='item.started', item=dict(id='d1', type='mcp_tool_call', tool='run_drc', arguments={})))
+        emit(dict(type='item.completed', item=dict(
+            id='d1', type='mcp_tool_call', tool='run_drc', status='completed', result=_fixture_drc_result())))
+        emit(dict(type='item.completed', item=dict(type='agent_message', text='FIXTURE_SECRET_MODEL_TEXT')))
+        emit(dict(type='turn.completed', usage={'input_tokens': 10, 'output_tokens': 5}))
+        sys.exit(0)
+
+    if mode_arg == 'stop':
+        emit(dict(type='item.started', item=dict(
+            id='s0', type='mcp_tool_call', tool='sch_add_wire', arguments={})))
+        emit(dict(type='item.completed', item=dict(
+            id='s0', type='mcp_tool_call', tool='sch_add_wire', status='completed', result={'content': []})))
+        emit(dict(type='item.started', item=dict(id='d0', type='mcp_tool_call', tool='run_drc', arguments={})))
+        touch(pcb, f'stop-pcb-{side}-{time.time_ns()}')
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            time.sleep(0.2)
+        sys.exit(0)
+
+    sys.exit(2)
+
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'src'))
 import arena, judge  # noqa: E402
@@ -211,6 +279,152 @@ def test_shared_monotonic_zero(base):
     print('ok: both seats share start_time monotonic zero in ms', flush=True)
 
 
+def test_tool_whitelist_and_drc_milestones(base):
+    review = base / 'Runs' / 'r-tools' / 'A-review'
+    review.mkdir(parents=True)
+    secrets = ['ARG_SECRET_A', 'TEXT_SECRET_B', 'ERR_SECRET_C', 'SHELL_SECRET_D', 'CMD_SECRET_E',
+               'MSG_SECRET_F', 'THINK_SECRET_G', 'RUN_SHELL_SECRET_H']
+    clean_sc = _fixture_drc_result('PASS', 'clean', 'none', extra_meta={
+        'detail_mode': 'bounded', 'omitted_findings': 0, 'total_findings': 0,
+    })
+    clean_sc['structured_content'] = clean_sc.pop('structuredContent')
+    events = [
+        dict(type='item.started', item=dict(id='d1', type='mcp_tool_call', tool='run_drc', arguments={'token': 'ARG_SECRET_A'})),
+        dict(type='item.completed', item=dict(
+            id='d1', type='mcp_tool_call', tool='run_drc', status='completed',
+            arguments={'token': 'ARG_SECRET_A'},
+            result=_fixture_drc_result('FAIL', 'findings', 'design') | {'content': [{'type': 'text', 'text': 'TEXT_SECRET_B'}]})),
+        # Continuation paging of an old report must NOT count as a fresh verified pass.
+        dict(type='item.completed', item=dict(
+            id='d2', type='mcp_tool_call', tool='run_drc', status='completed',
+            arguments={'report_token': 'a' * 32, 'detail_limit': 5},
+            result=_fixture_drc_result('PASS', 'clean', 'none', extra_meta={'detail_mode': 'bounded'}))),
+        # Tool completed without error but DRC has warnings -> not a clean pass.
+        dict(type='item.completed', item=dict(
+            id='d3', type='mcp_tool_call', tool='run_drc', status='completed',
+            arguments={}, result=_fixture_drc_result('WARN', 'findings', 'none'))),
+        # Incomplete evidence -> not conclusive.
+        dict(type='item.completed', item=dict(
+            id='d4', type='mcp_tool_call', tool='run_drc', status='completed',
+            arguments={}, result=_fixture_drc_result('PASS', 'incomplete', 'configuration', ['missing parity']))),
+        # Bare completion with no verifiable verdict -> not a verified pass.
+        dict(type='item.completed', item=dict(
+            id='d5', type='mcp_tool_call', tool='run_drc', status='completed',
+            result={'content': [{'type': 'text', 'text': 'ok done'}]})),
+        # available=False even with PASS label -> not verified.
+        dict(type='item.completed', item=dict(
+            id='d6', type='mcp_tool_call', tool='run_drc', status='completed',
+            arguments={}, result=_fixture_drc_result('PASS', 'clean', 'none', extra_meta={'available': False}))),
+        # Failed tool call returning PASS payload must not count.
+        dict(type='item.completed', item=dict(
+            id='d7', type='mcp_tool_call', tool='run_drc', status='failed',
+            arguments={}, error={'message': 'ERR_SECRET_C'}, result=_fixture_drc_result())),
+        dict(type='item.started', item=dict(id='w1', type='mcp_tool_call', tool='sch_add_wire', arguments={'x': 'ARG_SECRET_A'})),
+        dict(type='item.completed', item=dict(
+            id='w1', type='mcp_tool_call', tool='sch_add_wire', status='completed',
+            result={'content': [{'type': 'text', 'text': 'TEXT_SECRET_B'}]})),
+        # Duplicate completion for same call id must not duplicate recorded terminal event.
+        dict(type='item.completed', item=dict(id='w1', type='mcp_tool_call', tool='sch_add_wire', status='completed', result={})),
+        dict(type='item.started', item=dict(id='e1', type='mcp_tool_call', tool='pcb_add_track', arguments={})),
+        dict(type='item.failed', item=dict(
+            id='e1', type='mcp_tool_call', tool='pcb_add_track', status='failed', error={'message': 'ERR_SECRET_C'})),
+        # Non-whitelisted tools.
+        dict(type='item.started', item=dict(id='x1', type='mcp_tool_call', tool='shell', arguments={'cmd': 'SHELL_SECRET_D'})),
+        dict(type='item.completed', item=dict(id='x1', type='mcp_tool_call', tool='exec_command', result={})),
+        dict(type='item.started', item=dict(id='x2', type='mcp_tool_call', tool='run_shell', arguments={'cmd': 'RUN_SHELL_SECRET_H'})),
+        dict(type='item.started', item=dict(id='x3', type='mcp_tool_call', tool='mystery_tool', arguments={})),
+        # Non-MCP items and model text must never land in events.jsonl.
+        dict(type='item.started', item=dict(type='command_execution', command='CMD_SECRET_E')),
+        dict(type='item.completed', item=dict(type='agent_message', text='MSG_SECRET_F')),
+        dict(type='item.completed', item=dict(type='reasoning', text='THINK_SECRET_G')),
+        dict(type='turn.completed', usage={'input_tokens': 7, 'output_tokens': 3}),
+    ]
+    # A genuinely clean fresh run_drc pass (snake_case structured_content + bounded detail view).
+    events.append(dict(type='item.started', item=dict(id='d8', type='mcp_tool_call', tool='run_drc', arguments={'detail_limit': 0})))
+    events.append(dict(type='item.completed', item=dict(
+        id='d8', type='mcp_tool_call', tool='run_drc', status='completed', arguments={'detail_limit': 0}, result=clean_sc)))
+    # A later clean pass must not emit a second first_drc_pass milestone.
+    events.append(dict(type='item.completed', item=dict(
+        id='d9', type='mcp_tool_call', tool='run_drc', status='completed', arguments={}, result=_fixture_drc_result())))
+
+    raw_in = '\n'.join(json.dumps(e, ensure_ascii=False) for e in events) + '\n'
+    for token in secrets:
+        assert token in raw_in, f'fixture forgot to feed secret {token}'
+
+    s = arena.fresh(mode='standard')[0]
+    clock = [time.monotonic()]
+    with patch.object(arena, 'start_time', clock[0] - 3.25), patch.object(arena.time, 'monotonic', lambda: clock[0]):
+        arena.consume(SimpleNamespace(stdout=io.StringIO(raw_in)), s, review)
+
+    ev_path = review / 'replay' / 'events.jsonl'
+    raw_bytes = ev_path.read_bytes()
+    for token in secrets:
+        assert token.encode('utf-8') not in raw_bytes, token
+    for forbidden_key in (b'arguments', b'result', b'command_execution', b'agent_message', b'reasoning', b'usage', b'"server"'):
+        assert forbidden_key not in raw_bytes, forbidden_key
+
+    records, complete = arena.read_replay_jsonl(ev_path)
+    assert complete
+    allowed_keys = {
+        'tool': {'t_ms', 'type', 'tool', 'status', 'duration_ms'},
+        'milestone': {'t_ms', 'type', 'milestone', 'tool'},
+    }
+    tool_records = [r for r in records if r.get('type') == 'tool']
+    milestones = [r for r in records if r.get('type') == 'milestone']
+    assert len(tool_records) + len(milestones) == len(records)
+    tms = [r['t_ms'] for r in records]
+    assert tms and all(v == 3250 for v in tms), tms
+    for r in tool_records:
+        assert set(r).issubset(allowed_keys['tool']) and set(r) >= {'t_ms', 'type', 'tool', 'status'}
+        assert r['tool'] in arena.MODE_TOOLS['standard'], r
+        assert r['status'] in ('started', 'completed', 'failed')
+        if r['status'] != 'started':
+            assert type(r.get('duration_ms')) is int and r['duration_ms'] >= 0, r
+    for r in milestones:
+        assert set(r).issubset(allowed_keys['milestone'])
+        assert r['milestone'] in ('first_drc_call', 'first_drc_pass', 'submit', 'stop')
+
+    seen_tools = {r['tool'] for r in tool_records}
+    assert not ({'run_shell', 'shell', 'exec_command', 'mystery_tool'} & seen_tools)
+    assert {'sch_add_wire', 'pcb_add_track', 'run_drc'} <= seen_tools
+    assert len([r for r in tool_records if r.get('tool') == 'sch_add_wire' and r['status'] == 'completed']) == 1
+    assert any(r['tool'] == 'run_drc' and r['status'] == 'completed' for r in tool_records)
+    assert any(r['tool'] == 'pcb_add_track' and r['status'] == 'failed' for r in tool_records)
+
+    calls_ms = [r for r in milestones if r['milestone'] == 'first_drc_call']
+    pass_ms = [r for r in milestones if r['milestone'] == 'first_drc_pass']
+    assert len(calls_ms) == 1 and len(pass_ms) == 1, milestones
+    assert calls_ms[0]['t_ms'] <= pass_ms[0]['t_ms']
+    assert records.index(calls_ms[0]) < records.index(pass_ms[0])
+    assert any('首次通过' in m for m in s['events']), s['events']
+    # Both distinct visible notices fit and appear separately on a short first-call -> first-pass sequence.
+    rev_short = base / 'Runs' / 'r-tools-drc-notice' / 'A-review'
+    rev_short.mkdir(parents=True, exist_ok=True)
+    s_short = arena.fresh(mode='standard')[0]
+    short_in = '\n'.join(json.dumps(e) for e in [
+        dict(type='item.started', item=dict(id='sd', type='mcp_tool_call', tool='run_drc')),
+        dict(type='item.completed', item=dict(
+            id='sd', type='mcp_tool_call', tool='run_drc', status='completed', result=_fixture_drc_result())),
+    ])
+    arena.consume(SimpleNamespace(stdout=io.StringIO(short_in)), s_short, rev_short)
+    joined_short = '\n'.join(s_short['events'])
+    assert '首次调用 DRC' in joined_short and '首次通过' in joined_short, s_short['events']
+
+    # Strict per-mode tool whitelist: legacy mode excludes standard-only pcb_delete_items.
+    rev_leg = base / 'Runs' / 'r-tools' / 'B-review'
+    rev_leg.mkdir(parents=True, exist_ok=True)
+    s_leg = arena.fresh(mode='legacy')[0]
+    leg_in = '\n'.join(json.dumps(e) for e in [
+        dict(type='item.started', item=dict(id='l1', type='mcp_tool_call', tool='pcb_delete_items')),
+        dict(type='item.started', item=dict(id='l2', type='mcp_tool_call', tool='sch_add_wire')),
+    ])
+    arena.consume(SimpleNamespace(stdout=io.StringIO(leg_in)), s_leg, rev_leg)
+    leg_recs, _ = arena.read_replay_jsonl(rev_leg / 'replay' / 'events.jsonl')
+    leg_tools = {r['tool'] for r in leg_recs if r.get('type') == 'tool'}
+    assert 'sch_add_wire' in leg_tools and 'pcb_delete_items' not in leg_tools, leg_tools
+    print('ok: strict tool whitelist and separate first DRC call/pass milestones', flush=True)
+
+
 def test_shared_capacity_and_untouched_other_rounds(base):
     runs = base / 'Runs'
     other = runs / '20261226-000000-000001'
@@ -317,19 +531,334 @@ def test_frame_write_failures_and_corrupt_tail(base):
     print('ok: frame PNG/index write failures and corrupt last line preserve final preview', flush=True)
 
 
+def test_event_write_failures_and_corrupt_tail(base):
+    real_open = Path.open
+    # 4) Corrupt last line of events.jsonl injected DURING consume -> consume keeps counting usage/calls,
+    # never appends onto corrupt tail, marks events_stopped visibly.
+    rev4 = base / 'Runs' / 'r-corrupt-ev' / 'A-review'
+    rev4.mkdir(parents=True, exist_ok=True)
+    ev4_lines = [
+        dict(type='item.started', item=dict(id='k1', type='mcp_tool_call', tool='sch_add_wire')),
+        dict(type='item.completed', item=dict(id='k1', type='mcp_tool_call', tool='sch_add_wire', status='completed', result={})),
+        dict(type='item.started', item=dict(id='k2', type='mcp_tool_call', tool='run_drc')),
+        dict(type='item.completed', item=dict(
+            id='k2', type='mcp_tool_call', tool='run_drc', status='completed', result=_fixture_drc_result())),
+        dict(type='item.completed', item=dict(type='agent_message', text='later message survives in message')),
+        dict(type='turn.completed', usage={'input_tokens': 33, 'output_tokens': 7}),
+    ]
+    lines_str = [json.dumps(e) + '\n' for e in ev4_lines]
+    ev4_path = rev4 / 'replay' / 'events.jsonl'
+    frag = b'{"t_ms": 1, "type": "bro'
+
+    class CleanHookStream:
+        def __init__(self):
+            self.idx = 0
+            self.corrupted = False
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if not self.corrupted and self.idx == 2:
+                self.corrupted = True
+                ev4_path.parent.mkdir(parents=True, exist_ok=True)
+                with ev4_path.open('ab') as f:
+                    f.write(frag)
+            if self.idx >= len(lines_str):
+                raise StopIteration
+            line = lines_str[self.idx]
+            self.idx += 1
+            return line
+
+    s4 = arena.fresh()[0]
+    arena.consume(SimpleNamespace(stdout=CleanHookStream()), s4, rev4)
+    assert s4['calls'] == 2 and s4['usage']['input_tokens'] == 33 and s4['usage']['output_tokens'] == 7, s4
+    assert s4['message'] == 'later message survives in message'
+    raw4 = ev4_path.read_bytes()
+    assert raw4.endswith(frag) and raw4.count(frag) == 1, raw4[-200:]
+    rec4, ok4 = arena.read_replay_jsonl(ev4_path)
+    assert ok4 is False and rec4 and all(r.get('type') in ('tool', 'milestone') for r in rec4)
+    st4 = arena.replay_round_status(base / 'Runs' / 'r-corrupt-ev')
+    assert st4['sides']['A']['events_stopped'] is True and st4['sides']['A']['events_reason'], st4
+
+    # 5) Direct OSError opening events.jsonl for append -> consume never raises, stats unaffected.
+    rev5 = base / 'Runs' / 'r-evos' / 'A-review'
+    rev5.mkdir(parents=True, exist_ok=True)
+
+    def fail_events_open(self, mode='r', *a, **kw):
+        if self.name == 'events.jsonl' and 'a' in mode:
+            raise OSError(5, 'I/O error')
+        return real_open(self, mode, *a, **kw)
+
+    s5 = arena.fresh()[0]
+    raw5 = '\n'.join(json.dumps(e) for e in ev4_lines) + '\n'
+    with patch.object(Path, 'open', fail_events_open):
+        arena.consume(SimpleNamespace(stdout=io.StringIO(raw5)), s5, rev5)
+    assert s5['calls'] == 2 and s5['usage']['input_tokens'] == 33
+    st5 = arena.replay_round_status(base / 'Runs' / 'r-evos')
+    assert st5['sides']['A']['events_stopped'] is True
+    print('ok: events write/corrupt-tail degradation never breaks consume stats', flush=True)
+
+
+class FakeApi:
+    def poll(self):
+        return None
+
+    def kill(self):
+        pass
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def _run_simulated_race(base, case, watchdog_fn=None):
+    import subprocess as sp
+    runs = base / 'Runs'
+    meta = {k: arena.DEFAULT_TASK[k] for k in arena.tasks.PUBLIC_FIELDS}
+    limit = 60
+    mode = arena.DEFAULT_MODE
+    brief_text = 'R1 离线模拟题面'
+    real_popen = sp.Popen
+    real_run = sp.run
+    real_listdir = os.listdir
+    known_sockets = set()
+    fixture_procs = []
+
+    with patch.object(arena, 'RUNS', runs):
+        runs.mkdir(parents=True, exist_ok=True)
+        folder, _ = arena._create_round_dir(meta, brief_text, mode, 1)
+    next_lanes = arena.fresh()
+    for s in next_lanes:
+        s.update(task_id=meta['id'], task_version=meta.get('task_version', meta.get('version', 1)),
+                 score_version=meta['score_version'], limit=limit, project=meta['project'])
+
+    def fake_command(f, model, effort, m=arena.DEFAULT_MODE):
+        return [sys.executable, '-B', str(Path(__file__).resolve()), 'replay-fixture', case, meta['project']]
+
+    def guarded_popen(args, *a, **kw):
+        sargs = [str(x) for x in args]
+        if 'replay-fixture' in sargs:
+            assert Path(sargs[0]).resolve() == Path(sys.executable).resolve()
+            assert Path(kw['cwd']).resolve().is_relative_to(runs.resolve())
+            p = real_popen(args, *a, **kw)
+            fixture_procs.append(p)
+            return p
+        if len(sargs) > 1 and sargs[1] == 'api-server':
+            if '--socket' in sargs:
+                known_sockets.add(sargs[sargs.index('--socket') + 1])
+            return FakeApi()
+        raise AssertionError(f'Unexpected child process (real model/KiCad forbidden): {sargs[:4]}')
+
+    def guarded_run(args, *a, **kw):
+        sargs = [str(x) for x in args]
+        assert len(sargs) >= 4 and sargs[1].endswith(('verify.py', 'preflight.py')), f'Unexpected subprocess.run: {sargs}'
+        if sargs[1].endswith('preflight.py'):
+            assert len(sargs) >= 5
+            fdir = Path(sargs[2])
+            rdir = fdir.parent / (fdir.name + '-review')
+            rdir.mkdir(parents=True, exist_ok=True)
+            (rdir / 'preflight.json').write_text(
+                json.dumps({'mode': sargs[4], 'ok': True, 'stage': 'complete'}), encoding='utf-8')
+        return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
+
+    def guarded_listdir(p):
+        if str(p) == r'\\.\pipe':
+            return list(known_sockets)
+        return real_listdir(p)
+
+    def safe_kill(p):
+        if p is not None:
+            try:
+                p.kill()
+            except Exception:
+                pass
+
+    wd = None
+    with patch.multiple(
+        arena, RUNS=runs, PRICING_FILE=base / 'pricing.json', run_dir=folder, lanes=next_lanes,
+        round_ctx=None, series_plan=None, series_state=None, series_stop_reason=None, busy=True,
+    ), patch.object(arena, 'lane_judge', return_value=RenderJudge()), \
+            patch.object(arena, 'command', fake_command), \
+            patch.object(arena.subprocess, 'Popen', side_effect=guarded_popen), \
+            patch.object(arena.subprocess, 'run', side_effect=guarded_run), \
+            patch.object(arena.os, 'listdir', side_effect=guarded_listdir), \
+            patch.object(arena, 'kill', side_effect=safe_kill):
+        arena.stop.clear()
+        arena.round_abort.clear()
+        arena.series_abort.clear()
+        try:
+            if watchdog_fn is not None:
+                wd = threading.Thread(target=watchdog_fn, args=(folder,), daemon=True)
+                wd.start()
+            arena.race()
+        finally:
+            saved_stop = arena.stop.is_set()
+            arena.stop.clear()
+            arena.round_abort.clear()
+            arena.series_abort.clear()
+            for p in fixture_procs:
+                if p.poll() is None:
+                    p.kill()
+                try:
+                    p.wait(timeout=5)
+                except Exception:
+                    pass
+            if wd is not None:
+                wd.join(timeout=5)
+            assert saved_stop or case != 'stop'
+    return folder, meta
+
+
+def test_integration_submit(base):
+    from http.client import HTTPConnection
+    folder, meta = _run_simulated_race(base, 'submit')
+    results = json.loads((folder / 'results.json').read_text('utf-8'))
+    assert [s['status'] for s in results] == ['已交卷', '已交卷'], [s['status'] for s in results]
+    assert all(s['preflight']['ok'] and s['calls'] >= 2 for s in results)
+    assert (folder / '自动评审.md').is_file()
+
+    round_frames_bytes = 0
+    for side in 'AB':
+        review = folder / f'{side}-review'
+        rdir = review / 'replay'
+        assert rdir.is_dir()
+        frames, ok_f = arena.read_replay_jsonl(rdir / 'frames.jsonl')
+        events, ok_e = arena.read_replay_jsonl(rdir / 'events.jsonl')
+        assert ok_f and ok_e and frames and events
+        assert [r['frame'] for r in frames] == list(range(1, len(frames) + 1))
+        tms = [r['t_ms'] for r in events]
+        assert all(type(v) is int and v >= 0 for v in tms) and tms == sorted(tms)
+        for r in frames:
+            raw = (rdir / r['file']).read_bytes()
+            assert sha(raw) == r['sha256'] and len(raw) == r['bytes']
+            round_frames_bytes += r['bytes']
+        final = json.loads((review / 'preview.final.json').read_text('utf-8'))
+        pcb_frames = [r for r in frames if r['kind'] == 'pcb']
+        assert len(pcb_frames) >= 2, (side, frames)
+        assert pcb_frames[-1]['sha256'] == final['kinds']['pcb']['token'] == sha((review / 'pcb.png').read_bytes())
+
+        raw_ev = (rdir / 'events.jsonl').read_bytes()
+        for secret in (b'FIXTURE_SECRET', b'run_shell', b'command_execution', b'agent_message', b'arguments'):
+            assert secret not in raw_ev, (side, secret)
+        ms = [r['milestone'] for r in events if r.get('type') == 'milestone']
+        assert ms.count('first_drc_call') == 1 and ms.count('first_drc_pass') == 1 and ms.count('submit') == 1, ms
+        assert ms.index('first_drc_call') < ms.index('first_drc_pass') < ms.index('submit'), ms
+
+        st_side = arena.replay_round_status(folder)['sides'][side]
+        assert isinstance(st_side['first_drc_call_ms'], int) and isinstance(st_side['first_drc_pass_ms'], int)
+        assert st_side['first_drc_call_ms'] <= st_side['first_drc_pass_ms'] <= st_side['submit_ms'], st_side
+
+        with patch.object(arena, 'RUNS', folder.parent):
+            rep = arena.round_drc_report(folder.name, side)
+        assert rep['binding']['ok'] is True and rep['preview_token'] == final['kinds']['pcb']['token'], rep['binding']
+        assert (review / 'drc.binding.json').is_file()
+
+    rst = arena.replay_round_status(folder)
+    assert rst['stopped'] is False and rst['reason'] == '' and rst['png_bytes'] == round_frames_bytes
+    assert rst['sides']['A']['frames'] > 0 and rst['sides']['B']['frames'] > 0
+
+    with patch.object(arena, 'RUNS', folder.parent):
+        rr = arena.round_review(folder.name)
+        assert rr['replay']['png_bytes'] == round_frames_bytes and rr['replay']['stopped'] is False
+        assert 'replay.json' in arena.files_for(meta['project'])
+        with arena.ThreadingHTTPServer(('127.0.0.1', 0), arena.Handler) as server:
+            server.address = f'127.0.0.1:{server.server_port}'
+            th = threading.Thread(target=server.serve_forever, daemon=True)
+            th.start()
+            try:
+                for path in (f'/rounds/{folder.name}', f'/files/{folder.name}/', f'/files/{folder.name}/replay.json', '/state'):
+                    conn = HTTPConnection(server.address, timeout=10)
+                    conn.request('GET', path, headers={'Origin': 'http://' + server.address, 'X-Arena': '1'})
+                    resp = conn.getresponse()
+                    body = resp.read()
+                    assert resp.status == 200 and body, (path, resp.status)
+                    conn.close()
+            finally:
+                server.shutdown()
+
+    # Corrupt trailing lines AFTER round close: review, DRC binding and outcome must still work.
+    with (folder / 'A-review' / 'replay' / 'frames.jsonl').open('ab') as f:
+        f.write(b'\x00corrupt-trailing-fragment')
+    with (folder / 'B-review' / 'replay' / 'events.jsonl').open('ab') as f:
+        f.write(b'{"broken":')
+    with patch.object(arena, 'RUNS', folder.parent):
+        rr_after = arena.round_review(folder.name)
+        assert rr_after['outcome'] == rr['outcome']
+        assert arena.round_drc_report(folder.name, 'A')['binding']['ok'] is True
+    print('ok: simulated dual-seat submit race, milestones, binding and post-close corrupt tail tolerance', flush=True)
+
+
+def test_integration_stop(base):
+    def stopper(fdir):
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            fa = fdir / 'A-review' / 'replay' / 'frames.jsonl'
+            fb = fdir / 'B-review' / 'replay' / 'frames.jsonl'
+            try:
+                if fa.exists() and fb.exists() and fa.read_bytes().count(b'\n') >= 1 and fb.read_bytes().count(b'\n') >= 1:
+                    time.sleep(0.2)
+                    arena.stop.set()
+                    return
+            except OSError:
+                pass
+            time.sleep(0.1)
+
+    folder2, _ = _run_simulated_race(base, 'stop', watchdog_fn=stopper)
+    results2 = json.loads((folder2 / 'results.json').read_text('utf-8'))
+    assert [s['status'] for s in results2] == ['已停止', '已停止'], [s['status'] for s in results2]
+    with patch.object(arena, 'RUNS', folder2.parent):
+        rr2 = arena.round_review(folder2.name)
+        assert rr2['outcome']['counted'] is False and rr2['outcome']['reason'] == 'incomplete', rr2['outcome']
+    for side in 'AB':
+        review = folder2 / f'{side}-review'
+        frames, ok_f = arena.read_replay_jsonl(review / 'replay' / 'frames.jsonl')
+        events, ok_e = arena.read_replay_jsonl(review / 'replay' / 'events.jsonl')
+        assert ok_f and ok_e and frames
+        final = json.loads((review / 'preview.final.json').read_text('utf-8'))
+        assert final['kinds']['pcb']['token'] == sha((review / 'pcb.png').read_bytes())
+        pcb_frames = [r for r in frames if r['kind'] == 'pcb']
+        assert pcb_frames and pcb_frames[-1]['sha256'] == final['kinds']['pcb']['token']
+        assert any(r.get('milestone') == 'stop' for r in events), events
+    print('ok: mid-way stop still finalizes previews, replay indexes and results cleanly', flush=True)
+
+
+def _tree_sig(root):
+    sig = {}
+    if root.exists():
+        for p in sorted(root.rglob('*')):
+            st = p.lstat()
+            sig[str(p.relative_to(root))] = (st.st_size, st.st_mtime_ns, p.is_dir())
+    return sig
+
+
 def main():
-    with tempfile.TemporaryDirectory(prefix='arena-r1-frames-') as tmp:
-        root = Path(tmp).resolve()
-        for i, fn in enumerate((
-            test_consecutive_dedupe_per_kind_and_final_frame,
-            test_shared_monotonic_zero,
-            test_shared_capacity_and_untouched_other_rounds,
-            test_frame_write_failures_and_corrupt_tail,
-        )):
-            d = root / f'u{i}'
-            d.mkdir()
-            fn(d)
-    print('R1 REPLAY FRAMES PASS', flush=True)
+    selected = set(sys.argv[1:]) or {'frames', 'events', 'integration'}
+    repo_runs_before = _tree_sig(ROOT / 'Runs')
+    if 'frames' in selected:
+        with tempfile.TemporaryDirectory(prefix='arena-r1-frames-') as tmp:
+            root = Path(tmp).resolve()
+            for i, fn in enumerate((
+                test_consecutive_dedupe_per_kind_and_final_frame,
+                test_shared_monotonic_zero,
+                test_shared_capacity_and_untouched_other_rounds,
+                test_frame_write_failures_and_corrupt_tail,
+            )):
+                d = root / f'u{i}'
+                d.mkdir()
+                fn(d)
+    if 'events' in selected:
+        with tempfile.TemporaryDirectory(prefix='arena-r1-events-') as tmp:
+            root = Path(tmp).resolve()
+            for i, fn in enumerate((test_tool_whitelist_and_drc_milestones, test_event_write_failures_and_corrupt_tail)):
+                d = root / f'e{i}'
+                d.mkdir()
+                fn(d)
+    if 'integration' in selected:
+        for label, fn in (('submit', test_integration_submit), ('stop', test_integration_stop)):
+            with tempfile.TemporaryDirectory(prefix=f'arena-r1-int-{label}-') as tmp:
+                fn(Path(tmp).resolve())
+    assert _tree_sig(ROOT / 'Runs') == repo_runs_before, 'Official repo Runs directory must never change'
+    print('R1 REPLAY CAPTURE PASS (' + ','.join(sorted(selected)) + ')', flush=True)
 
 
 if __name__ == '__main__':

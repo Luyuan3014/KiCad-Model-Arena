@@ -1216,6 +1216,141 @@ def _replay_capture_preview(review,kind,s=None):
     except Exception:
         return False
 
+_REPLAY_TERMINAL_STATUS={'已交卷':('submit','submit_ms'),'已停止':('stop','stop_ms'),'已超时':('timeout','timeout_ms')}
+
+def _replay_drc_payload(res):
+    if not isinstance(res,dict):return None
+    for key in ('structuredContent','structured_content'):
+        v=res.get(key)
+        if isinstance(v,dict):return v
+    if 'verdict' in res:return res
+    content=res.get('content')
+    if isinstance(content,list):
+        for item in content[:4]:
+            if isinstance(item,dict) and item.get('type')=='text' and isinstance(item.get('text'),str):
+                txt=item['text'].strip()
+                if txt.startswith('{') and len(txt)<=4*1024*1024:
+                    try:obj=json.loads(txt)
+                    except ValueError:continue
+                    if isinstance(obj,dict) and 'verdict' in obj:return obj
+    return None
+
+def _verified_drc_pass(i):
+    """Verify a fresh, conclusive clean run_drc verdict; never treat bare tool success as DRC pass."""
+    args=i.get('arguments')
+    if isinstance(args,dict) and args.get('report_token'):return False
+    if isinstance(args,str) and 'report_token' in args:return False
+    sc=_replay_drc_payload(i.get('result'))
+    if not isinstance(sc,dict) or sc.get('verdict')!='PASS':return False
+    if 'failure_mode' in sc and sc.get('failure_mode')!='none':return False
+    md=sc.get('metadata')
+    if not isinstance(md,dict) or md.get('available',True) is not True:return False
+    if md.get('report_status') in ('incomplete','malformed','unavailable','findings'):return False
+    if md.get('completeness_problems') or md.get('omitted_findings'):return False
+    for k in ('actionable_violations','unconnected_items','courtyard_issues'):
+        if k in md and md[k]!=0:return False
+    return True
+
+def _replay_stop_events(st,sst,s,reason,msg):
+    if not sst['events_stopped']:
+        sst['events_stopped']=True
+        sst['events_reason']=reason
+        _replay_notice(s,msg)
+        _replay_write_summary(st)
+
+def _replay_append_event(st,sst,rec,s):
+    if sst['events_stopped']:return False
+    rdir=_replay_rdir(st,sst['review'])
+    if rdir is None:
+        _replay_stop_events(st,sst,s,'write_error','回放事件目录无效，已停止追加回放事件（不影响比赛）')
+        return False
+    epath=rdir/'events.jsonl'
+    if not _jsonl_tail_ok(epath):
+        _replay_stop_events(st,sst,s,'index_corrupt','回放事件文件损坏，已停止追加回放事件（不影响比赛统计与结果）')
+        return False
+    line=json.dumps(rec,ensure_ascii=True,separators=(',',':'))+'\n'
+    try:
+        rdir.mkdir(parents=True,exist_ok=True)
+        if rdir.is_symlink():raise OSError('replay dir is symlink')
+        with epath.open('a',encoding='utf-8',newline='\n') as f:
+            f.write(line)
+            f.flush()
+    except Exception:
+        _replay_stop_events(st,sst,s,'write_error','回放事件写入失败，已停止追加回放事件（不影响比赛统计与结果）')
+        return False
+    sst['events']+=1
+    st['jsonl_bytes']+=len(line.encode('utf-8'))
+    return True
+
+def _replay_tool_event(review,s,t,i):
+    try:
+        with _REPLAY_LOCK:
+            tool=i.get('tool') if isinstance(i.get('tool'),str) else ''
+            if tool not in (MODE_TOOLS.get(lane_mode(s)) or ()):return
+            st=_replay_round_state(review)
+            sst=_replay_side_state(st,review)
+            now_mono=time.monotonic()
+            t_ms=_replay_ms_at(st,now_mono)
+            iid=i.get('id') if type(i.get('id')) in (str,int) else None
+            failed=False;is_dup=False
+            if t=='item.started':
+                if iid is not None:
+                    pend=sst['pending']
+                    pend[('i',iid)]=(tool,now_mono)
+                    while len(pend)>4096:pend.pop(next(iter(pend)))
+                else:
+                    q=sst['anon_pending'].setdefault(tool,[])
+                    q.append(now_mono)
+                    if len(q)>1024:del q[:-1024]
+                _replay_append_event(st,sst,dict(t_ms=t_ms,type='tool',tool=tool,status='started'),s)
+            elif t in ('item.completed','item.failed'):
+                failed=t=='item.failed' or bool(i.get('error')) or i.get('status')=='failed' \
+                    or (t=='item.completed' and _tool_result_failed(i))
+                key=('i',iid) if iid is not None else None
+                is_dup=key is not None and key in sst['finished']
+                if key is not None and not is_dup:
+                    if len(sst['finished'])>=20000:sst['finished'].clear()
+                    sst['finished'].add(key)
+                start_mono=None
+                if iid is not None:
+                    info=sst['pending'].pop(('i',iid),None)
+                    if info:start_mono=info[1]
+                else:
+                    q=sst['anon_pending'].get(tool)
+                    if q:start_mono=q.pop(0)
+                dur=max(0,int(round((now_mono-start_mono)*1000))) if start_mono is not None else 0
+                if not is_dup:
+                    _replay_append_event(st,sst,dict(t_ms=t_ms,type='tool',tool=tool,
+                        status=('failed' if failed else 'completed'),duration_ms=dur),s)
+            if tool=='run_drc' and sst['first_drc_call_ms'] is None:
+                sst['first_drc_call_ms']=t_ms
+                _replay_append_event(st,sst,dict(t_ms=t_ms,type='milestone',milestone='first_drc_call',tool='run_drc'),s)
+                _replay_notice(s,'首次调用 DRC')
+                _replay_write_summary(st)
+            if tool=='run_drc' and t in ('item.completed','item.failed') and not failed and not is_dup \
+                    and sst['first_drc_pass_ms'] is None and _verified_drc_pass(i):
+                sst['first_drc_pass_ms']=t_ms
+                _replay_append_event(st,sst,dict(t_ms=t_ms,type='milestone',milestone='first_drc_pass',tool='run_drc'),s)
+                _replay_notice(s,'DRC 首次通过（工具报告证实）')
+                _replay_write_summary(st)
+    except Exception:pass
+
+def _replay_lane_end(review,s,status):
+    try:
+        with _REPLAY_LOCK:
+            entry=_REPLAY_TERMINAL_STATUS.get(status)
+            if entry is None:return
+            milestone,field=entry
+            st=_replay_round_state(review)
+            sst=_replay_side_state(st,review)
+            if sst['ended'] or sst[field] is not None:return
+            t_ms=_replay_ms_at(st,time.monotonic())
+            sst[field]=t_ms
+            sst['ended']=True
+            _replay_append_event(st,sst,dict(t_ms=t_ms,type='milestone',milestone=milestone),s)
+            _replay_write_summary(st)
+    except Exception:pass
+
 def render_loop(folder,review,s,done):
     stamps={}
     project=lane_project(s)
@@ -1291,6 +1426,8 @@ def consume(p,s,review):
                         trunc_ids.add(key)
                         s['truncated_evidence']=(_int_stat(s.get('truncated_evidence')) or 0)+1
                         event(s,tool+' 证据截断')
+                if t in ('item.started','item.completed','item.failed'):
+                    _replay_tool_event(review,s,t,i)
             elif t=='item.completed' and i.get('type')=='agent_message':
                 msg=i.get('text','')
                 s['message']=msg[:450]
@@ -1405,6 +1542,7 @@ def lane(index,barrier):
         if status=='已交卷' and (proc.returncode or not s['calls']):
             status='调用异常'
             event(s,'检查本轮 codex.log 与 events.txt')
+        _replay_lane_end(review,s,status)
         s['status']='独立复核中'
         done.set()
         renderer.join()
@@ -1428,6 +1566,7 @@ def lane(index,barrier):
         (run_dir/(folder.name+'-error.txt')).write_text(traceback.format_exc(),encoding='utf-8')
     finally:
         done.set()
+        _replay_lane_end(review,s,s.get('status'))
         kill(proc)
         kill(api)
         is_v2_j=getattr(j,'score_version',1)==2 if j else False
