@@ -285,6 +285,8 @@ def main():
         tmp_ctx.cleanup()
     with tempfile.TemporaryDirectory(prefix='v302-turn-') as tdir:
         test_strict_per_turn_and_huge_int(Path(tdir))
+    with tempfile.TemporaryDirectory(prefix='v302-zero-') as zdir:
+        test_zero_backfill_and_overflow(Path(zdir))
     print('V3-02 SNAPSHOT COST PASS', flush=True)
 
 
@@ -343,6 +345,49 @@ def test_strict_per_turn_and_huge_int(tmp_base):
     assert st_p['usage_state'] == 'complete' and st_p['cost_complete'] is True, st_p['usage_state']
     print('ok: strict per-turn integer/subset/lifecycle validation and huge-int resilience', flush=True)
 
+
+def test_zero_backfill_and_overflow(tmp_base):
+    model = arena.DEFAULTS[0]
+    pricing = arena.clean_pricing({'currency': '¥', 'models': {model: {'input': 10, 'cached': 2, 'output': 30}}})
+    ps_round = arena.build_pricing_snapshot({'currency': '¥', 'models': {model: {'input': 10, 'cached': 2, 'output': 30}}}, [model])
+    lsnap = arena.lane_snapshot_from_round(ps_round, model)
+
+    # Damaged stored usage sums with clean-looking counters must NOT be backfilled into free 0 cost.
+    for bad_u in (
+        {'input_tokens': -50, 'output_tokens': 100, 'cached_input_tokens': 0},
+        {'input_tokens': 'bad', 'output_tokens': 100},
+        {'input_tokens': 10**400, 'output_tokens': 10},
+    ):
+        s = {'model': model, 'usage': bad_u, 'pricing_snapshot': lsnap,
+             'usage_meta': {'turns': 1, 'reported_turns': 1, 'missing_core': 0, 'missing_cached': 0, 'bad_values': 0}}
+        st = arena.state_lane(s, pricing)
+        assert st['usage_state'] != 'complete', (bad_u, st['usage_state'])
+        assert st['tokens'] is None and st['cost'] is None and st['cost_at_start'] is None, (bad_u, st['tokens'], st['cost'])
+
+    # Cumulative overflow: two individually valid max-range turns sum above MAX_TOKEN_COUNT -> token_info None, not zero!
+    s_over = arena.fresh(mode='standard')[0]
+    s_over['pricing_snapshot'] = lsnap
+    d_over = tmp_base / 'over'
+    (d_over / 'A-review').mkdir(parents=True)
+    evs = [
+        dict(type='turn.completed', usage={'input_tokens': 10**15, 'cached_input_tokens': 0, 'output_tokens': 10}),
+        dict(type='turn.completed', usage={'input_tokens': 10**15, 'cached_input_tokens': 0, 'output_tokens': 10}),
+    ]
+    raw = '\n'.join(json.dumps(e) for e in evs) + '\n'
+    arena.consume(SimpleNamespace(stdout=io.StringIO(raw)), s_over, d_over / 'A-review')
+    st_o = arena.state_lane(s_over, pricing)
+    assert st_o['usage_state'] != 'complete', st_o['usage_state']
+    assert st_o['tokens'] is None and st_o['cost'] is None and st_o['cost_at_start'] is None, (st_o['tokens'], st_o['cost'])
+    assert st_o['cost_complete'] is False and st_o['usage_reason']
+
+    # Explicit integer zero pair still backfills as known zero.
+    s_z = arena.fresh(mode='standard')[0]
+    dz = tmp_base / 'zero'
+    (dz / 'A-review').mkdir(parents=True)
+    arena.consume(SimpleNamespace(stdout=io.StringIO(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 0, 'cached_input_tokens': 0, 'output_tokens': 0}}) + '\n')), s_z, dz / 'A-review')
+    st_z = arena.state_lane(s_z, pricing)
+    assert st_z['usage_state'] == 'complete' and st_z['tokens'] and st_z['tokens']['total'] == 0 and st_z['cost'] == 0
+    print('ok: zero backfill only on explicit integer zero, overflow/corrupt sums never treated as free zero', flush=True)
 
 if __name__ == '__main__':
     main()

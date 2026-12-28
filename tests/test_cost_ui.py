@@ -282,6 +282,34 @@ def main():
                             }""")
                             assert '用量' in title_bare, title_bare
 
+                            # Legacy-only rounds: now summary complete independently of missing start snapshots.
+                            tmp_legacy_only = Path(tempfile.mkdtemp(prefix='r-v302-legacy-only-')).resolve()
+                            legacy_dir = tmp_legacy_only / R_LEG
+                            legacy_dir.parent.mkdir(parents=True, exist_ok=True)
+                            # Copy existing legacy round folder into isolated root so RUNS has only legacy complete rounds.
+                            import shutil as _sh
+                            _sh.copytree(runs / R_LEG, legacy_dir)
+                            with patch.object(arena, 'RUNS', tmp_legacy_only):
+                                arena.history_cache['key'] = None
+                                with arena.ThreadingHTTPServer(('127.0.0.1', 0), arena.Handler) as srv2:
+                                    srv2.address = f'127.0.0.1:{srv2.server_port}'
+                                    threading.Thread(target=srv2.serve_forever, daemon=True).start()
+                                    try:
+                                        pg2 = browser.new_page(viewport={'width': 1280, 'height': 900})
+                                        pg2.goto('http://' + srv2.address + '/history-records', wait_until='domcontentloaded')
+                                        expect(pg2.locator('#historyTable tbody tr').first).to_be_visible()
+                                        card_sum = pg2.locator('#histTotals .cost-summary-card')
+                                        expect(card_sum).to_have_attribute('data-now-complete', 'true')
+                                        expect(card_sum).to_have_attribute('data-start-complete', 'false')
+                                        expect(pg2.locator('#histTotals .cost-now-note')).to_contain_text('已覆盖全部')
+                                        expect(pg2.locator('#histTotals .cost-now-note')).not_to_contain_text('现价汇总不完整')
+                                        expect(pg2.locator('#histTotals .cost-start-note')).to_contain_text('当时汇总不完整')
+                                        assert card_sum.locator('.cost-now-badge').count() == 0
+                                        pg2.close()
+                                        srv2.shutdown()
+                                    finally:
+                                        arena.history_cache['key'] = None
+
                             page.close()
                         finally:
                             browser.close()

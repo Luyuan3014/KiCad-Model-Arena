@@ -217,6 +217,15 @@ def main():
     # Zero budget with zero unit price still allowed to run current zero-cost round.
 
 
+    # Cumulative overflow via real consume in race budget loop must block next round (not free zero complete).
+    over_lines = [
+        json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 10**15, 'cached_input_tokens': 0, 'output_tokens': 10}}),
+        json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 10**15, 'cached_input_tokens': 0, 'output_tokens': 10}}),
+    ]
+    st_ov, state_ov, names_ov, views_ov, _ = run_scenario({'lanes_lines': {1: {0: over_lines}}}, budget=1.0)
+    assert st_ov == 200 and len(names_ov) == 1 and state_ov['budget']['reason_code'] == 'usage_incomplete', (st_ov, len(names_ov), state_ov['budget'])
+    assert views_ov[0][0]['cost_at_start'] is None, views_ov[0][0]
+
     print('V3-02 BUDGET BACKEND PASS', flush=True)
 
 

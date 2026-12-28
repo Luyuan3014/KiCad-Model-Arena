@@ -622,17 +622,28 @@ def _ensure_usage_meta(s):
     s['usage_meta']=um
     return um
 
+def _explicit_zero_usage(u):
+    if not isinstance(u,dict):return False
+    iv,ov=u.get('input_tokens'),u.get('output_tokens')
+    if type(iv) is not int or type(ov) is not int or iv!=0 or ov!=0:return False
+    for k in ('cached_input_tokens','reasoning_output_tokens','cache_write_input_tokens'):
+        if k in u and u[k] is not None and (type(u[k]) is not int or u[k]!=0):return False
+    return True
+
 def usage_summary(s):
     um=clean_usage_meta(s.get('usage_meta')) if isinstance(s,dict) else None
     if um:
         t=token_info(s.get('usage'))
-        if t is None and um['reported_turns']>0 and um['bad_values']==0 and um['over_cache']==0:
+        u=s.get('usage') if isinstance(s.get('usage'),dict) else {}
+        zero_confirmed=bool(um['reported_turns']>0 and um['bad_values']==0 and um['over_cache']==0 and _explicit_zero_usage(u))
+        if t is None and zero_confirmed:
             t=dict(input=0,cached=0,output=0,total=0,reasoning=0,cache_hit=None)
         complete=bool(um['turns']>0 and um['reported_turns']==um['turns'] and um['missing_cached']==0
                       and um['missing_core']==0 and um['bad_values']==0 and um['over_cache']==0
                       and um['over_reason']==0 and um['failed_turns']==0 and um['open_turns']==0 and t is not None)
         if complete:return t,'complete',''
         reasons=[]
+        if t is None:reasons.append('用量累计超出有效范围或记录损坏，无法核算（不按 0 计）')
         if um['reported_turns']<um['turns'] or um['missing_core']>0:reasons.append('部分 turn 缺少合规 Token 用量或 input/output 非整数/缺失')
         if um['missing_cached']>0 and um['reported_turns']==um['turns']:reasons.append('部分 turn 缺少有效缓存输入计数')
         if um['bad_values']>0:reasons.append('存在非整数、布尔、负数或超范围 Token 值（未计入累计）')
@@ -641,7 +652,7 @@ def usage_summary(s):
         if um['open_turns']>0:reasons.append('存在 turn.started 后未完成的回合')
         if um['failed_turns']>0:reasons.append('存在失败的 turn（turn.failed）')
         reason='；'.join(reasons) or 'Token 计量不完整'
-        if um['reported_turns']>0 or t is not None:return t,'partial',reason
+        if t is not None:return t,'partial',reason
         return t,'missing','未收到完整合规的 Token 用量上报（'+reason+'）'
     t=token_info(s.get('usage')) if isinstance(s,dict) else None
     return (t,'complete','') if t is not None else (None,'missing','未上报 Token 用量（无有效历史用量记录）')

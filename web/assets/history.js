@@ -80,11 +80,10 @@ function costTotalsCardHtml(T,cur){
  if(T.cost_partial_lanes)nowReasons.push(T.cost_partial_lanes+' 席部分计量');
  if(T.cost_start_partial_lanes)startReasons.push(T.cost_start_partial_lanes+' 席部分计量');
  if(T.cost_start_missing)startReasons.push(T.cost_start_missing+' 席缺完整当时值');
- const bothComplete=T.now_complete&&T.start_complete;
- const nowTxt=!T.total_lanes?'暂无轮次记录':(bothComplete?('已覆盖全部 '+T.rounds+' 轮记录'):('现价汇总不完整'+(nowReasons.length?'：'+nowReasons.join('、'):'')));
+ const nowTxt=!T.total_lanes?'暂无轮次记录':(T.now_complete?('现价已覆盖全部 '+T.rounds+' 轮记录'):('现价汇总不完整'+(nowReasons.length?'：'+nowReasons.join('、'):'')));
  const startKeys=Object.keys(T.cost_start_by_cur).sort();
  const startVal=startKeys.length?startKeys.map(k=>esc(k)+T.cost_start_by_cur[k].toFixed(4)).join(' · '):'无完整当时金额';
- const startTxt=T.start_complete?'（完整）':('（当时汇总不完整'+(startReasons.length?'：'+startReasons.join('、'):'')+'）');
+ const startTxt=T.start_complete?'（当时完整覆盖）':('（当时汇总不完整'+(startReasons.length?'：'+startReasons.join('、'):'')+'）');
  return '<div class="cost-summary-card" data-now-complete="'+String(T.now_complete)+'" data-start-complete="'+String(T.start_complete)+'">'
   +'<span class="muted">累计估算成本（'+esc(cur)+'）</span><strong>'+(T.cost===null?((T.unpriced_lanes>0||T.unmetered_lanes===0)?'未设单价':'无用量数据'):esc(cur)+T.cost.toFixed(4))+'</strong>'
   +(!T.now_complete&&T.total_lanes?'<span class="pill warn cost-now-badge" style="margin-left:6px">不完整</span>':'')
