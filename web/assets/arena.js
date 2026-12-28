@@ -889,7 +889,6 @@ async function action(path){
   if(!r.ok){const msg=await r.text();taskErr=(path==='start'?'开赛被拒绝：':'操作失败：')+(msg||('HTTP '+r.status));syncErrors();if(path==='start')loadPreflight();return;}
   taskErr='';syncErrors();
    if(path==='start'){forceSetup=false;clearCleanSetupParam();}
-  if(path==='close'){closed=true;$('#link').textContent='服务已关闭';$('#note').textContent='服务已关闭，可关闭此页。';$('#close').disabled=true}
  }catch{taskErr='网络请求失败，操作未完成，请检查本地服务。';syncErrors();}
  finally{pending=false;render();await poll()}
 }
@@ -1077,7 +1076,7 @@ document.addEventListener('keydown',e=>{
  if(t&&(t.closest('input,textarea,select')||t.isContentEditable)||document.querySelector('dialog[open]'))return;
  if(setMaxEfforts())e.preventDefault();
 });
-$('#close').onclick=()=>action('close');
+window.addEventListener('platform:closed',()=>{closed=true;$('#note').textContent='服务已关闭，可关闭此页。';$('#close').disabled=true;});
 $('#taskInfoBtn').onclick=e=>{
  e.stopPropagation();
  const pop=$('#taskPop');pop.hidden=!pop.hidden;
