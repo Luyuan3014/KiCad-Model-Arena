@@ -567,15 +567,19 @@ def _match_rates(model,pricing):
     if isinstance(d,dict):return d,'default'
     return None,None
 
+MAX_TOKEN_COUNT=10**15
+
 def _tok_val(v):
     if v is None:return 0
-    if isinstance(v,bool) or not isinstance(v,(int,float)):raise ValueError('invalid token number')
-    if not math.isfinite(v) or v<0 or v>1e15:raise ValueError('invalid token number')
-    return int(v)
+    if type(v) is not int or v<0 or v>MAX_TOKEN_COUNT:raise ValueError('invalid token integer')
+    return v
 
 def _valid_tok_num(v):
-    return not isinstance(v,bool) and isinstance(v,(int,float)) and math.isfinite(v) and 0<=v<=1e15
+    return type(v) is int and 0<=v<=MAX_TOKEN_COUNT
 
+def _finite_num_range(v,lo,hi):
+    try:return not isinstance(v,bool) and isinstance(v,(int,float)) and math.isfinite(v) and lo<=v<=hi
+    except (OverflowError,TypeError,ValueError):return False
 def token_info(u):
     if not isinstance(u,dict):return None
     try:
@@ -606,29 +610,41 @@ def clean_usage_meta(v):
         return x if type(x) is int and 0<=x<=10**9 else default
     reported=cnt('reported_turns',0)
     return dict(turns=turns,reported_turns=reported,missing_core=cnt('missing_core',max(0,turns-reported)),
-                missing_cached=cnt('missing_cached',0),bad_values=cnt('bad_values',0))
+                missing_cached=cnt('missing_cached',0),bad_values=cnt('bad_values',0),
+                over_cache=cnt('over_cache',0),over_reason=cnt('over_reason',0),
+                failed_turns=cnt('failed_turns',0),open_turns=cnt('open_turns',0))
+
+def _ensure_usage_meta(s):
+    um=clean_usage_meta(s.get('usage_meta'))
+    if um is None:
+        um=dict(turns=0,reported_turns=0,missing_core=0,missing_cached=0,bad_values=0,
+                over_cache=0,over_reason=0,failed_turns=0,open_turns=0)
+    s['usage_meta']=um
+    return um
 
 def usage_summary(s):
     um=clean_usage_meta(s.get('usage_meta')) if isinstance(s,dict) else None
     if um:
         t=token_info(s.get('usage'))
-        u=s.get('usage') if isinstance(s.get('usage'),dict) else {}
-        if t is None and um['reported_turns']>0 and um['bad_values']==0 \
-                and not u.get('input_tokens') and not u.get('output_tokens'):
+        if t is None and um['reported_turns']>0 and um['bad_values']==0 and um['over_cache']==0:
             t=dict(input=0,cached=0,output=0,total=0,reasoning=0,cache_hit=None)
-        if um['turns']==0 or (um['reported_turns']==0 and t is None):
-            return t,'missing','未收到有效 Token 用量上报（turn.completed 缺失或缺少有效 input/output_tokens）'
-        if um['reported_turns']==um['turns'] and um['missing_cached']==0 and um['bad_values']==0 and t is not None:
-            return t,'complete',''
+        complete=bool(um['turns']>0 and um['reported_turns']==um['turns'] and um['missing_cached']==0
+                      and um['missing_core']==0 and um['bad_values']==0 and um['over_cache']==0
+                      and um['over_reason']==0 and um['failed_turns']==0 and um['open_turns']==0 and t is not None)
+        if complete:return t,'complete',''
         reasons=[]
-        if um['reported_turns']<um['turns']:reasons.append('部分 turn 缺少有效 input/output_tokens 用量')
+        if um['reported_turns']<um['turns'] or um['missing_core']>0:reasons.append('部分 turn 缺少合规 Token 用量或 input/output 非整数/缺失')
         if um['missing_cached']>0 and um['reported_turns']==um['turns']:reasons.append('部分 turn 缺少有效缓存输入计数')
-        elif um['missing_cached']>0 and um['missing_cached']>um['missing_core']:reasons.append('部分 turn 缺少缓存输入计数')
-        if um['bad_values']>0:reasons.append('存在非法、布尔或负数值 Token 字段（未计入累计）')
-        return t,'partial','；'.join(reasons) or 'Token 计量不完整'
+        if um['bad_values']>0:reasons.append('存在非整数、布尔、负数或超范围 Token 值（未计入累计）')
+        if um['over_cache']>0:reasons.append('存在缓存 Token 超过总输入的回合（超出缓存未计入）')
+        if um['over_reason']>0:reasons.append('存在推理 Token 超过总输出的回合')
+        if um['open_turns']>0:reasons.append('存在 turn.started 后未完成的回合')
+        if um['failed_turns']>0:reasons.append('存在失败的 turn（turn.failed）')
+        reason='；'.join(reasons) or 'Token 计量不完整'
+        if um['reported_turns']>0 or t is not None:return t,'partial',reason
+        return t,'missing','未收到完整合规的 Token 用量上报（'+reason+'）'
     t=token_info(s.get('usage')) if isinstance(s,dict) else None
     return (t,'complete','') if t is not None else (None,'missing','未上报 Token 用量（无有效历史用量记录）')
-
 def build_pricing_snapshot(pricing,models,now_iso=None):
     p=clean_pricing(pricing)
     ps=dict(v=1,currency=p['currency'],unit='per_1m_tokens',source='pricing.json',
@@ -1597,28 +1613,44 @@ def consume(p,s,review):
                 msg=i.get('text','')
                 s['message']=msg[:450]
                 print(msg,file=log,flush=True)
+            elif t=='turn.started':
+                um=_ensure_usage_meta(s)
+                um['open_turns']+=1
             elif t=='turn.completed':
-                um=clean_usage_meta(s.get('usage_meta'))
-                if um is None:um=dict(turns=0,reported_turns=0,missing_core=0,missing_cached=0,bad_values=0)
-                s['usage_meta']=um
+                um=_ensure_usage_meta(s)
+                if um['open_turns']>0:um['open_turns']-=1
                 um['turns']+=1
                 u=e.get('usage') if isinstance(e.get('usage'),dict) else {}
                 cur=s.setdefault('usage',{})
                 for k in USAGE_KEYS:
-                    if k not in u:continue
-                    v=u[k]
-                    if _valid_tok_num(v):cur[k]=cur.get(k,0)+int(v)
-                    else:um['bad_values']+=1
+                    if k in u and not _valid_tok_num(u[k]):um['bad_values']+=1
                 in_ok='input_tokens' in u and _valid_tok_num(u['input_tokens'])
                 out_ok='output_tokens' in u and _valid_tok_num(u['output_tokens'])
-                if in_ok and out_ok:um['reported_turns']+=1
-                else:um['missing_core']+=1
-                if not ('cached_input_tokens' in u and _valid_tok_num(u['cached_input_tokens'])):um['missing_cached']+=1
+                cache_val_ok='cached_input_tokens' in u and _valid_tok_num(u['cached_input_tokens'])
+                cache_pair_ok=bool(in_ok and cache_val_ok and u['cached_input_tokens']<=u['input_tokens'])
+                if in_ok and cache_val_ok and u['cached_input_tokens']>u['input_tokens']:um['over_cache']+=1
+                reason_present='reasoning_output_tokens' in u and u['reasoning_output_tokens'] is not None
+                reason_val_ok=(not reason_present) or _valid_tok_num(u['reasoning_output_tokens'])
+                if reason_present and _valid_tok_num(u['reasoning_output_tokens']) and out_ok and u['reasoning_output_tokens']>u['output_tokens']:
+                    um['over_reason']+=1
+                reason_pair_ok=bool(reason_val_ok and (not reason_present or (out_ok and u['reasoning_output_tokens']<=u['output_tokens'])))
+                if in_ok and out_ok and cache_pair_ok and reason_pair_ok:um['reported_turns']+=1
+                if not (in_ok and out_ok):um['missing_core']+=1
+                if not cache_val_ok:um['missing_cached']+=1
+                if in_ok:cur['input_tokens']=cur.get('input_tokens',0)+u['input_tokens']
+                if cache_pair_ok:cur['cached_input_tokens']=cur.get('cached_input_tokens',0)+u['cached_input_tokens']
+                if out_ok:cur['output_tokens']=cur.get('output_tokens',0)+u['output_tokens']
+                if reason_present and reason_pair_ok:cur['reasoning_output_tokens']=cur.get('reasoning_output_tokens',0)+u['reasoning_output_tokens']
+                if 'cache_write_input_tokens' in u and _valid_tok_num(u['cache_write_input_tokens']):
+                    cur['cache_write_input_tokens']=cur.get('cache_write_input_tokens',0)+u['cache_write_input_tokens']
             elif t in ('error','turn.failed'):
+                if t=='turn.failed':
+                    um=_ensure_usage_meta(s)
+                    um['failed_turns']+=1
+                    if um['open_turns']>0:um['open_turns']-=1
                 msg=str(e.get('message') or (e.get('error') or {}).get('message','运行失败'))
                 event(s,'请求异常，详见本轮日志')
                 print(msg[:1000],file=log,flush=True)
-
 def bell():
     global start_time
     start_time=time.monotonic()
@@ -1822,12 +1854,12 @@ def _prepare_next_round(spec,index,cur_pricing=None):
 def clean_budget_state(v):
     if not isinstance(v,dict):return None
     lim=v.get('limit')
-    if isinstance(lim,bool) or not isinstance(lim,(int,float)) or not math.isfinite(lim) or lim<0:return None
+    if not _finite_num_range(lim,0,1e12):return None
     cur=v.get('currency')
     if not isinstance(cur,str) or not cur:return None
     def num(k,d=0):
         x=v.get(k,d)
-        return x if isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x) and x>=0 else d
+        return x if _finite_num_range(x,0,1e15) else d
     def icnt(k):
         x=v.get(k,0)
         return x if type(x) is int and x>=0 else 0
@@ -1859,7 +1891,7 @@ def budget_record_round(bstate,lanes_list,cur_pricing=None):
         if not uok:bstate['incomplete_lanes']=bstate.get('incomplete_lanes',0)+1
         if not hprice:bstate['unpriced_lanes']=bstate.get('unpriced_lanes',0)+1
         if cur!=bstate.get('currency'):bstate['currency_mismatch']=True
-        elif c is not None:bstate['spent']=round(bstate.get('spent',0.0)+c,6)
+        elif c is not None and uok:bstate['spent']=round(bstate.get('spent',0.0)+c,6)
     bstate['rounds_done']=bstate.get('rounds_done',0)+1
 
 def budget_next_decision(bstate,pricing_now,next_models):
@@ -3084,7 +3116,7 @@ class Handler(BaseHTTPRequestHandler):
                 raw_budget=(body.get('budget') if isinstance(body,dict) else None)
                 budget_limit=None
                 if raw_budget is not None:
-                    if isinstance(raw_budget,bool) or not isinstance(raw_budget,(int,float)) or not math.isfinite(raw_budget) or raw_budget<0 or raw_budget>1e9:
+                    if not _finite_num_range(raw_budget,0,1e9):
                         return self.reply('金额预算须为 0 ~ 1e9 之间的数字（省略则不设预算）',code=400)
                     budget_limit=_clean_num(raw_budget)
                 t=tasks.get_task(task_id)
@@ -3112,6 +3144,13 @@ class Handler(BaseHTTPRequestHandler):
                     bad_price=[s['model'] for s in next_lanes if _match_rates(s.get('model'),cur_pricing)[0] is None]
                     if bad_price:
                         return self.reply('已设置金额预算，但参赛模型未配置可用单价（'+ '、'.join(bad_price[:2]) +'）；预算有限且价格缺失时不发起收费轮，请先配置单价或取消预算',code=409)
+                    if budget_limit == 0:
+                        paid_models=[]
+                        for s in next_lanes:
+                            r,_=_match_rates(s.get('model'),cur_pricing)
+                            if isinstance(r,dict) and any((r.get(k) or 0)>0 for k in ('input','output','cached')):paid_models.append(s['model'])
+                        if paid_models:
+                            return self.reply('预算为 0 但参赛模型配置了非零单价（'+'、'.join(paid_models[:2])+'）：在创建目录前拒绝可能收费的首轮；请提高预算、使用零单价或不设预算',code=409)
                 meta=tasks.public_task(t)
                 for s in next_lanes:
                     s.update(task_id=t['id'],task_version=t['version'],score_version=t['score_version'],limit=t['limit'],project=t['project'])

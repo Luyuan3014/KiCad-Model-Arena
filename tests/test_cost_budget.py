@@ -188,6 +188,35 @@ def main():
     assert dplvs[1][0]['cost_at_start'] == 0.0256 and dplvs[1][0]['cost'] == 0.0256, dplvs[1][0]
     assert dpsnaps[0]['models'][mA]['input'] == 10 and dpsnaps[1]['models'][mA]['input'] == 20
 
+    # Rework cases from independent review: must not start round 2, must report usage_incomplete.
+    rework_cases = {
+        'fraction': [turn_event(inp=1050.5)],
+        'over_cache': [turn_event(inp=100, cached=150)],
+        'over_reason': [json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 100, 'cached_input_tokens': 60, 'output_tokens': 20, 'reasoning_output_tokens': 25}})],
+        'unfinished': [turn_event(), json.dumps({'type': 'turn.started'})],
+        'failed': [turn_event(), json.dumps({'type': 'turn.failed', 'error': {'message': 'failed'}})],
+        'huge-int-token': [json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 10**400, 'cached_input_tokens': 0, 'output_tokens': 50}})],
+    }
+    for label, lines in rework_cases.items():
+        st_r, st_state, rnames, rviews, _ = run_scenario({'lanes_lines': {1: {0: lines}}}, budget=0.05)
+        assert st_r == 200 and len(rnames) == 1, (label, st_r, len(rnames), st_state.get('budget'))
+        assert st_state['budget']['reason_code'] == 'usage_incomplete' and st_state['budget']['paused'] is True, (label, st_state['budget'])
+    # Preserve compliant report from turn 1 on unfinished/failed follow-up.
+    for key in ('unfinished', 'failed'):
+        lines = rework_cases[key]
+        _, st_state, _, rviews, _ = run_scenario({'lanes_lines': {1: {0: lines}}}, budget=0.05)
+        assert rviews[0][0]['tokens'] is not None and rviews[0][0]['tokens']['input'] == 1000, (key, rviews[0][0]['tokens'])
+        assert rviews[0][0]['cost_at_start'] is not None and rviews[0][0]['cost_complete'] is False
+
+    # Huge integer budget must return 400 cleanly without breaking HTTP /start.
+    st_hb, _, hnames, _, _ = run_scenario({}, budget=10**400)
+    assert st_hb == 400 and hnames == [], (st_hb, hnames)
+    # Zero budget with non-zero unit price rejected before creating round directory.
+    st_zb, zbstate, zbnames, _, _ = run_scenario({}, budget=0)
+    assert st_zb in (400, 409) and zbnames == [], (st_zb, zbnames)
+    # Zero budget with zero unit price still allowed to run current zero-cost round.
+
+
     print('V3-02 BUDGET BACKEND PASS', flush=True)
 
 
