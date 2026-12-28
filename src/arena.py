@@ -185,6 +185,7 @@ import judge_v2
 import tasks
 
 GROUP_MAX=judge_v2.GROUP_MAX
+SCORE_VERSION=judge_v2.SCORE_VERSION
 DEFAULT_TASK=tasks.get_task(tasks.DEFAULT_TASK_ID)
 DEFAULT_LIMIT=DEFAULT_TASK['limit'] if DEFAULT_TASK else 2700
 HIDE=subprocess.CREATE_NO_WINDOW
@@ -715,8 +716,8 @@ def _cost_fields(s,t,ustate,ureason,pricing,lane_snap):
                 cost_at_start=sc,cost_at_start_currency=sc_cur,cost_at_start_complete=sc_complete,
                 cost_at_start_reason=sc_reason,pricing_snapshot=lane_snap)
 
-def groups_of(items,score_version=2):
-    if score_version!=2:
+def groups_of(items,score_version=SCORE_VERSION):
+    if score_version!=SCORE_VERSION:
         return {g:[None,m] for g,m in judge_v2.GROUP_MAX.items()}
     groups={g:[0,m] for g,m in judge_v2.GROUP_MAX.items()}
     for it in items or []:
@@ -745,12 +746,12 @@ def lane_base_task(s):
 def lane_task(s):
     if not isinstance(s,dict) or 'task_id' not in s:return None
     t=lane_base_task(s)
-    if not t or t.get('score_version')!=2:return None
+    if not t or t.get('score_version')!=SCORE_VERSION:return None
     tv,sv=s.get('task_version'),s.get('score_version')
-    if type(tv) is not int or type(sv) is not int or tv!=t['version'] or sv!=2:return None
+    if type(tv) is not int or type(sv) is not int or tv!=t['version'] or sv!=SCORE_VERSION:return None
     j=tasks.JUDGES.get(t.get('judge_key'))
     if (not j or getattr(j,'task_id',None)!=t['id'] or getattr(j,'task_version',None)!=t['version']
-            or getattr(j,'score_version',None)!=2):return None
+            or getattr(j,'score_version',None)!=SCORE_VERSION):return None
     return t
 
 
@@ -772,12 +773,12 @@ def lane_judge(s):
     t=lane_task(s)
     if not t and isinstance(s,dict) and 'task_version' not in s and 'task_id' in s:
         cand=lane_base_task(s)
-        if cand and type(s.get('score_version')) is int and s.get('score_version')==2:
+        if cand and type(s.get('score_version')) is int and s.get('score_version')==SCORE_VERSION:
             t=cand
     if not t:return None
     j=tasks.JUDGES.get(t['judge_key'])
     if (not j or getattr(j,'task_id',None)!=t['id'] or getattr(j,'task_version',None)!=t['version']
-            or getattr(j,'score_version',None)!=2):return None
+            or getattr(j,'score_version',None)!=SCORE_VERSION):return None
     return j
 
 
@@ -795,7 +796,7 @@ def _read_trio(t):
 def _meta_of(t):
     if t:return tasks.public_task(t)
     return dict(id=tasks.DEFAULT_TASK_ID,title='未知赛题',summary='',difficulty='',level='L1',limit=DEFAULT_LIMIT,
-                parts=0,nets=0,version=1,task_version=1,score_version=2,project=None)
+                parts=0,nets=0,version=1,task_version=1,score_version=SCORE_VERSION,project=None)
 
 TASK=_meta_of(DEFAULT_TASK)
 
@@ -1888,7 +1889,7 @@ def lane(index,barrier):
         s['passed_reasons']=reasons
         s.setdefault('task_id',lane_task_id(s))
         s.setdefault('task_version',getattr(j,'task_version',1))
-        s['score_version']=2
+        s['score_version']=SCORE_VERSION
         if project:
             for file in [folder/f'~{project}.kicad_pro.lck',folder.parent/(folder.name+'.catalog.json')]:
                 file.unlink(missing_ok=True)
@@ -2242,7 +2243,7 @@ def state_lane(s,pricing,review=None):
              usage_state=ustate,usage_complete=ustate=='complete',usage_reason=ureason,
              preflight=clean_preflight_info(s.get('preflight')),
              score_detail=[] if archive else (s.get('score_detail') if isinstance(s.get('score_detail'),list) else []),
-             groups=groups_of(s.get('score_detail'),None if archive else 2),
+             groups=groups_of(s.get('score_detail'),None if archive else sv),
              score_caps=[] if archive else (s.get('score_caps') if isinstance(s.get('score_caps'),list) else []),
              functional_checks=[] if archive else (s.get('functional_checks') if isinstance(s.get('functional_checks'),list) else []),
              passed_reasons=preasons,
@@ -2297,7 +2298,7 @@ def history_lane(folder,side,s,pricing):
                 tokens=t,usage_state=ustate,usage_complete=ustate=='complete',usage_reason=ureason,
                 archive_only=archive,score_counted=bool(not archive and audit=='complete' and s.get('status')=='已交卷' and _valid_score(sc)),
                 archive_reason=('旧版/无版本/非法评分版本，仅作不可计分历史档案' if archive else None),
-                **_cost_fields(s,t,ustate,ureason,pricing,lane_snap),groups=groups_of(det,None if archive else 2),**clean_evidence_stats(s))
+                **_cost_fields(s,t,ustate,ureason,pricing,lane_snap),groups=groups_of(det,None if archive else sv),**clean_evidence_stats(s))
 
 
 OUTCOME_VERSION=2
@@ -2322,7 +2323,7 @@ def round_outcome(views):
     tv_a,tv_b=_rule_ver(a,'task_version'),_rule_ver(b,'task_version')
     sv_a,sv_b=_rule_ver(a,'score_version'),_rule_ver(b,'score_version')
     tv_mismatch=tv_a is None or tv_b is None or tv_a!=tv_b
-    sv_mismatch=sv_a!=2 or sv_b!=2 or sv_a!=sv_b
+    sv_mismatch=sv_a!=SCORE_VERSION or sv_b!=SCORE_VERSION or sv_a!=sv_b
     lim_mismatch=lane_limit(a)!=lane_limit(b)
     if invalid or task_invalid or id_mismatch or tv_mismatch or sv_mismatch or lim_mismatch:
         detail=('赛题未注册或版本/裁判不匹配' if task_invalid else '两侧赛题不一致' if id_mismatch else '两侧赛题版本不一致' if tv_mismatch else
@@ -2866,7 +2867,7 @@ def write_report(folder,lanes):
     gh=[f"{g}/{judge_v2.GROUP_MAX[g]}" for g in gkeys]
     score_cols=['最终分','原始分']
     hdr=['组','模型','档位','状态','passed']+score_cols+gh+['用时(s)','MCP 调用','输入 Token','缓存 Token','输出 Token','估算成本','工具失败','截断证据']
-    note_line='> 本报告按统一 V2 规则生成，保留独立的人工评审记录。六项合计为原始分（raw_score），最终分（score）取原始分与适用上限的最小值；passed 硬门槛独立判定，分数不能替代硬门槛。旧版历史档案不补算、不计分、不覆盖。'
+    note_line='> 本报告按统一 V3 规则生成，保留独立的人工评审记录。六项合计为原始分（raw_score），最终分（score）取原始分与适用上限的最小值；passed 硬门槛独立判定，分数不能替代硬门槛。旧版历史档案不补算、不计分、不覆盖。'
     lines=[f'# 自动评分报告 · {meta["title"]} · {folder.name}','',note_line,'',
            f"- 赛题：{md(meta['title'])}（ID {md(meta['id'])}，题目版本 {meta.get('task_version',meta.get('version',1))}，评分版本 {views[0].get('score_version')}，限时 {meta.get('limit')} 秒）",
            f"- 工具集：完整工具集（白名单 {len(TOOLS)} 项）",
@@ -2936,7 +2937,7 @@ def write_report(folder,lanes):
         lines.append(f"### {side} 组"+('五拍推演' if is_chaser else '功能规则'))
         if is_chaser and cyc:
             lines.append(f"- 五拍结论状态：{st_label.get(cyc.get('status'),cyc.get('status'))}；{md(cyc.get('actual',''))}")
-        scope=v.get('scope_note') or (judge_v2.SCOPE_NOTE if is_chaser else '按统一 V2 规则核验当前源文件、网表与报告')
+        scope=v.get('scope_note') or (judge_v2.SCOPE_NOTE if is_chaser else '按统一 V3 规则核验当前源文件、网表与报告')
         lines.append(f"- 范围说明：{md(scope)}")
         lines+=['','| 规则 | 状态 | 满足 | 期望连接 | 实际连接 | 影响 |','|---|---|---|---|---|---|']
         for r in fchecks:

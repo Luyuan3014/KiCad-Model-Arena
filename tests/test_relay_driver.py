@@ -15,17 +15,17 @@ assert tasks.DEFAULT_TASK_ID == 'led-chaser' and len(tasks.REGISTRY) == 7
 t = tasks.get_task('relay-driver')
 assert t is not None
 assert (t['project'], t['difficulty'], t['level'], t['limit'], t['parts'], t['nets']) == ('RelayDriver', '困难', 'L4', 4500, 11, 9)
-assert t['version'] == 1 and t['task_version'] == 1 and t['score_version'] == 2
+assert t['version'] == 1 and t['task_version'] == 1 and t['score_version'] == 3
 assert t['judge_key'] == 'relay_driver_v2' and 'relay_driver_v1' not in tasks.JUDGES
 relay = tasks.JUDGES['relay_driver_v2']
-assert t['judge'] is relay and relay is judge_v2.JUDGE_RELAY_DRIVER and relay.score_version == 2
+assert t['judge'] is relay and relay is judge_v2.JUDGE_RELAY_DRIVER and relay.score_version == 3
 assert relay is not judge_v2.JUDGE_TIMER_LED and relay is not judge_v2.JUDGE_USB_C_SINK
 for fn in ('preview', 'netlist', 'audit', 'score'):
     assert callable(getattr(relay, fn)), fn
 assert relay.spec['project'] == 'RelayDriver'
 assert t['source']['meta'] == 'relay-driver/task.json'
 assert t['source']['brief'] == 'relay-driver/brief.txt' and t['source']['starter'] == 'relay-driver/Starter'
-assert arena.lane_judge({'task_id': 'relay-driver', 'task_version': 1, 'score_version': 2}) is relay
+assert arena.lane_judge({'task_id': 'relay-driver', 'task_version': 1, 'score_version': 3}) is relay
 assert arena.lane_judge({'task_id': 'relay-driver', 'task_version': 1, 'score_version': 1}) is None
 assert arena.lane_project({'task_id': 'relay-driver'}) == 'RelayDriver'
 assert tasks.JUDGES['usb_c_sink_v2'] is judge_v2.JUDGE_USB_C_SINK
@@ -60,7 +60,7 @@ for token in ('RelayDriver', 'relay-driver', '困难', 'L4', '75 分钟（4500 �
               '9900', '10100', '2178', '2222', '0805', 'x(J1) < x(Q1) < x(K1) < x(J3)', 'x(J2) < x(Q1)',
               'x(J2) < x(Q1) < x(K1) < x(J3)', '+12V', 'COLLECTOR', 'LED_A', 'COM', 'NO', 'NC',
               '2.0 mm', '0.25 mm', '0.5 mm', 'zone', '外接圆', '过孔', '隔离间距', 'passed', 'relay_driver_v2',
-              '20', '14', '90', '100'):
+              '走线效率与回流', '100'):
     assert token in brief, ('brief missing token', token)
 
 NETS = [
@@ -268,14 +268,14 @@ def make_pcb_text(pos=None, layers=None, board=None, segs=None, silk='ok', zones
     lines = ['(kicad_pcb (version 20261217)',
              f'(gr_rect (start {x0:g} {y0:g}) (end {x1:g} {y1:g}) (layer "Edge.Cuts"))']
     if silk == 'ok':
-        lines += ['(gr_text "+12V" (at 102 82) (layer "F.SilkS"))',
+        lines += ['(gr_text "+12V" (at 103 86) (layer "F.SilkS"))',
                   '(gr_text "PWR" (at 102 86) (layer "F.SilkS"))',
                   '(gr_text "LOAD" (at 150 82) (layer "F.SilkS"))']
     elif silk == 'no_plus':
         lines += ['(gr_text "12V" (at 102 82) (layer "F.SilkS"))',
                   '(gr_text "PWR" (at 102 86) (layer "F.SilkS"))',
                   '(gr_text "LOAD" (at 150 82) (layer "F.SilkS"))']
-    elif silk == 'few':
+    elif silk == 'far':
         lines += ['(gr_text "+12V" (at 102 82) (layer "F.SilkS"))']
     elif silk == 'bside':
         lines += ['(gr_text "+12V" (at 102 82) (layer "B.SilkS"))',
@@ -502,7 +502,7 @@ with tempfile.TemporaryDirectory() as tmp:
     ev, sc_, det_ = pcb_case('has-zone', zones=('GND',))
     assert item(det_, '隔离间距')['got'] == 0 and item(det_, '线宽')['got'] == 0 and not ev['passed']
 
-    for s in ('few', 'no_plus', 'bside'):
+    for s in ('far', 'no_plus', 'bside'):
         ev, sc_, det_ = pcb_case('silk-' + s, silk=s)
         assert item(det_, '丝印与极性')['got'] == 0 and sc_ < 100 and ev['passed'] is True
 
@@ -557,7 +557,7 @@ with tempfile.TemporaryDirectory() as tmp2:
     fdir.rename(run_dir/'A')
     rdir.rename(run_dir/'A-review')
     arena.score_cache.clear()
-    lane_s = {'task_id': 'relay-driver', 'task_version': 1, 'score_version': 2, 'score': None, 'status': '已交卷'}
+    lane_s = {'task_id': 'relay-driver', 'task_version': 1, 'score_version': 3, 'score': None, 'status': '已交卷'}
     sc_e, det_e = arena.ensure_score(run_dir, 'A', lane_s)
     assert sc_e == 100 and sum(i['max'] for i in det_e) == 100
     assert arena.ensure_score(run_dir, 'A', dict(lane_s, score_version=1)) == (None, [])
@@ -692,11 +692,11 @@ with tempfile.TemporaryDirectory() as tmp:
     lines = p.read_text(encoding='utf-8').splitlines()
     seg_lines = [ln for ln in lines if ln.startswith('(segment')]
     p.write_text('\n'.join(ln for ln in lines if ln not in seg_lines[:3]), encoding='utf-8')
-    assert item(relay.score(f_f, r_f, {})[1], '线宽')['got'] == 0
+    assert item(relay.score(f_f, r_f, {})[1], '线宽')['got'] == 2
 
     f_w, r_w = make_task_case(tmp, 'relay-driver', 'thin-all')
     p = f_w/'RelayDriver.kicad_pcb'
-    p.write_text(p.read_text(encoding='utf-8').replace('(width 0.3)', '(width 0.24)'), encoding='utf-8')
+    p.write_text(p.read_text(encoding='utf-8').replace('(width 0.5)', '(width 0.24)'), encoding='utf-8')
     assert item(relay.score(f_w, r_w, {})[1], '线宽')['got'] == 0
 
     f_s, r_s = make_task_case(tmp, 'relay-driver', 'sch-flow')

@@ -97,7 +97,7 @@ def write_pcb(folder, led_shift=0.0, edge_override=None, extra_segments=None):
     lines = [
         '(kicad_pcb (version 20261217)',
         f'(gr_rect (start {x0} {y0}) (end {x1} {y1}) (layer "Edge.Cuts"))',
-        '(gr_text "+5V" (at 102 82) (layer "F.SilkS"))',
+        '(gr_text "+5V" (at 102 87) (layer "F.SilkS"))',
     ]
     pos = {'U1': (110, 100), 'U2': (140, 100), 'J1': (103.5, 90), 'C3': (122, 100), 'C4': (152, 100)}
     for i in range(1, 6):
@@ -132,10 +132,11 @@ def write_pcb(folder, led_shift=0.0, edge_override=None, extra_segments=None):
             f'(property "Value" "{judge_v2.CHASER_VALUES[ref]}" (at 0 2 0) (layer "F.Fab")) '
             + ' '.join(pad_xml) + ')'
         )
-    for i in range(25):
+    for i in range(5):
+        net = 'GND' if i % 2 else '+5V'
         lines.append(
             f'(segment (start 101 {81 + i * 0.2}) (end 105 {81 + i * 0.2}) (width 0.3) '
-            f'(layer "F.Cu") (net "NET_TRK") (uuid "seg-base-{i}"))'
+            f'(layer "F.Cu") (net "{net}") (uuid "seg-base-{i}"))'
         )
     for seg in (extra_segments or []):
         lines.append(seg)

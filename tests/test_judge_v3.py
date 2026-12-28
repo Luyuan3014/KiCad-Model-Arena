@@ -1,4 +1,4 @@
-"""Offline unified V2 tests across all seven registered tasks."""
+"""Offline unified V3 tests across all seven registered tasks."""
 import copy
 import json
 import shutil
@@ -35,19 +35,19 @@ assert all('_v1' not in k for k in tasks.JUDGES)
 for tid, (proj, diff, lv, lim, parts, nets, jkey) in expected.items():
     t = tasks.get_task(tid)
     assert t and (t['project'], t['difficulty'], t['level'], t['limit'], t['parts'], t['nets']) == (proj, diff, lv, lim, parts, nets)
-    assert t['version'] == 1 and t['task_version'] == 1 and t['score_version'] == 2 and t['judge_key'] == jkey
+    assert t['version'] == 1 and t['task_version'] == 1 and t['score_version'] == 3 and t['judge_key'] == jkey
     j = t['judge']
-    assert j is tasks.JUDGES[jkey] and j.score_version == 2 and j.task_id == tid and j.task_version == 1
-    for bad_sv in (1, 0, 3, True, False, None, '2', [2]):
+    assert j is tasks.JUDGES[jkey] and j.score_version == 3 and j.task_id == tid and j.task_version == 1
+    for bad_sv in (1, 0, 2, True, False, None, '2', [2]):
         assert arena.lane_judge({'task_id': tid, 'task_version': 1, 'score_version': bad_sv}) is None, (tid, bad_sv)
     for bad_tv in (0, 2, 999, True, '1'):
-        assert arena.lane_judge({'task_id': tid, 'task_version': bad_tv, 'score_version': 2}) is None
-    assert arena.lane_judge({'task_id': tid, 'task_version': 1, 'score_version': 2}) is j
+        assert arena.lane_judge({'task_id': tid, 'task_version': bad_tv, 'score_version': 3}) is None
+    assert arena.lane_judge({'task_id': tid, 'task_version': 1, 'score_version': 3}) is j
 
     brief = tasks.read_brief(t).decode('utf-8')
     for bad in ('五大项', '电路连接 34', 'PCB 24', '验证 12', '_v1', 'judge_circuit', 'judge_usbc', 'judge_relay'):
         assert bad not in brief, (tid, bad)
-    for token in ('passed', 'score_version=2', '30', '10', '15', '49', '59', '79'):
+    for token in ('passed', 'score_version=3', '30', '10', '15', '49', '59', '79'):
         assert token in brief, (tid, token)
 
 
@@ -83,13 +83,18 @@ with tempfile.TemporaryDirectory() as td:
         spec = t['judge'].spec
         j = t['judge']
         f, r = make_task_case(base, tid, tid + '-golden')
-        s = {'task_id': tid, 'task_version': 1, 'score_version': 2, 'mode': 'standard'}
+        s = {'task_id': tid, 'task_version': 1, 'score_version': 3, 'mode': 'standard'}
         sc, det = j.score(f, r, s)
         assert sc == 100 and s['passed'] is True and s['audit_status'] == 'complete' and s['rule_status'] == 'ok', (tid, sc, s.get('passed_reasons'))
         assert round(sum(i['max'] for i in det), 6) == 100 and set(s['functional_checks'][0]) >= {
             'rule', 'name', 'expected', 'actual', 'status', 'ok', 'impact', 'core', 'bucket'}
         assert all(x['status'] in ('pass', 'fail', 'unknown') and x['ok'] == (x['status'] == 'pass') for x in s['functional_checks'])
         assert list(arena.groups_of(det)) == list(judge_v2.GROUP_MAX)
+        assert {g: round(sum(i['max'] for i in det if i['group'] == g), 6)
+                for g in judge_v2.GROUP_MAX} == judge_v2.GROUP_MAX
+        assert {i['name']: i['max'] for i in det if i['name'] in (
+            '装配定位与电源电容', '走线效率与回流', '丝印与极性', '导线与连接')} == {
+            '装配定位与电源电容': 4, '走线效率与回流': 5, '丝印与极性': 3, '导线与连接': 3}
         if tid == 'led-chaser':
             assert len(s['functional_checks']) == 11 and s['cycle']['status'] == 'pass'
         else:
@@ -134,7 +139,7 @@ with tempfile.TemporaryDirectory() as td:
             elif 'drc' in args:
                 Path(out).write_text(json.dumps({'violations': [], 'unconnected_items': [], 'schematic_parity': []}), encoding='utf-8')
 
-        st_audit = {'task_id': tid, 'task_version': 1, 'score_version': 2, 'status': '已交卷'}
+        st_audit = {'task_id': tid, 'task_version': 1, 'score_version': 3, 'status': '已交卷'}
         with patch.object(judge, 'run', side_effect=fake_run):
             j.audit('cli-no-dll', f, r, st_audit, project=spec['project'])
         json.dumps(st_audit, allow_nan=False)
@@ -194,6 +199,23 @@ for angle, name, bad in [(0, 'Side_Receptacle', True), (-90, 'Side_Receptacle', 
     pcb = judge._pcb_info(tree)
     assert bool(engineering.connector_conflicts(tree, pcb['fps'], pcb['edge'])) == bad
 
+with tempfile.TemporaryDirectory() as td:
+    for tid in ('led-indicator', 'timer-led'):
+        j = tasks.get_task(tid)['judge']
+        f, r = make_task_case(td, tid)
+        p = f / (j.spec['project'] + '.kicad_pcb')
+        raw = p.read_text(encoding='utf-8')
+        # Keep the scored circuit and board size fixed while changing only the connector geometry.
+        start = raw.index('(footprint "lib:J1"')
+        end = raw.index('\n', start)
+        for angle, ok in [(0, False), (-90, True)]:
+            part = receptacle(angle).replace('X7', 'J1').replace('5 15', '105 100')
+            p.write_text(raw[:start] + part + raw[end:], encoding='utf-8')
+            result = j._score(f, r)
+            assert result['passed'] is ok, result['passed_reasons']
+            assert result['applied_cap'] == (None if ok else 79)
+            assert any('侧插接口朝向' in msg for msg in result['passed_reasons']) != ok
+
 fps = {'X7': dict(library='Connector:PinHeader', pads=[
     ('1', 3, 1, 'VIN'), ('2', 3, 4, 'REF'), ('3', 3, 7, 'CLK')])}
 board = dict(fps=fps, edge=(0,0,20,20), marks=[('+VIN',(1,1)), ('REF',(1,4)), ('CLK',(1,7))])
@@ -223,4 +245,5 @@ assert quality('(segment (net "REF") (start 0 2) (end 30 2))') < 5
 assert quality('(segment (net "CLK_P") (start 0 0) (end 2 0))') < 5
 assert quality('(via (net "CLK_N") (at 2 1))'*3) < 5
 assert quality('(via (net "REF") (at 2 2))'*5) == 5
+assert judge_v2._wire_quality(judge._sch_info(judge.sexp('(kicad_sch (wire (pts (xy 0 0) (xy 2 2))))')))[0] == 0
 print('PASS')

@@ -68,7 +68,7 @@ assert vp['board'] == [100.0, 80.0, 160.0, 118.0] and vp['focus'][2] > 0
 with tempfile.TemporaryDirectory() as td:
     base = Path(td)
     f1, r1 = make_case(base, 'golden')
-    st = {'task_id': 'led-chaser', 'task_version': 1, 'score_version': 2, 'mode': 'standard'}
+    st = {'task_id': 'led-chaser', 'task_version': 1, 'score_version': 3, 'mode': 'standard'}
     res = judge_v2.score_v2(f1, r1, st)
     assert res['score'] == 100 and res['raw_score'] == 100 and res['passed'] is True
     assert res['audit_status'] == 'complete' and set(res['groups']) == set(judge_v2.GROUP_MAX)

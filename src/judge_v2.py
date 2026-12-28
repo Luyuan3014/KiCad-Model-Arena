@@ -1,8 +1,11 @@
-"""Unified score_version=2 judges for all seven engineering tasks."""
+"""Unified score_version=3 judges for all seven engineering tasks."""
 from collections import Counter
 from pathlib import Path
 import json, math, re, subprocess, sys
 import judge
+import engineering
+
+SCORE_VERSION = 3
 
 SCOPE_NOTE = '仅验证指定电路的网表连接与逻辑推演，未进行 SPICE 仿真或实物验证'
 REFS20 = ['U1', 'U2', 'J1'] + [f'R{i}' for i in range(1, 8)] + [f'C{i}' for i in range(1, 6)] + [f'D{i}' for i in range(1, 6)]
@@ -949,11 +952,7 @@ def _pcb_power_ground_nets(func, fps, power_anchor='J1.1', ground_anchor='J1.2',
     n_vcc, n_gnd = pin_net.get(power_anchor), pin_net.get(ground_anchor)
 
     def pad_net(pin_key):
-        ref, pnum = pin_key.split('.', 1)
-        for pad in fps.get(ref, {}).get('pads', []):
-            if pad[0] == str(pnum):
-                return pad[3]
-        return ''
+        return engineering.anchor_net(fps, pin_key)
 
     def clean(name):
         return isinstance(name, str) and bool(name) and not name.startswith('unconnected-')
@@ -1129,17 +1128,15 @@ def _chaser_sch_checks(sch):
         flow = part_ok = disp_ok = False
         flow_note = part_note = disp_note = '原理图缺失或 20 个目标器件坐标不全'
     if sch:
-        w_ok = sch['wires'] >= 30 and sch['wlen'] >= 400 and sch['wires'] >= sch['labels'] and sch['nc'] >= 5
-        w_note = f"导线 {sch['wires']} 段/{sch['wlen']:.0f}mm（需≥30 段且≥400mm），标签 {sch['labels']}，NC {sch['nc']}（需≥5）"
         vis_cnt = sum(int(bool(syms.get(r, {}).get('ref_vis'))) + int(bool(syms.get(r, {}).get('val_vis')))
                       for r in REFS20)
         a_ok = have_pos and vis_cnt == 40 and sch['overlaps'] == 0
         a_note = f"目标位号/值可见 {vis_cnt}/40，跨器件文字估算重叠 {sch['overlaps']} 处（需 0）"
     else:
-        w_ok = a_ok = False
-        w_note = a_note = '原理图文件缺失或无法解析'
+        a_ok = False
+        a_note = '原理图文件缺失或无法解析'
     return dict(flow=(flow, flow_note), partition=(part_ok, part_note), display=(disp_ok, disp_note),
-                wires=(w_ok, w_note), annotations=(a_ok, a_note))
+                annotations=(a_ok, a_note))
 
 
 def _chaser_led_check(fps, pcb):
@@ -1182,16 +1179,99 @@ def _chaser_decap_check(fps, pcb):
     return ok, f'C3 电源盘→U1.8: {fmt(d3)}，C4 电源盘→U2.16: {fmt(d4)}（均需 ≤5.00mm）'
 
 
-def _chaser_silk_check(pcb, fps):
-    silk_items = pcb['silk_items'] if pcb else 0
-    has_plus = any('+' in t for t in (pcb['silk_texts'] if pcb else []))
-    ok = bool(pcb and all(r in fps for r in REFS20) and silk_items >= 20 and has_plus)
-    return ok, f"正面丝印对象 {silk_items} 个（需≥20），电源/极性“+”标识 {'有' if has_plus else '无'}"
+def _engineering_scores(ctx, add, gates, layout_ok, layout_note):
+    spec, fps, tree = ctx['spec'], ctx['fps'], ctx['pcb_tree']
+    ready = ctx['fp_nodes_exact'] and bool(ctx['edge'])
+    conflicts = engineering.connector_conflicts(tree, fps, ctx['edge']) if ready else []
+    if conflicts:
+        gates.append(dict(name='侧插接口朝向', ok=False, note='；'.join(conflicts)))
+    ground = engineering.anchor_net(fps, spec['ground_anchor'])
+    root = ctx['net_root'] if ctx['net_usable'] else None
+    distances = engineering.power_distances(fps, root, ground)
+    score = 4 if ready and layout_ok and not conflicts else 0
+    note = '；'.join([layout_note] + conflicts)
+    if distances:
+        score *= sum(max(0, min(1, (10-d)/5)) for _, d in distances)/len(distances)
+        note += '；供电引脚至最近同网对地电容（≤5 mm 满分，≥10 mm 零分）：' + '、'.join(
+            f'{pin} {d:.2f} mm' for pin, d in distances)
+    add('PCB 布局', '装配定位与电源电容', round(score, 1), 4, note)
+
+    pcb_tree, pcb, fp_count, n = tree, ctx['pcb'], ctx['fp_count'], ctx['n']
+    erc_info, drc_info, drc_err_items = ctx['erc_info'], ctx['drc_info'], ctx['drc_err_items']
+    open_n, par_n, erc_n = ctx['open_n'], ctx['par_n'], ctx['erc_n']
+    sch_ok, net_usable, fp_nodes_exact = ctx['sch_ok'], ctx['net_usable'], ctx['fp_nodes_exact']
+    widths, tracks_ok, min_w = ctx['widths'], ctx['tracks_ok'], ctx['min_w']
+    courtyard_errs = [it for it in drc_err_items if it['type'] in COURTYARD_TYPES]
+    add('PCB 布局', '装配边界', 2 if (drc_info['ok'] and fp_nodes_exact and not courtyard_errs) else 0, 2,
+        f"装配/courtyard 类 DRC 错误 {len(courtyard_errs)} 项（需 0）" if drc_info['ok']
+        else 'DRC 报告缺失/无效，无法核实装配边界')
+
+    power_width = spec.get('power_width', 0.0)
+    power_nets = _power_net_names(spec, fps, pcb_tree) if pcb and power_width else set()
+    power_ok = (not power_width) or all(w >= power_width - 1e-6 for w, ids, _st, _en in _pcb_segments(pcb_tree) if ids & power_nets)
+    zones = len(judge._kids(pcb_tree, 'zone')) if pcb_tree else 0
+    no_zones_ok = (not spec.get('no_zones')) or zones == 0
+    add('PCB 布线', '布通', 2 if (drc_info['ok'] and tracks_ok and fp_nodes_exact and open_n == 0) else 0, 2,
+        f"未连接 {open_n if open_n is not None else '—'}（需 0 且实有走线），走线 {len(widths)} 段，封装 {fp_count}/{n}")
+    tw_errs = [it for it in drc_err_items if it['type'] in TRACK_WIDTH_DRC_TYPES]
+    add('PCB 布线', '线宽', 2 if (tracks_ok and min_w >= 0.25 - 1e-6 and not tw_errs
+                                  and power_ok and no_zones_ok) else 0, 2,
+        f'最小线宽 {min_w:.2f}mm（需 ≥0.25mm），走线 {len(widths)} 段，'
+        f'功率网线宽 ≥{power_width or 0.25}mm={_yn(power_ok)}，zone={zones}，track_width DRC 错误 {len(tw_errs)} 项')
+    sc_items = [it for it in drc_err_items if it['type'] in SHORT_CROSS_TYPES]
+    n_short = sum(1 for it in sc_items if it['type'] == 'shorting_items')
+    n_cross = sum(1 for it in sc_items if it['type'] == 'tracks_crossing')
+    add('PCB 布线', '无异网交叉及短路', 2 if (drc_info['ok'] and tracks_ok and fp_nodes_exact and not sc_items) else 0, 2,
+        f'短路错误 {n_short}、交叉错误 {n_cross} 项（均需 0）' if drc_info['ok'] else 'DRC 报告缺失/无效，无法核实交叉短路')
+
+    extra79 = []
+    if spec.get('isolation'):
+        iso = _relay_isolation(pcb_tree, spec, fps) if pcb_tree else dict(min_gap=None, zones=0)
+        gap = iso['min_gap']
+        isolation_ok = bool(pcb_tree and fp_nodes_exact and iso['zones'] == 0
+                            and gap is not None and gap >= 2.0 - 1e-6)
+        add('PCB 布线', '隔离间距', 4 if isolation_ok else 0, 4,
+            f"触点侧与非触点侧铜边缘最小间距 {gap:.2f} mm（需 ≥2.00），zone {iso['zones']} 个（需 0）"
+            if gap is not None else f'焊盘/铜几何不足，zone {iso["zones"]} 个（需 ≥2.00 mm 且 zone=0）')
+        gates.append(dict(name='触点隔离与无铺铜', ok=isolation_ok,
+                          note='触点隔离间距 ≥2.0 mm 且 zone=0' if isolation_ok else '触点隔离间距不足 2.0 mm 或存在铺铜'))
+        if gap is not None and gap < 2.0 - 1e-6:
+            extra79.append(('确认触点隔离间距不足', f'触点侧与非触点侧最小铜间距 {gap:.2f} mm < 2.00 mm'))
+    else:
+        ce_items = [it for it in drc_err_items if it['type'] in CLEAR_EDGE_TYPES]
+        add('PCB 布线', '间距与板边', 4 if (drc_info['ok'] and tracks_ok and fp_nodes_exact and not ce_items) else 0, 4,
+            f'间距与板边类错误 {len(ce_items)} 项（需 0）' if drc_info['ok'] else 'DRC 报告缺失/无效，无法核间距板边')
+
+    net_parts = len(ctx['all_bom']) if ctx['net_ok'] else 0
+    add('工程验证', 'ERC', 4 if (erc_info['ok'] and erc_n == 0 and sch_ok and net_usable and net_parts == n) else 0, 4,
+        f"ERC 非警告错误 {erc_n if erc_n is not None else '—'}（需 0），网表器件 {net_parts}/{n}")
+    add('工程验证', '图板一致', 4 if (drc_info['ok'] and par_n == 0 and fp_nodes_exact and sch_ok and net_usable) else 0, 4,
+        f"图板一致性差异 {par_n if par_n is not None else '—'}（需 0），封装 {fp_count}/{n}")
+    other_errs = [it for it in drc_err_items if it['type'] not in spec['owned_drc_types']]
+    add('工程验证', 'DRC 其余检查', 4 if (drc_info['ok'] and fp_nodes_exact and not other_errs) else 0, 4,
+        f'布线/布局已覆盖类型之外的 DRC 非警告错误 {len(other_errs)} 项（需 0）' if drc_info['ok']
+        else 'DRC 报告缺失/无效，本项不计分')
+
+    usable = ready and tracks_ok and drc_info['ok'] and open_n == 0
+    score, note = (engineering.routing(tree, fps, ground, _node_net_name, root) if usable else
+                   (0, '需封装齐全、实有走线、DRC 可读且未连接为零'))
+    add('PCB 布线', '走线效率与回流', score, 5, note)
+    power = engineering.anchor_net(fps, spec['power_anchor'])
+    score, note = engineering.silk(ctx['pcb'], power)
+    add('工程验证', '丝印与极性', round(score, 1) if ready else 0, 3, note)
+    return extra79 + [('侧插接口朝向与板边冲突', msg) for msg in conflicts]
+
+
+def _wire_quality(sch):
+    if not sch or not sch['wlen']:
+        return 0, '缺少有效导线'
+    ratio = sch['diagonal']/sch['wlen']
+    return round(3*(1-ratio), 1), f'非正交导线占总长 {ratio:.1%}，按正交长度占比计分'
 
 
 def _prepare_evidence(spec, folder, review, state=None, project=None, starter_dir=None,
                       starter_review=None, reference_path=None):
-    """Shared V2 entry evidence: version, source freshness, duplicate components, rules and DRC."""
+    """Shared V3 entry evidence: version, source freshness, duplicate components, rules and DRC."""
     task_id = spec['task_id']
     project = project or spec['project']
     if project != spec['project']:
@@ -1201,8 +1281,8 @@ def _prepare_evidence(spec, folder, review, state=None, project=None, starter_di
             raise ValueError('题目与裁判不匹配')
         if 'task_version' in state and state['task_version'] != spec['task_version']:
             raise ValueError('题目版本与裁判不匹配')
-        if 'score_version' in state and not (type(state['score_version']) is int and state['score_version'] == 2):
-            raise ValueError('仅接受 score_version=2')
+        if 'score_version' in state and not (type(state['score_version']) is int and state['score_version'] == SCORE_VERSION):
+            raise ValueError(f'仅接受 score_version={SCORE_VERSION}')
     folder, review = Path(folder), Path(review)
     starter_dir = Path(starter_dir) if starter_dir is not None else spec['starter_dir']
     sch, sch_err = _parse_sch_source(folder / f'{project}.kicad_sch')
@@ -1267,7 +1347,7 @@ def _prepare_evidence(spec, folder, review, state=None, project=None, starter_di
 
 
 def _finalize_task_score(spec, ctx, items, hard_gates, extra79=(), extra_meta=None):
-    """Shared V2 finish: raw score, six groups, caps, final score, gates and audit status."""
+    """Shared V3 finish: raw score, six groups, caps, final score, gates and audit status."""
     raw_score = round(min(100.0, max(0.0, sum(it['got'] for it in items))), 1)
     groups_summary = {g: [round(sum(it['got'] for it in items if it['group'] == g), 1), mx]
                       for g, mx in GROUP_MAX.items()}
@@ -1291,7 +1371,7 @@ def _finalize_task_score(spec, ctx, items, hard_gates, extra79=(), extra_meta=No
                        scope_note=spec['scope_note'])
         scope = spec['scope_note']
     out = dict(
-        task_id=spec['task_id'], task_version=spec['task_version'], score_version=2,
+        task_id=spec['task_id'], task_version=spec['task_version'], score_version=SCORE_VERSION,
         score=judge._num_clean(final_score), raw_score=judge._num_clean(raw_score), score_detail=items,
         groups=groups_summary, score_caps=score_caps, applied_cap=applied_cap, capped=capped,
         passed=passed, passed_reasons=passed_reasons, hard_gates=hard_gates,
@@ -1308,25 +1388,24 @@ def _finalize_task_score(spec, ctx, items, hard_gates, extra79=(), extra_meta=No
 
 
 def score_v2(folder, review, state=None, project='Chase', starter_dir=None, starter_review=None, reference_path=None):
-    """Independent V2 six-group score for led-chaser using the shared evidence/finalization pipeline."""
+    """Independent V3 six-group score for led-chaser using the shared evidence/finalization pipeline."""
     ctx = _prepare_evidence(CHASER_SPEC, folder, review, state, project=project, starter_dir=starter_dir,
                             starter_review=starter_review, reference_path=reference_path)
-    sch, pcb_tree, pcb, fp_count = ctx['sch'], ctx['pcb_tree'], ctx['pcb'], ctx['fp_count']
+    sch, pcb, fp_count = ctx['sch'], ctx['pcb'], ctx['fp_count']
     net_root, net_check, net_ok, net_usable = ctx['net_root'], ctx['net_check'], ctx['net_ok'], ctx['net_usable']
     erc_info, drc_info = ctx['erc_info'], ctx['drc_info']
     syms, fps = ctx['syms'], ctx['fps']
     sch_ok_20, fp_nodes_exact = ctx['sch_ok'], ctx['fp_nodes_exact']
-    widths, tracks_ok, min_w = ctx['widths'], ctx['tracks_ok'], ctx['min_w']
+    tracks_ok, min_w = ctx['tracks_ok'], ctx['min_w']
     evidence_complete, evidence_issues = ctx['evidence_complete'], ctx['evidence_issues']
     func, rule_map, net_bom = ctx['func'], ctx['rule_map'], ctx['net_bom']
     rule_check = ctx['rule_check']
-    drc_err_items, open_n, par_n, erc_n = (ctx['drc_err_items'], ctx['open_n'], ctx['par_n'], ctx['erc_n'])
+    open_n, par_n = ctx['open_n'], ctx['par_n']
     edge = ctx['edge']
 
     sch_checks = _chaser_sch_checks(sch)
     led_ok, led_note = _chaser_led_check(fps, pcb)
     decap_ok, decap_note = _chaser_decap_check(fps, pcb)
-    silk_ok, silk_note = _chaser_silk_check(pcb, fps)
 
     items = []
 
@@ -1370,10 +1449,12 @@ def score_v2(folder, review, state=None, project='Chase', starter_dir=None, star
         add('元件与封装', ref, 0.5 if part_ok else 0, 0.5, note)
 
     for key, name in (('flow', '信号流向'), ('partition', '功能分区'), ('display', '五路显示'),
-                      ('wires', '导线与连接点'), ('annotations', '标注清晰')):
+                      ('annotations', '标注清晰')):
         ok, note = sch_checks[key]
         add('原理图可读性', name, 3 if ok else 0, 3, f'{note}（{GEOMETRY_NOTE}）')
 
+    wire_score, wire_note = _wire_quality(sch)
+    add('原理图可读性', '导线与连接', wire_score, 3, wire_note)
     box_ok = j1_ok = False
     box_note = '板框或 PCB 源文件缺失'
     if edge:
@@ -1393,38 +1474,8 @@ def score_v2(folder, review, state=None, project='Chase', starter_dir=None, star
     add('PCB 布局', '板框与排针', 3 if (box_ok and j1_ok) else 0, 3, box_note)
     add('PCB 布局', '正面安装', 2 if (fp_nodes_exact and front_cnt == 20) else 0, 2,
         f'F.Cu 正面封装 {front_cnt}/20（需全部 20 个目标封装且正面安装）')
-    add('PCB 布局', '去耦', 4 if decap_ok else 0, 4, decap_note)
-
-    courtyard_errs = [it for it in drc_err_items if it['type'] in COURTYARD_TYPES]
-    add('PCB 布局', '装配边界', 2 if (drc_info['ok'] and fp_nodes_exact and not courtyard_errs) else 0, 2,
-        f"装配/courtyard 类 DRC 错误 {len(courtyard_errs)} 项（需 0；归属布局项，不在工程验证重复扣）" if drc_info['ok'] else 'DRC 报告缺失/无效，无法核实装配边界')
-
-    add('PCB 布线', '布通', 4 if (drc_info['ok'] and tracks_ok and fp_nodes_exact and open_n == 0) else 0, 4,
-        f"未连接 {open_n if open_n is not None else '—'}（需 0 且实有走线），走线 {len(widths)} 段，封装 {fp_count}/20")
-    tw_errs = [it for it in drc_err_items if it['type'] in TRACK_WIDTH_DRC_TYPES]
-    add('PCB 布线', '线宽', 2 if (tracks_ok and min_w >= 0.25 - 1e-6 and not tw_errs) else 0, 2,
-        f'最小线宽 {min_w:.2f}mm（需 ≥0.25mm），走线 {len(widths)} 段，track_width DRC 错误 {len(tw_errs)} 项'
-        + ('' if tracks_ok else '（无实有走线不得分）'))
-    sc_items = [it for it in drc_err_items if it['type'] in SHORT_CROSS_TYPES]
-    n_short = sum(1 for it in sc_items if it['type'] == 'shorting_items')
-    n_cross = sum(1 for it in sc_items if it['type'] == 'tracks_crossing')
-    add('PCB 布线', '无异网交叉及短路', 5 if (drc_info['ok'] and tracks_ok and fp_nodes_exact and not sc_items) else 0, 5,
-        f'短路错误 {n_short}、交叉错误 {n_cross} 项（均需 0）' if drc_info['ok'] else 'DRC 报告缺失/无效，无法核实交叉短路')
-    ce_items = [it for it in drc_err_items if it['type'] in CLEAR_EDGE_TYPES]
-    add('PCB 布线', '间距与板边', 4 if (drc_info['ok'] and tracks_ok and fp_nodes_exact and not ce_items) else 0, 4,
-        f'间距与板边类错误 {len(ce_items)} 项（需 0）' if drc_info['ok'] else 'DRC 报告缺失/无效，无法核间距板边')
-
-    add('工程验证', 'ERC', 4 if (erc_info['ok'] and erc_n == 0 and sch_ok_20 and net_usable) else 0, 4,
-        f"ERC 非警告错误 {erc_n if erc_n is not None else '—'}（需 0），原理图目标器件齐全={_yn(sch_ok_20)}")
-    add('工程验证', '图板一致', 4 if (drc_info['ok'] and par_n == 0 and fp_nodes_exact and sch_ok_20 and net_usable) else 0, 4,
-        f"图板一致性差异 {par_n if par_n is not None else '—'}（需 0），封装 {fp_count}/20")
-    other_errs = [it for it in drc_err_items if it['type'] not in OWNED_DRC_TYPES]
-    add('工程验证', 'DRC 其余检查', 4 if (drc_info['ok'] and fp_nodes_exact and not other_errs) else 0, 4,
-        (f'布线/布局已覆盖类型之外的 DRC 非警告错误 {len(other_errs)} 项（需 0，不重复扣布线/布局项）'
-         if drc_info['ok'] else 'DRC 报告缺失/无效，本项不计分'))
-    add('工程验证', '丝印与极性', 3 if (fp_nodes_exact and silk_ok) else 0, 3, silk_note)
-
     hard_gates = []
+    extra79 = _engineering_scores(ctx, add, hard_gates, decap_ok, decap_note)
 
     def gate(name, ok, pass_note, fail_note):
         hard_gates.append(dict(name=name, ok=bool(ok), note=pass_note if ok else fail_note))
@@ -1466,7 +1517,7 @@ def score_v2(folder, review, state=None, project='Chase', starter_dir=None, star
     gate('去耦距离几何约束', decap_ok, '去耦距离达标', '去耦距离超限：' + decap_note)
     gate('线宽几何约束', tracks_ok and min_w >= 0.25 - 1e-6, '线宽均 ≥0.25mm', f'最小线宽 {min_w:.2f}mm（需 ≥0.25mm）或无实有走线')
     gate('无规则降级或新增豁免', ctx['rule_check']['status'] == 'ok', ctx['rule_check']['note'], ctx['rule_check']['note'])
-    return _finalize_task_score(CHASER_SPEC, ctx, items, hard_gates)
+    return _finalize_task_score(CHASER_SPEC, ctx, items, hard_gates, extra79=extra79)
 
 
 def _resistance(value):
@@ -2092,12 +2143,12 @@ def _rule_note(rule):
 
 def _score_task(task_id, folder, review, state=None, project=None, starter_dir=None,
                 starter_review=None, reference_path=None):
-    """Unified V2 six-group scorer for the six non-chaser tasks using the shared pipeline."""
+    """Unified V3 six-group scorer for the six non-chaser tasks using the shared pipeline."""
     spec = TASK_SPECS[task_id]
     ctx = _prepare_evidence(spec, folder, review, state, project=project, starter_dir=starter_dir,
                             starter_review=starter_review, reference_path=reference_path)
     folder, review = ctx['folder'], ctx['review']
-    sch, pcb_tree, pcb, fp_count = ctx['sch'], ctx['pcb_tree'], ctx['pcb'], ctx['fp_count']
+    sch, pcb, fp_count = ctx['sch'], ctx['pcb'], ctx['fp_count']
     net_root, net_ok, net_usable = ctx['net_root'], ctx['net_ok'], ctx['net_usable']
     erc_info, drc_info = ctx['erc_info'], ctx['drc_info']
     refs, n, syms, fps = ctx['refs'], ctx['n'], ctx['syms'], ctx['fps']
@@ -2105,8 +2156,8 @@ def _score_task(task_id, folder, review, state=None, project=None, starter_dir=N
     evidence_complete, evidence_issues = ctx['evidence_complete'], ctx['evidence_issues']
     func, rule_map, net_bom = ctx['func'], ctx['rule_map'], ctx['net_bom']
     rule_check = ctx['rule_check']
-    all_bom, widths, tracks_ok, min_w = ctx['all_bom'], ctx['widths'], ctx['tracks_ok'], ctx['min_w']
-    drc_err_items, open_n, par_n, erc_n = (ctx['drc_err_items'], ctx['open_n'], ctx['par_n'], ctx['erc_n'])
+    widths, tracks_ok = ctx['widths'], ctx['tracks_ok']
+    open_n, par_n = ctx['open_n'], ctx['par_n']
     net_part_ok = {ref: bool(net_usable and ref in net_bom
                              and _part_ok(spec, ref, net_bom[ref][0], net_bom[ref][1])) for ref in refs}
 
@@ -2151,10 +2202,8 @@ def _score_task(task_id, folder, review, state=None, project=None, starter_dir=N
     sch_sp = have_pos and _min_dist_ok(pos_map.values(), 8)
     add('原理图可读性', '间距与分区', 3 if sch_sp else 0, 3,
         (f'全部 {n} 件在位且原点两两间距 ≥8 mm' if sch_sp else '器件缺失或原理图间距不足 8 mm') + f'（{GEOMETRY_NOTE}）')
-    w_ok = bool(sch and sch['wires'] >= spec['min_wires'] and sch['wlen'] >= spec['min_wlen'])
-    add('原理图可读性', '导线与连接', 3 if w_ok else 0, 3,
-        (f"导线 {sch['wires']} 段、总长 {sch['wlen']:.0f} mm" if sch else '原理图缺失') +
-        f"（需 ≥{spec['min_wires']} 段、≥{spec['min_wlen']} mm）")
+    wire_score, wire_note = _wire_quality(sch)
+    add('原理图可读性', '导线与连接', wire_score, 3, wire_note)
     vis_ok = (have_pos and all(syms[r]['ref_vis'] and syms[r]['val_vis'] for r in refs)
               and bool(sch) and sch['overlaps'] == 0)
     add('原理图可读性', '标注清晰', 3 if vis_ok else 0, 3,
@@ -2167,7 +2216,7 @@ def _score_task(task_id, folder, review, state=None, project=None, starter_dir=N
     board_ok = bool(pcb and _board_ok(edge, spec))
     front_ok = bool(pcb and edge and fp_nodes_exact and all(
         fps[r]['layer'] == 'F.Cu' and _inside(fps[r]['pos'], edge) for r in refs))
-    inside_ok = bool(pcb and edge and len(fps) == n and all(_inside(fps[r]['pos'], edge) for r in refs))
+    inside_ok = bool(pcb and edge and fp_nodes_exact and all(_inside(fps[r]['pos'], edge) for r in refs))
     pcb_pos = {r: fps[r]['pos'] for r in refs if r in fps}
     flow_pcb = len(pcb_pos) == n and _flow_ok(spec, pcb_pos)
     spacing_ok = len(pcb_pos) == n and _min_dist_ok(pcb_pos.values(), 5)
@@ -2181,67 +2230,9 @@ def _score_task(task_id, folder, review, state=None, project=None, starter_dir=N
         f"接口 {','.join(interface_refs)} 在位={_yn(interfaces_ok)}")
     add('PCB 布局', '正面安装', 2 if front_ok else 0, 2,
         f'全部 {n} 个目标封装正面且在板框内={"是" if front_ok else "否"}')
-    add('PCB 布局', '布局间距', 4 if (inside_ok and spacing_ok) else 0, 4,
-        f"板内={_yn(inside_ok)}，原点两两间距 ≥5 mm={_yn(spacing_ok)}")
-
-    courtyard_errs = [it for it in drc_err_items if it['type'] in COURTYARD_TYPES]
-    add('PCB 布局', '装配边界', 2 if (drc_info['ok'] and fp_nodes_exact and not courtyard_errs) else 0, 2,
-        f"装配/courtyard 类 DRC 错误 {len(courtyard_errs)} 项（需 0）" if drc_info['ok']
-        else 'DRC 报告缺失/无效，无法核实装配边界')
-
-    segments = _pcb_segments(pcb_tree) if pcb_tree else []
-    min_tracks_ok = len(widths) >= spec['min_tracks']
-    power_nets = _power_net_names(spec, fps, pcb_tree) if pcb else set()
-    power_width = spec.get('power_width', 0.0)
-    power_ok = (not power_width) or all(w >= power_width - 1e-6 for w, ids, _st, _en in segments if ids & power_nets)
-    zones = len(judge._kids(pcb_tree, 'zone')) if pcb_tree else 0
-    no_zones_ok = (not spec.get('no_zones')) or zones == 0
-    add('PCB 布线', '布通', 4 if (drc_info['ok'] and tracks_ok and fp_nodes_exact and open_n == 0) else 0, 4,
-        f"未连接 {open_n if open_n is not None else '—'}（需 0 且实有走线），走线 {len(widths)} 段，封装 {fp_count}/{n}")
-    tw_errs = [it for it in drc_err_items if it['type'] in TRACK_WIDTH_DRC_TYPES]
-    add('PCB 布线', '线宽', 2 if (tracks_ok and min_w >= 0.25 - 1e-6 and not tw_errs and min_tracks_ok
-                                  and power_ok and no_zones_ok) else 0, 2,
-        f'最小线宽 {min_w:.2f}mm（需 ≥0.25mm），走线 {len(widths)} 段（需 ≥{spec["min_tracks"]}），'
-        f'功率网线宽 ≥{power_width or 0.25}mm={_yn(power_ok)}，zone={zones}，track_width DRC 错误 {len(tw_errs)} 项')
-    sc_items = [it for it in drc_err_items if it['type'] in SHORT_CROSS_TYPES]
-    n_short = sum(1 for it in sc_items if it['type'] == 'shorting_items')
-    n_cross = sum(1 for it in sc_items if it['type'] == 'tracks_crossing')
-    add('PCB 布线', '无异网交叉及短路', 5 if (drc_info['ok'] and tracks_ok and fp_nodes_exact and not sc_items) else 0, 5,
-        f'短路错误 {n_short}、交叉错误 {n_cross} 项（均需 0）' if drc_info['ok'] else 'DRC 报告缺失/无效，无法核实交叉短路')
-
-    extra79 = []
-    isolation_ok = False
-    if spec.get('isolation'):
-        iso = _relay_isolation(pcb_tree, spec, fps) if pcb_tree else dict(min_gap=None, zones=0)
-        gap = iso['min_gap']
-        isolation_ok = bool(pcb_tree and fp_nodes_exact and iso['zones'] == 0
-                            and gap is not None and gap >= 2.0 - 1e-6)
-        add('PCB 布线', '隔离间距', 4 if isolation_ok else 0, 4,
-            f"触点侧与非触点侧铜边缘最小间距 {gap:.2f} mm（需 ≥2.00），zone {iso['zones']} 个（需 0）"
-            if gap is not None else f'焊盘/铜几何不足，zone {iso["zones"]} 个（需 ≥2.00 mm 且 zone=0）')
-        if gap is not None and gap < 2.0 - 1e-6:
-            extra79.append(('确认触点隔离间距不足', f'触点侧与非触点侧最小铜间距 {gap:.2f} mm < 2.00 mm'))
-    else:
-        ce_items = [it for it in drc_err_items if it['type'] in CLEAR_EDGE_TYPES]
-        add('PCB 布线', '间距与板边', 4 if (drc_info['ok'] and tracks_ok and fp_nodes_exact and not ce_items) else 0, 4,
-            f'间距与板边类错误 {len(ce_items)} 项（需 0）' if drc_info['ok'] else 'DRC 报告缺失/无效，无法核间距板边')
-
-    net_parts = len(all_bom) if net_ok else 0
-    add('工程验证', 'ERC', 4 if (erc_info['ok'] and erc_n == 0 and sch_ok and net_usable and net_parts == n) else 0, 4,
-        f"ERC 非警告错误 {erc_n if erc_n is not None else '—'}（需 0），网表器件 {net_parts}/{n}")
-    add('工程验证', '图板一致', 4 if (drc_info['ok'] and par_n == 0 and fp_nodes_exact and sch_ok and net_usable) else 0, 4,
-        f"图板一致性差异 {par_n if par_n is not None else '—'}（需 0），封装 {fp_count}/{n}")
-    other_errs = [it for it in drc_err_items if it['type'] not in spec['owned_drc_types']]
-    add('工程验证', 'DRC 其余检查', 4 if (drc_info['ok'] and fp_nodes_exact and not other_errs) else 0, 4,
-        f'布线/布局已覆盖类型之外的 DRC 非警告错误 {len(other_errs)} 项（需 0）' if drc_info['ok']
-        else 'DRC 报告缺失/无效，本项不计分')
-    silk_items = pcb['silk_items'] if pcb else 0
-    has_plus = any('+' in t for t in (pcb['silk_texts'] if pcb else []))
-    silk_ok = bool(pcb and fp_nodes_exact and silk_items >= spec['min_silk'] and has_plus)
-    add('工程验证', '丝印与极性', 3 if silk_ok else 0, 3,
-        f"正面丝印 {silk_items} 个（需 ≥{spec['min_silk']}），电源/极性“+”标识 {'有' if has_plus else '无'}")
-
     hard_gates = []
+    extra79 = _engineering_scores(ctx, add, hard_gates, inside_ok and spacing_ok,
+                                  f'板内={_yn(inside_ok)}，原点间距 ≥5 mm={_yn(spacing_ok)}')
 
     def gate(name, ok, pass_note, fail_note):
         hard_gates.append(dict(name=name, ok=bool(ok), note=pass_note if ok else fail_note))
@@ -2279,9 +2270,6 @@ def _score_task(task_id, folder, review, state=None, project=None, starter_dir=N
          f"x 流向={_yn(flow_pcb)}，≥5 mm 间距={_yn(spacing_ok)}")
     gate('关键定位约束', key_ok, '题面关键器件定位达标', key_note)
     gate('实有走线', tracks_ok, f'存在实有走线 {len(widths)} 段', 'PCB 无可解析走线段')
-    if spec.get('isolation'):
-        gate('触点隔离与无铺铜', isolation_ok, '触点隔离间距 ≥2.0 mm 且 zone=0',
-             '触点隔离间距不足 2.0 mm 或 PCB 存在 zone 铺铜')
     gate('无规则降级或新增豁免', rule_check['status'] == 'ok', rule_check['note'], rule_check['note'])
 
     sim = dict(state.get('simulation')) if isinstance(state, dict) and isinstance(state.get('simulation'), dict) else {}
@@ -2310,7 +2298,7 @@ def _swap_groups(groups, mapping):
 
 
 def _make_spec(task_id, project, task_version, starter, values, nonpolar, topology_groups, net_names,
-               flow, board, min_wires, min_wlen, min_tracks, min_silk, **kw):
+               flow, board, **kw):
     pins_by_ref = kw.pop('pins_by_ref', None)
     if pins_by_ref is None:
         pins_by_ref = {ref: tuple(str(i) for i in range(1, {'U1': 8, 'U2': 16}.get(ref, 2) + 1))
@@ -2330,8 +2318,7 @@ def _make_spec(task_id, project, task_version, starter, values, nonpolar, topolo
         topology_groups=topo_groups, topologies=topologies, net_count=len(topo_groups[0]),
         net_names=tuple(net_names), pins_by_ref={k: tuple(v) for k, v in pins_by_ref.items()},
         nc_pins=nc_pins, all_pins=all_pins, pins=expected_pins,
-        flow=tuple(flow), board=tuple(board), min_wires=min_wires, min_wlen=min_wlen,
-        min_tracks=min_tracks, min_silk=min_silk, owned_drc_types=frozenset(owned),
+        flow=tuple(flow), board=tuple(board), owned_drc_types=frozenset(owned),
         scope_note=scope, interface_refs=('J1',),
         custom_rules=(), custom_rule_meta=(), functional_score_rules=(),
         power_anchor='J1.1', ground_anchor='J1.2', power_pins=None, ground_pins=None,
@@ -2409,7 +2396,7 @@ CHASER_SPEC = _make_spec(
     'led-chaser', 'Chase', 1, 'Starter', CHASER_VALUES, CHASER_NONPOLAR, [CHASER_NETS],
     ['+5V', 'GND', '放电节点', '定时节点', '控制端', '时钟', '复位',
      'Q0-D1', 'D1 阳极', 'Q1-D2', 'D2 阳极', 'Q2-D3', 'D3 阳极', 'Q3-D4', 'D4 阳极', 'Q4-D5', 'D5 阳极'],
-    ('U1', 'U2', 'D1'), (100, 80, 60, 38, 1), 30, 400, 20, 20,
+    ('U1', 'U2', 'D1'), (100, 80, 60, 38, 1),
     pins_by_ref={ref: tuple(str(i) for i in range(1, {'U1': 8, 'U2': 16}.get(ref, 2) + 1)) for ref in REFS20},
     nc_pins=CHASER_NC, footprint_fn=_chaser_footprint_ok, scope_note=SCOPE_NOTE,
 )
@@ -2419,7 +2406,7 @@ LED_INDICATOR_SPEC = _make_spec(
     'led-indicator', 'Indicator', 1, 'led-indicator/Starter',
     {'J1': 'POWER', 'R1': '1k', 'D1': 'RED'}, ('R1',),
     [['J1.1 R1', 'R1 D1.2', 'D1.1 J1.2']], ['+5V→R1', 'R1→D1 阳极', 'D1 阴极→GND'],
-    ('J1', 'R1', 'D1'), (100, 80, 60, 38, 1), 3, 30, 3, 4,
+    ('J1', 'R1', 'D1'), (100, 80, 60, 38, 1),
     footprint_patterns=_LED_FP, custom_rules=(_led_polarity_rule,),
     custom_rule_meta=(('led_polarity', 'LED 与接口极性/串联位置', 'J1/D1 极性正确且 R1 串联', '极性错误会使 LED 不亮', 'polarity', True),),
     functional_score_rules=(('led_polarity', 10, 'LED 极性与串联位置'),),
@@ -2428,7 +2415,7 @@ REPAIR_LED_SPEC = _make_spec(
     'repair-led', 'Indicator', 1, 'repair-led/Starter',
     {'J1': 'POWER', 'R1': '1k', 'D1': 'RED'}, ('R1',),
     [['J1.1 R1', 'R1 D1.2', 'D1.1 J1.2']], ['+5V→R1', 'R1→D1 阳极', 'D1 阴极→GND'],
-    ('J1', 'R1', 'D1'), (100, 80, 60, 38, 1), 3, 30, 3, 4,
+    ('J1', 'R1', 'D1'), (100, 80, 60, 38, 1),
     footprint_patterns=_LED_FP, value_rules={'R1': lambda v: v == '1k'},
     custom_rules=(_led_polarity_rule, _repair_resistor_rule),
     custom_rule_meta=(
@@ -2441,7 +2428,7 @@ OPEN_LED_SPEC = _make_spec(
     {'J1': 'POWER', 'R1': '选择值', 'D1': 'RED'}, ('R1',),
     [['J1.1 R1', 'R1 D1.2', 'D1.1 J1.2'], ['J1.1 D1.2', 'D1.1 R1', 'J1.2 R1']],
     ['+5V→R1', 'R1→D1 阳极', 'D1 阴极→GND'],
-    ('J1', 'R1', 'D1'), (100, 80, 60, 38, 1), 3, 30, 3, 4,
+    ('J1', 'R1', 'D1'), (100, 80, 60, 38, 1),
     footprint_patterns={
         'J1': r'^Connector_PinHeader_2\.54mm:PinHeader_1x02_P2\.54mm_Vertical$',
         'R1': r'^Resistor_SMD:R_(?:0603_1608|0805_2012|1206_3216)Metric$',
@@ -2465,7 +2452,7 @@ TIMER_LED_SPEC = _make_spec(
     [['J1.1 U1.4 U1.8 R1 C3', 'J1.2 U1.1 C1.2 C2 C3 D1.1', 'U1.7 R1 R2',
       'U1.2 U1.6 R2 C1.1', 'U1.5 C2', 'U1.3 R3', 'D1.2 R3']],
     ['+5V 供电', 'GND 地轨', '放电节点', '定时节点', '控制端', '输出驱动', 'LED 阳极'],
-    ('J1', 'U1', 'D1'), (100, 80, 60, 38, 1), 10, 80, 12, 10,
+    ('J1', 'U1', 'D1'), (100, 80, 60, 38, 1),
     footprint_patterns={'U1': r'DIP-8(?!\d)', 'J1': r'PinHeader.*1x0?2', 'R1': r'0805', 'R2': r'0805',
                         'R3': r'0805', 'C1': r'D5(?:\.0)?mm', 'C2': r'0805', 'C3': r'0805',
                         'D1': r'LED.*3(?:\.0)?mm'},
@@ -2480,7 +2467,7 @@ USBC_SINK_SPEC = _make_spec(
     ('F1', 'R1', 'R2', 'R3', 'C1', 'C2'),
     [_USB_GROUPS, _swap_groups(_USB_GROUPS, _USB_ESD)],
     ['VBUS_RAW', 'GND', 'CC1', 'CC2', 'USB_D+', 'USB_D-', '+5V', '+3V3', 'LED_A'],
-    ('J1', 'U2', 'U1', 'J2'), (100, 80, 55, 35, 1), 14, 100, 18, 12,
+    ('J1', 'U2', 'U1', 'J2'), (100, 80, 55, 35, 1),
     pins_by_ref=_USB_PINS, nc_pins=('J1.A8', 'J1.B8'),
     footprint_rules=dict(_USB_FOOTPRINTS),
     value_rules={'R1': _ohms_window(5049, 5151), 'R2': _ohms_window(5049, 5151), 'R3': _ohms_window(990, 1010)},
@@ -2503,7 +2490,7 @@ RELAY_DRIVER_SPEC = _make_spec(
     ('R1', 'R2', 'R3', 'C1'),
     [_RELAY_GROUPS, _swap_groups(_RELAY_GROUPS, _RELAY_COIL)],
     ['+12V', 'GND', 'CTRL', 'BASE', 'COLLECTOR', 'LED_A', 'COM', 'NO', 'NC'],
-    ('J2', 'Q1', 'K1', 'J3'), (100, 80, 60, 40, 1), 14, 90, 20, 14,
+    ('J2', 'Q1', 'K1', 'J3'), (100, 80, 60, 40, 1),
     pins_by_ref=_RELAY_PINS, footprint_rules=dict(_RELAY_FOOTPRINTS),
     value_rules={'R1': _relay_r1_ok, 'R2': _ohms_window(9900, 10100), 'R3': _ohms_window(2178, 2222)},
     flow_fn=lambda pos: (pos.get('J1') and pos.get('J2') and pos.get('Q1') and pos.get('K1') and pos.get('J3')
@@ -2538,13 +2525,13 @@ TASK_SPECS = {
 
 
 class V2Judge:
-    """Four-method score_version=2 judge bound to one immutable task specification."""
+    """Four-method score_version=3 judge bound to one immutable task specification."""
 
     def __init__(self, spec):
         self.spec = spec
         self.task_id = spec['task_id']
         self.task_version = spec['task_version']
-        self.score_version = 2
+        self.score_version = SCORE_VERSION
 
     def _project(self, project):
         project = project or self.spec['project']
@@ -2559,8 +2546,8 @@ class V2Judge:
             raise ValueError('题目与裁判不匹配')
         if 'task_version' in state and state['task_version'] != self.task_version:
             raise ValueError('题目版本与裁判不匹配')
-        if 'score_version' in state and not (type(state['score_version']) is int and state['score_version'] == 2):
-            raise ValueError('仅接受 score_version=2')
+        if 'score_version' in state and not (type(state['score_version']) is int and state['score_version'] == SCORE_VERSION):
+            raise ValueError(f'仅接受 score_version={SCORE_VERSION}')
 
     def _check_fn(self):
         if self.task_id == 'led-chaser':
@@ -2582,7 +2569,7 @@ class V2Judge:
     def _apply_state(state, res):
         if not isinstance(state, dict):
             return
-        state.setdefault('score_version', res.get('score_version', 2))
+        state.setdefault('score_version', res['score_version'])
         state.setdefault('task_id', res.get('task_id'))
         state.setdefault('task_version', res.get('task_version'))
         keys = ('raw_score', 'score_caps', 'applied_cap', 'capped', 'functional_checks', 'passed',
@@ -2637,7 +2624,7 @@ class V2Judge:
             out['footprints'] = fp_n
         except Exception:
             out['footprints'] = 0
-        out.update(passed=res['passed'], score=res['score'], score_version=2, audit_status=res['audit_status'])
+        out.update(passed=res['passed'], score=res['score'], score_version=SCORE_VERSION, audit_status=res['audit_status'])
         if isinstance(state, dict):
             state.update(out)
             return state
@@ -2723,12 +2710,12 @@ JUDGE = JUDGE_CHASER
 
 def _cli():
     import argparse
-    parser = argparse.ArgumentParser(description='Offline read-only V2 scorer for a copied round directory.')
+    parser = argparse.ArgumentParser(description='Offline read-only V3 scorer for a copied round directory.')
     parser.add_argument('round_dir', help='Copied round directory containing A/ and B/ and *-review/')
     parser.add_argument('--task', default='led-chaser', choices=tuple(j.task_id for j in JUDGES.values()))
     parser.add_argument('--project', default=None)
     parser.add_argument('--starter-review', default=None, help='Optional baseline Starter KiCad export review dir')
-    parser.add_argument('--full', action='store_true', help='Print full V2 result dicts (including all functional rules)')
+    parser.add_argument('--full', action='store_true', help='Print full V3 result dicts (including all functional rules)')
     args = parser.parse_args()
     base = Path(args.round_dir)
     judge_obj = next(j for j in JUDGES.values() if j.task_id == args.task)

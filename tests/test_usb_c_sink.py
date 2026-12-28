@@ -15,17 +15,17 @@ assert tasks.DEFAULT_TASK_ID == 'led-chaser' and len(tasks.REGISTRY) == 7, len(t
 t = tasks.get_task('usb-c-sink')
 assert t is not None
 assert (t['project'], t['difficulty'], t['level'], t['limit'], t['parts'], t['nets']) == ('UsbSink', '困难', 'L4', 4500, 11, 9)
-assert t['version'] == 1 and t['task_version'] == 1 and t['score_version'] == 2
+assert t['version'] == 1 and t['task_version'] == 1 and t['score_version'] == 3
 assert t['judge_key'] == 'usb_c_sink_v2' and 'usb_c_sink_v1' not in tasks.JUDGES
 usbc = tasks.JUDGES['usb_c_sink_v2']
-assert t['judge'] is usbc and usbc is judge_v2.JUDGE_USB_C_SINK and usbc.score_version == 2
+assert t['judge'] is usbc and usbc is judge_v2.JUDGE_USB_C_SINK and usbc.score_version == 3
 assert usbc is not judge_v2.JUDGE_TIMER_LED and usbc is not judge_v2.JUDGE_RELAY_DRIVER
 for fn in ('preview', 'netlist', 'audit', 'score'):
     assert callable(getattr(usbc, fn)), fn
 assert usbc.spec['project'] == 'UsbSink'
 assert t['source']['meta'] == 'usb-c-sink/task.json'
 assert t['source']['brief'] == 'usb-c-sink/brief.txt' and t['source']['starter'] == 'usb-c-sink/Starter'
-assert arena.lane_judge({'task_id': 'usb-c-sink', 'task_version': 1, 'score_version': 2}) is usbc
+assert arena.lane_judge({'task_id': 'usb-c-sink', 'task_version': 1, 'score_version': 3}) is usbc
 assert arena.lane_judge({'task_id': 'usb-c-sink', 'task_version': 1, 'score_version': 1}) is None
 assert arena.lane_project({'task_id': 'usb-c-sink'}) == 'UsbSink'
 
@@ -57,7 +57,7 @@ brief = (ROOT/'task'/'usb-c-sink'/'brief.txt').read_text('utf-8')
 for token in ('UsbSink', 'usb-c-sink', '困难', 'L4', '75 分钟（4500 秒）', 'USB-C', 'USBLC6-2SC6', 'AMS1117-3.3',
               '5.1k', '500mA', '10u', '22u', '1k', 'GREEN', 'OUT', 'x(J1) < x(U2) < x(U1) < x(J2)',
               'VBUS_RAW', '+5V', '+3V3', 'LED_A', 'passed', 'A8', 'B8', 'no-connect', '0.25 mm', '0.5 mm',
-              '18', '12', '14', '100', '5049', '5151', '990', '1010', 'usb_c_sink_v2', 'V2 评分口径', '30'):
+              '走线效率与回流', '12', '100', '5049', '5151', '990', '1010', 'usb_c_sink_v2', 'V3 评分口径', '30'):
     assert token in brief, ('brief missing token', token)
 
 # Reference physical netlist (nonpolar pins are deliberately written per pin before swap tests).
@@ -256,7 +256,7 @@ def make_pcb_text(pos=None, layers=None, board=None, segs=None, silk='ok', j1_a1
     lines = ['(kicad_pcb (version 20261217)',
              f'(gr_rect (start {x0:g} {y0:g}) (end {x1:g} {y1:g}) (layer "Edge.Cuts"))']
     if silk == 'ok':
-        lines += ['(gr_text "+5V" (at 102 82) (layer "F.SilkS"))',
+        lines += ['(gr_text "+5V" (at 104 92) (layer "F.SilkS"))',
                   '(gr_text "+3V3" (at 142 82) (layer "F.SilkS"))']
     elif silk == 'no_plus':
         lines += ['(gr_text "5V" (at 102 82) (layer "F.SilkS"))',
@@ -513,8 +513,8 @@ with tempfile.TemporaryDirectory() as tmp:
         ev, sc_, det_ = pcb_case(name, **kw)
         assert ev['passed'] is False and group_sum(det_, 'PCB 布局') < 15, (name, sc_)
 
-    for name, segs in [('17-segments', DEFAULT_SEGS[:17]),
-                       ('thin-track', DEFAULT_SEGS[:-1] + [('CC1', 0.2)]),
+    assert item(pcb_case('17-segments', segs=DEFAULT_SEGS[:17])[2], '线宽')['got'] == 2
+    for name, segs in [('thin-track', DEFAULT_SEGS[:-1] + [('CC1', 0.2)]),
                        ('power-thin-vbus', DEFAULT_SEGS[:-1] + [('VBUS_RAW', 0.4)]),
                        ('power-thin-5v', DEFAULT_SEGS[:-1] + [('+5V', 0.4)]),
                        ('power-thin-gnd', DEFAULT_SEGS[:-1] + [('GND', 0.4)])]:
@@ -647,7 +647,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     f_w, r_w = make_task_case(tmp, 'usb-c-sink', 'usb-thin')
     p = f_w/'UsbSink.kicad_pcb'
-    p.write_text(p.read_text(encoding='utf-8').replace('(width 0.3)', '(width 0.24)'), encoding='utf-8')
+    p.write_text(p.read_text(encoding='utf-8').replace('(width 0.5)', '(width 0.24)'), encoding='utf-8')
     assert item(usbc.score(f_w, r_w, {})[1], '线宽')['got'] == 0
 
     f_s, r_s = make_task_case(tmp, 'usb-c-sink', 'usb-sch-flow')

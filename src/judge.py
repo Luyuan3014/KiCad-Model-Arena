@@ -240,13 +240,16 @@ def _sch_info(sch):
             boxes.append((pxy[0]-w/2,pxy[1]-h/2,pxy[0]+w/2,pxy[1]+h/2,uid))
     overlaps=sum(1 for i,a in enumerate(boxes) for b in boxes[i+1:]
                  if a[4]!=b[4] and min(a[2],b[2])-max(a[0],b[0])>0.2 and min(a[3],b[3])-max(a[1],b[1])>0.2)
-    wires=_kids(sch,'wire');wlen=0.0
+    wires=_kids(sch,'wire');wlen=0.0;diagonal=0.0
     for w in wires:
         pts=[_xy(xy) for xy in (_kid(w,'pts') or [])[1:]]
         pts=[p for p in pts if p]
-        wlen+=sum(math.hypot(b[0]-a[0],b[1]-a[1]) for a,b in zip(pts,pts[1:]))
+        for a,b in zip(pts,pts[1:]):
+            length=math.dist(a,b)
+            wlen+=length
+            if a[0]!=b[0] and a[1]!=b[1]:diagonal+=length
     labels=sum(len(_kids(sch,k)) for k in ('label','global_label','hierarchical_label'))
-    return dict(syms=syms,overlaps=overlaps,wires=len(wires),wlen=wlen,labels=labels,nc=len(_kids(sch,'no_connect')))
+    return dict(syms=syms,overlaps=overlaps,wires=len(wires),wlen=wlen,diagonal=diagonal,labels=labels,nc=len(_kids(sch,'no_connect')))
 
 def _pcb_info(pcb):
     fps={};widths=[];silk_items=0;silk_texts=[];marks=[];epts=[]

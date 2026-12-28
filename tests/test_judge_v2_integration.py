@@ -170,7 +170,7 @@ def model_pair():
     return (mA, eA), (mB, eB)
 
 
-def make_lane(model, mode='standard', sv_marker=2, effort=None):
+def make_lane(model, mode='standard', sv_marker=3, effort=None):
     eff = effort or (arena.OPTIONS[model]['default'] if model in arena.OPTIONS else 'high')
     d = dict(model=model, effort=eff, status='就绪', calls=0, events=[], seconds=0, sch=0, pcb=0,
              usage={}, score=None, score_detail=[], audit_status='pending', passed=False,
@@ -182,7 +182,7 @@ def make_lane(model, mode='standard', sv_marker=2, effort=None):
     return d
 
 
-def run_case(base, name, var_a, var_b, mode_a='standard', mode_b='standard', sv_a=2, sv_b=2,
+def run_case(base, name, var_a, var_b, mode_a='standard', mode_b='standard', sv_a=3, sv_b=3,
              fail_drc_sides=(), extra_patches=()):
     base = Path(base) / name
     trio_a, rev_a = var_a
@@ -209,36 +209,36 @@ assert _re.fullmatch(arena.RUN_ID, '20261226-100000-000001')
 assert arena.GROUP_MAX == judge_v2.GROUP_MAX and isinstance(arena.TERMINAL_STATUS, (set, tuple, frozenset, list))
 assert isinstance(arena.EXCEPTION_STATUS, (set, tuple, frozenset, list)) and isinstance(arena.SERIES_ABORT_STATUS, (set, tuple, frozenset, list))
 v_sm = dict(model='modA', effort='high', status='已交卷', score=80, passed=True, erc=0, drc=0, open=0, parity=0,
-            audit_status='complete', score_version=2, task_version=1, task_id='led-chaser')
+            audit_status='complete', score_version=3, task_version=1, task_id='led-chaser')
 v_sm2 = dict(v_sm, model='modB', score=70)
 oc_sm = arena.round_outcome([v_sm, v_sm2])
 assert oc_sm and oc_sm['outcome_version'] == arena.OUTCOME_VERSION == 2 and oc_sm['reason'] == 'higher_score', oc_sm
 
 # 1. Strict V2-only lane resolution matrix.
 t_chase = tasks.get_task('led-chaser')
-assert t_chase['version'] == 1 and t_chase['task_version'] == 1 and t_chase['score_version'] == 2
+assert t_chase['version'] == 1 and t_chase['task_version'] == 1 and t_chase['score_version'] == 3
 assert t_chase['judge_key'] == 'led_chaser_v2' and t_chase['judge'] is judge_v2.JUDGE
 for tid in ('led-indicator', 'timer-led', 'repair-led', 'open-led', 'usb-c-sink', 'relay-driver'):
     t = tasks.get_task(tid)
-    assert t['score_version'] == 2
-    assert arena.lane_judge({'task_id': tid, 'task_version': 1, 'score_version': 2}) is t['judge']
+    assert t['score_version'] == 3
+    assert arena.lane_judge({'task_id': tid, 'task_version': 1, 'score_version': 3}) is t['judge']
     assert arena.lane_judge({'task_id': tid, 'task_version': 1, 'score_version': 1}) is None
 
 assert arena.lane_judge({}) is None
 assert arena.lane_judge({'task_id': 'led-chaser'}) is None  # missing score_version never defaults to a judge
 assert arena.lane_judge({'task_id': 'led-chaser', 'score_version': 1}) is None
-assert arena.lane_judge({'task_id': 'led-chaser', 'score_version': 2}) is judge_v2.JUDGE
+assert arena.lane_judge({'task_id': 'led-chaser', 'score_version': 3}) is judge_v2.JUDGE
 
-for bad_sv in (1, 0, -1, 3, 99, True, False, None, '2', [1], {'v': 2}):
+for bad_sv in (1, 0, -1, 2, 99, True, False, None, '2', [1], {'v': 2}):
     s_bad = {'task_id': 'led-chaser', 'task_version': 1, 'score_version': bad_sv, 'score': None}
     assert arena.lane_task(s_bad) is None and arena.lane_judge(s_bad) is None, bad_sv
     with patch.object(judge_v2.JUDGE, 'score', wraps=judge_v2.JUDGE.score) as v2_sp:
         assert arena.ensure_score(Path('.nonexistent'), 'A', s_bad) == (None, []), bad_sv
         assert not v2_sp.called
 for bad_tv in (2, 99, True, '1'):
-    assert arena.lane_judge({'task_id': 'led-chaser', 'task_version': bad_tv, 'score_version': 2}) is None
+    assert arena.lane_judge({'task_id': 'led-chaser', 'task_version': bad_tv, 'score_version': 3}) is None
 
-# 2. /start for every task uses score_version=2.
+# 2. /start for every task uses score_version=3.
 with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1', 0), arena.Handler) as server:
     tmp = Path(tmp)
     server.address = '127.0.0.1:' + str(server.server_port)
@@ -267,21 +267,21 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             code, body = req('POST', '/start', dict(task_id='led-chaser', lanes=choices))
             assert code == 200, (code, body)
             st = json.loads(req('GET', '/state')[1])
-            assert all(l['score_version'] == 2 and l['task_version'] == 1 and 'mode' not in l for l in st['lanes'])
+            assert all(l['score_version'] == 3 and l['task_version'] == 1 and 'mode' not in l for l in st['lanes'])
             assert all(arena.lane_judge(l) is judge_v2.JUDGE for l in arena.lanes)
-            assert st['task']['score_version'] == 2 and st['task']['task_version'] == 1
+            assert st['task']['score_version'] == 3 and st['task']['task_version'] == 1
             snap = json.loads((arena.run_dir / 'task.json').read_text('utf-8'))
-            assert snap['task']['score_version'] == 2 and snap['task']['task_version'] == 1 and 'mode' not in snap
+            assert snap['task']['score_version'] == 3 and snap['task']['task_version'] == 1 and 'mode' not in snap
             arena.busy = False
 
             code, _ = req('POST', '/start', json.dumps(choices))
             assert code == 200
-            assert all(l['score_version'] == 2 for l in arena.lanes)
+            assert all(l['score_version'] == 3 for l in arena.lanes)
             arena.busy = False
 
             code, _ = req('POST', '/start', dict(task_id='led-indicator', lanes=choices))
             assert code == 200
-            assert all(l['score_version'] == 2 for l in arena.lanes)
+            assert all(l['score_version'] == 3 for l in arena.lanes)
             assert all(arena.lane_judge(l) is tasks.JUDGES['led_indicator_v2'] for l in arena.lanes)
             arena.busy = False
 
@@ -290,7 +290,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             spec = dict(meta=meta, brief_text='brief', trio={'pro': b'a', 'sch': b'b', 'pcb': b'c'},
                         series_id='s1', choices=choices, total=3)
             arena._prepare_next_round(spec, 2)
-            assert all(l['score_version'] == 2 and l['task_version'] == 1 and 'mode' not in l for l in arena.lanes)
+            assert all(l['score_version'] == 3 and l['task_version'] == 1 and 'mode' not in l for l in arena.lanes)
     finally:
         arena.busy = False
         server.shutdown()
@@ -301,9 +301,9 @@ old_det = [dict(group=g, name='old', got=mx, max=mx, ok=True, note='') for g, mx
 assert arena.groups_of(old_det, 1) == {g: [None, mx] for g, mx in judge_v2.GROUP_MAX.items()}
 assert arena.groups_of(old_det, None) == {g: [None, mx] for g, mx in judge_v2.GROUP_MAX.items()}
 v2_sample_det = [dict(group=g, name=g, got=mx, max=mx, ok=True, note='') for g, mx in judge_v2.GROUP_MAX.items()]
-g2 = arena.groups_of(v2_sample_det, 2)
+g2 = arena.groups_of(v2_sample_det, 3)
 assert g2['电路功能'] == [30, 30] and g2['PCB 布局'] == [15, 15] and g2['PCB 布线'] == [15, 15] and g2['工程验证'] == [15, 15]
-st_v2 = arena.state_lane(dict(task_id='led-chaser', task_version=1, score_version=2, status='已交卷', score=59, raw_score=80.5,
+st_v2 = arena.state_lane(dict(task_id='led-chaser', task_version=1, score_version=3, status='已交卷', score=59, raw_score=80.5,
                               score_detail=v2_sample_det, score_caps=[{'limit': 59, 'reasons': ['r']}],
                               functional_checks=[], passed=False, erc=0, drc=1, open=0, parity=0,
                               passed_reasons=['上限 59'], audit_status='complete'),
@@ -329,13 +329,13 @@ with tempfile.TemporaryDirectory() as td_st:
     starter_trio = {ext: (ROOT / 'task' / 'Starter' / f'Chase.kicad_{ext}').read_bytes() for ext in ('pro', 'sch', 'pcb')}
     brief_txt = (ROOT / 'task' / 'brief.txt').read_text('utf-8')
     (m1, e1), (m2, e2) = model_pair()
-    sA, sB = make_lane(m1, 'legacy', 2, effort=e1), make_lane(m2, 'legacy', 2, effort=e2)
+    sA, sB = make_lane(m1, 'legacy', 3, effort=e1), make_lane(m2, 'legacy', 3, effort=e2)
     pair = [sA, sB]
     run_two_lanes(pair, run_dir, lambda s: (starter_trio, brief_txt))
     for s in pair:
         assert s['status'] == '已交卷' and s['audit_status'] == 'complete', (s['status'], s['audit_status'])
         assert s['score'] == 0 and s['raw_score'] == 0 and s['passed'] is False, (s['score'], s['raw_score'])
-        assert s['score_version'] == 2 and s['task_version'] == 1 and s['task_id'] == 'led-chaser'
+        assert s['score_version'] == 3 and s['task_version'] == 1 and s['task_id'] == 'led-chaser'
         assert len(s['functional_checks']) == 11 and s['score_caps'] == [] and s['passed_reasons']
         assert sum(i['max'] for i in s['score_detail']) == 100
     oc_st = arena.round_outcome([arena.state_lane(sA, arena.load_pricing()), arena.state_lane(sB, arena.load_pricing())])
@@ -366,8 +366,8 @@ with tempfile.TemporaryDirectory() as td:
     assert oc['reason'] == 'only_pass' and oc['winner'] == 'A' and oc['counted'] is True, oc
 
     # 5b. Explicit V1 lanes are never scored/backfilled by V1 or V2; legal V2 missing score backfills and caches.
-    v2A, v2B, run_v2 = run_case(td, 'v2_lanes_cross', var_cross, var_ok, mode_a='standard', mode_b='standard', sv_a=2, sv_b=2)
-    assert v2A['score'] == 79 and v2A['raw_score'] == 95.0 and v2A['passed'] is False, (v2A['score'], v2A['raw_score'])
+    v2A, v2B, run_v2 = run_case(td, 'v2_lanes_cross', var_cross, var_ok, mode_a='standard', mode_b='standard', sv_a=3, sv_b=3)
+    assert v2A['score'] == 79 and v2A['raw_score'] == 98.0 and v2A['passed'] is False, (v2A['score'], v2A['raw_score'])
     assert [c['limit'] for c in v2A['score_caps']] == [79]
 
     arena.score_cache.clear()
@@ -379,7 +379,7 @@ with tempfile.TemporaryDirectory() as td:
     assert arena.ensure_score(run_v2, 'A', s_v1none) == (None, [])
     s_v2missing = dict(v2A, score=None)
     sc2, det2 = arena.ensure_score(run_v2, 'A', s_v2missing)
-    assert sc2 == 79 and s_v2missing['raw_score'] == 95.0 and len(s_v2missing['functional_checks']) == 11
+    assert sc2 == 79 and s_v2missing['raw_score'] == 98.0 and len(s_v2missing['functional_checks']) == 11
     assert isinstance(s_v2missing['passed_reasons'], list)
     assert len(arena.score_cache) - n0 == 1
 
@@ -390,7 +390,7 @@ with tempfile.TemporaryDirectory() as td:
         shutil.copytree(Path(td) / 'ok' / 'review', src_ok_run / f'{side}-review')
 
     for attempt in (1, 2):  # attempt 1 cold cache, attempt 2 warm cache hit
-        s_failed = make_lane('mFailedRev', 'standard', 2)
+        s_failed = make_lane('mFailedRev', 'standard', 3)
         s_failed.update(score=None, audit_status='failed', passed=False, status='已交卷')
         sc_fr, _ = arena.ensure_score(src_ok_run, 'A', s_failed)
         assert sc_fr == 100 and s_failed['audit_status'] == 'failed' and s_failed['passed'] is False, (attempt, s_failed)
@@ -399,12 +399,12 @@ with tempfile.TemporaryDirectory() as td:
     v_fr_lane = dict(s_failed, score=100, audit_status='failed', passed=False)
     v_fr_view = arena.state_lane(v_fr_lane, arena.load_pricing())
     v_other_pass = dict(model='mCleanOther', effort='high', status='已交卷', score=80, passed=True,
-                        erc=0, drc=0, open=0, parity=0, audit_status='complete', score_version=2, task_version=1, task_id='led-chaser')
+                        erc=0, drc=0, open=0, parity=0, audit_status='complete', score_version=3, task_version=1, task_id='led-chaser')
     oc_fr = arena.round_outcome([v_fr_view, v_other_pass])
     assert oc_fr['reason'] == 'unverified' and oc_fr['winner'] is None and oc_fr['counted'] is False, oc_fr
     # Independent work_s isolation & cold/warm cache preservation checks.
     arena.score_cache.clear()
-    s_orig1 = make_lane('mIsoCold', 'standard', 2)
+    s_orig1 = make_lane('mIsoCold', 'standard', 3)
     s_orig1.update(score=None, audit_status='failed', passed=False, status='已交卷')
     seen_work_s = []
 
@@ -419,7 +419,7 @@ with tempfile.TemporaryDirectory() as td:
         assert s_orig1['audit_status'] == 'failed' and s_orig1['passed'] is False
 
         # Warm cache on a brand-new dict with its own failed state -> cache hit does not call score, still protected.
-        s_orig2 = make_lane('mIsoCold', 'standard', 2)
+        s_orig2 = make_lane('mIsoCold', 'standard', 3)
         s_orig2.update(score=None, audit_status='failed', passed=False, status='已交卷')
         sc_w, _ = arena.ensure_score(src_ok_run, 'A', s_orig2)
         assert sc_w == 100 and len(seen_work_s) == 1  # cache hit -> still one compute call
@@ -427,7 +427,7 @@ with tempfile.TemporaryDirectory() as td:
         assert any('保留原复核状态' in x for x in s_orig2['passed_reasons'])
 
         # Stored passed=False with audit_status='complete' is also never upgraded to passed=True on backfill.
-        s_orig3 = make_lane('mIsoPFalse', 'standard', 2)
+        s_orig3 = make_lane('mIsoPFalse', 'standard', 3)
         s_orig3.update(score=None, audit_status='complete', passed=False, status='已交卷')
         arena.ensure_score(src_ok_run, 'B', s_orig3)
         assert s_orig3['passed'] is False and s_orig3['passed_reasons']
@@ -439,7 +439,7 @@ with tempfile.TemporaryDirectory() as td:
         with patch.object(judge_v2.JUDGE, 'score', wraps=orig_j2_score) as v2_wrap:
             arena.score_cache.clear()
             for tag in ('c1', 'c2'):
-                sx = make_lane('mProSig' + tag, 'standard', 2)
+                sx = make_lane('mProSig' + tag, 'standard', 3)
                 sx.update(score=None, audit_status='pending', passed=False, status='已交卷')
                 arena.ensure_score(src_ok_run, 'B', sx)
                 if tag == 'c1':
@@ -453,7 +453,7 @@ with tempfile.TemporaryDirectory() as td:
             os_utime = __import__('os').utime
             os_utime(pro_path, ns=(st_p.st_atime_ns, st_p.st_mtime_ns + 10_000_000_000))
 
-            s_after_pro = make_lane('mProSigAfter', 'standard', 2)
+            s_after_pro = make_lane('mProSigAfter', 'standard', 3)
             s_after_pro.update(score=None, audit_status='pending', passed=False, status='已交卷')
             arena.ensure_score(src_ok_run, 'B', s_after_pro)
             assert v2_wrap.call_count == 2, v2_wrap.call_count  # .kicad_pro change invalidated V2 cache
@@ -463,17 +463,17 @@ with tempfile.TemporaryDirectory() as td:
 
     # Stopped/timeout scoreless V2 backfill never becomes a winner.
     for bad_status in ('已停止', '已超时'):
-        s_abort = make_lane('mAbort' + bad_status, 'standard', 2)
+        s_abort = make_lane('mAbort' + bad_status, 'standard', 3)
         s_abort.update(score=None, status=bad_status, audit_status='complete', passed=True)
         arena.ensure_score(src_ok_run, 'B', s_abort)
         assert s_abort['passed'] is False and s_abort['audit_status'] != 'complete'
         v_ab = arena.state_lane(dict(s_abort, score=100), arena.load_pricing())
         v_op = dict(model='mClean' + bad_status, effort='high', status='已交卷', score=80, passed=True,
-                    erc=0, drc=0, open=0, parity=0, audit_status='complete', score_version=2, task_version=1, task_id='led-chaser')
+                    erc=0, drc=0, open=0, parity=0, audit_status='complete', score_version=3, task_version=1, task_id='led-chaser')
         oc_ab = arena.round_outcome([v_ab, v_op])
         assert oc_ab['reason'] == 'incomplete' and oc_ab['winner'] is None and oc_ab['counted'] is False, oc_ab
 
-    s_pend = make_lane('mPend', 'standard', 2)
+    s_pend = make_lane('mPend', 'standard', 3)
     s_pend.update(score=None, status='已交卷', audit_status='pending', passed=False)
     arena.ensure_score(src_ok_run, 'A', s_pend)
     assert s_pend['audit_status'] == 'pending' and s_pend['passed'] is False
@@ -565,7 +565,7 @@ def put_lane(model, score, passed, sv_marker=1, mode='legacy', detail='auto'):
     d['task_id'] = 'led-chaser'
     d['task_version'] = 1
     if detail == 'auto':
-        gm = judge_v2.GROUP_MAX if d.get('score_version') == 2 else {'电路连接': 34, '元件与封装': 10, '原理图可读性': 20, 'PCB': 24, '验证': 12}
+        gm = judge_v2.GROUP_MAX if d.get('score_version') == 3 else {'电路连接': 34, '元件与封装': 10, '原理图可读性': 20, 'PCB': 24, '验证': 12}
         d['score_detail'] = [dict(group=g, name=g, got=mx, max=mx, ok=True, note='') for g, mx in gm.items()]
     elif detail is not None:
         d['score_detail'] = detail
@@ -591,15 +591,15 @@ with tempfile.TemporaryDirectory() as td_h:
     d1 = put_round('20261226-100000-000001', [l1a, l1b])
     d2 = put_round('20261226-100000-000002', [put_lane('mStat', 70, True, sv_marker=1), put_lane('mOther2', 60, True, sv_marker=1)])
     snap_v2 = {'task': tasks.public_task(t_chase), 'brief': 'b', 'mode': 'legacy'}
-    d3 = put_round('20261226-100000-000003', [put_lane('mStat', 80, True, sv_marker=2), put_lane('mO3', 50, False, sv_marker=2)], snap_v2)
-    d4 = put_round('20261226-100000-000004', [put_lane('mStat', 60, True, sv_marker=2), put_lane('mO4', 40, False, sv_marker=2)], snap_v2)
+    d3 = put_round('20261226-100000-000003', [put_lane('mStat', 80, True, sv_marker=3), put_lane('mO3', 50, False, sv_marker=3)], snap_v2)
+    d4 = put_round('20261226-100000-000004', [put_lane('mStat', 60, True, sv_marker=3), put_lane('mO4', 40, False, sv_marker=3)], snap_v2)
     d5 = put_round('20261226-100000-000005', [put_lane('mMixA', 90, True, sv_marker=1, mode='standard'),
-                                              put_lane('mMixB', 80, True, sv_marker=2, mode='standard')],
+                                              put_lane('mMixB', 80, True, sv_marker=3, mode='standard')],
                    {'task': tasks.public_task(t_chase), 'brief': 'b', 'mode': 'standard'})
     d6 = put_round('20261226-100000-000006', [put_lane('mNoDet1', 77, False, sv_marker='omit', detail=[]),
                                               put_lane('mNoDet1B', 66, False, sv_marker='omit')])
-    d7 = put_round('20261226-100000-000007', [put_lane('mNoDet2', 75, False, sv_marker=2, detail=[]),
-                                              put_lane('mNoDet2B', 55, False, sv_marker=2)], snap_v2)
+    d7 = put_round('20261226-100000-000007', [put_lane('mNoDet2', 75, False, sv_marker=3, detail=[]),
+                                              put_lane('mNoDet2B', 55, False, sv_marker=3)], snap_v2)
 
     before_bytes = {d.name: {p.name: p.read_bytes() for p in d.iterdir() if p.is_file()} for d in runs_root.iterdir()}
 
@@ -610,12 +610,12 @@ with tempfile.TemporaryDirectory() as td_h:
         rmap = {r['run']: r for r in h['rounds']}
         assert rmap[d1.name]['lanes'][0]['score_version'] is None and rmap[d2.name]['lanes'][0]['score_version'] == 1
         assert rmap[d1.name]['archive_only'] and rmap[d2.name]['archive_only']
-        assert rmap[d3.name]['score_version'] == 2 and rmap[d3.name]['lanes'][0]['score_version'] == 2
+        assert rmap[d3.name]['score_version'] == 3 and rmap[d3.name]['lanes'][0]['score_version'] == 3
         assert 'score_detail' not in rmap[d3.name]['lanes'][0]
         assert rmap[d5.name]['reason'] == 'unscored' and rmap[d5.name]['winner'] is None and rmap[d5.name]['counted'] is False
 
         st1 = [s for s in h['stats'] if s['model'] == 'mStat' and s['score_version'] == 1]
-        st2 = [s for s in h['stats'] if s['model'] == 'mStat' and s['score_version'] == 2]
+        st2 = [s for s in h['stats'] if s['model'] == 'mStat' and s['score_version'] == 3]
         assert all('mode' not in s for s in h['stats'])
         assert st1 == [], st1
         assert len(st2) == 1 and st2[0]['rounds'] == 2 and st2[0]['avg_score'] == 70.0, st2

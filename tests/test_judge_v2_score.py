@@ -399,7 +399,7 @@ with tempfile.TemporaryDirectory() as td:
     res_tw = judge_v2.score_v2(f_tw, r_tw, {})
     assert item_by_name(res_tw, '线宽')['got'] == 0
     assert item_by_name(res_tw, 'DRC 其余检查')['got'] == 4
-    assert item_by_name(res_tw, '无异网交叉及短路')['got'] == 5
+    assert item_by_name(res_tw, '无异网交叉及短路')['got'] == 2
 
     # Net class Default clearance lowered below reference -> degraded; unseen extra net class -> unknown.
     def write_pro_with_netcls(folder, classes, extra_assign=None):
@@ -473,7 +473,7 @@ with tempfile.TemporaryDirectory() as td:
     )
     cli_out = json.loads(proc.stdout)
     assert 'v1_legacy_score' not in cli_out[0] and 'v1_legacy_score' not in cli_out[1]
-    assert cli_out[0]['score'] == 100 and cli_out[0]['score_version'] == 2, cli_out[0]
+    assert cli_out[0]['score'] == 100 and cli_out[0]['score_version'] == 3, cli_out[0]
     assert cli_out[1]['applied_cap'] == 59 and cli_out[1]['score'] <= 59, cli_out[1]
 
 print('PASS')

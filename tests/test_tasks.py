@@ -21,7 +21,7 @@ def build_fixture(base):
     for ext in ('pro', 'sch', 'pcb'):
         (st/f'Demo.kicad_{ext}').write_text(f'({ext} content)\n', encoding='utf-8')
     return dict(id='demo-task', difficulty='简单', level='L2', limit=1800, parts=10, nets=8, version=2,
-                score_version=2, project='Demo', judge='demo_v2',
+                score_version=3, project='Demo', judge='demo_v2',
                 meta='task.json', brief='brief.txt', starter='Starter')
 
 
@@ -49,9 +49,9 @@ assert default and default['id'] == 'led-chaser' and tasks.DEFAULT_TASK_ID == 'l
 assert default['brief_path'] == (ROOT/'task'/'brief.txt').resolve()
 assert default['starter_dir'] == (ROOT/'task'/'Starter').resolve()
 assert default['judge'] is tasks.JUDGES['led_chaser_v2'] and default['judge_key'] == 'led_chaser_v2'
-assert default['score_version'] == 2 and default['version'] == 1 and default['task_version'] == 1
+assert default['score_version'] == 3 and default['version'] == 1 and default['task_version'] == 1
 assert 'led_chaser_v1' not in tasks.JUDGES and arena.lane_judge({'task_id': 'led-chaser', 'score_version': 1}) is None
-assert arena.lane_judge({'task_id': 'led-chaser', 'score_version': 2}) is tasks.JUDGES['led_chaser_v2']
+assert arena.lane_judge({'task_id': 'led-chaser', 'score_version': 3}) is tasks.JUDGES['led_chaser_v2']
 pub = tasks.public_task(default)
 assert_public(pub)
 meta_on_disk = json.loads((ROOT/'task'/'task.json').read_text('utf-8'))
@@ -64,8 +64,8 @@ for bad_id in ('unknown', '../led-chaser', 'LED-CHASER', '', None, 123, 'a/b', '
     assert tasks.get_task(bad_id) is None, bad_id
 
 # Synthetic fixture validation and rejection matrix.
-with patch.dict(tasks.JUDGES, {'demo_v2': SimpleNamespace(task_id='demo-task', task_version=2, score_version=2),
-                              'unreg_v2': SimpleNamespace(task_id='unregistered', task_version=2, score_version=2)},
+with patch.dict(tasks.JUDGES, {'demo_v2': SimpleNamespace(task_id='demo-task', task_version=2, score_version=3),
+                              'unreg_v2': SimpleNamespace(task_id='unregistered', task_version=2, score_version=3)},
                 clear=False), tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
     bank = tmp/'bank'

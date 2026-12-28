@@ -115,8 +115,7 @@ def write_task_sch(folder, spec, positions=None, value_overrides=None):
             f'(property "Reference" "{ref}" (at {x} {y - 2} 0)) '
             f'(property "Value" "{(value_overrides or {}).get(ref, sample_value(spec, ref))}" (at {x} {y + 2} 0)) '
             f'(property "Footprint" "{sample_fp(spec, ref)}" (at {x} {y + 4} 0)))')
-    n = max(spec['min_wires'] + 1, 5)
-    length = max(20, int(spec['min_wlen'] / n) + 5)
+    n, length = 5, 20
     for i in range(n):
         y = 145 + i * 2
         lines.append(f'(wire (pts (xy 5 {y}) (xy {5 + length} {y})))')
@@ -129,10 +128,7 @@ def write_task_pcb(folder, spec, positions=None, widths=None, extra_lines=None):
     pos_map.update(positions or {})
     bx, by, bw, bh, _tol = spec['board']
     lines = ['(kicad_pcb (version 20261217)',
-             f'(gr_rect (start {bx} {by}) (end {bx + bw} {by + bh}) (layer "Edge.Cuts"))',
-             '(gr_text "+5V" (at 101 81) (layer "F.SilkS"))']
-    for i in range(max(0, spec['min_silk'] - 2)):
-        lines.append(f'(gr_text "S{i}" (at {bx + 2 + i} {by + 2}) (layer "F.SilkS"))')
+             f'(gr_rect (start {bx} {by}) (end {bx + bw} {by + bh}) (layer "Edge.Cuts"))']
     groups = physical_groups(spec)
     pin_net = {}
     for gi, group in enumerate(groups):
@@ -149,16 +145,18 @@ def write_task_pcb(folder, spec, positions=None, widths=None, extra_lines=None):
                 dx = -2.0 + (pi % 5) * 0.8
                 dy = -1.5 + (pi // 5) * 0.8
             net = pin_net.get(f'{ref}.{pin}', '')
+            if f'{ref}.{pin}' == spec['power_anchor']:
+                lines.append(f'(gr_text "+" (at {fx+dx} {fy+dy+3}) (layer "F.SilkS"))')
             pads.append(f'(pad "{pin}" thru_hole circle (at {dx:.3f} {dy:.3f}) (size 0.8 0.8) (net "{net}") (uuid "pad-{ref}-{pin}"))')
         lines.append(
             f'(footprint "lib:{ref}" (layer "F.Cu") (at {fx} {fy} 0) (uuid "fp-{ref}") '
             f'(property "Reference" "{ref}" (at 0 -3 0) (layer "F.SilkS")) '
             f'(property "Value" "{sample_value(spec, ref)}" (at 0 3 0) (layer "F.Fab")) ' + ' '.join(pads) + ')')
-    n = max(spec['min_tracks'] + 2, 4)
+    n = 4
     # Place non-contact routing in a safe band away from relay contact copper.
-    seg_net = 'NET2'
     for i in range(n):
-        w = (widths[i] if isinstance(widths, (list, tuple)) and i < len(widths) else widths) if widths is not None else 0.3
+        seg_net = pin_net[spec['ground_anchor'] if i % 2 else spec['power_anchor']]
+        w = (widths[i] if isinstance(widths, (list, tuple)) and i < len(widths) else widths) if widths is not None else 0.5
         y = 83.0 + i * 0.35 if spec['task_id'] == 'relay-driver' else 83.0 + (i % 8) * 0.4
         x = 102.0 + (i // 8) * 0.6
         lines.append(f'(segment (start {x:.3f} {y:.3f}) (end {x + 1.5:.3f} {y:.3f}) (width {w}) (layer "F.Cu") (net "{seg_net}") (uuid "seg-{i}"))')

@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory() as td:
 
     # 4. ChaserV2Judge four-method adapter interface and metadata propagation.
     j2 = judge_v2.JUDGE
-    assert j2.score_version == 2
+    assert j2.score_version == 3
     for m in ('preview', 'netlist', 'audit', 'score'):
         assert callable(getattr(j2, m, None)), m
 
@@ -85,7 +85,7 @@ with tempfile.TemporaryDirectory() as td:
         p_net.assert_called_once()
 
     f_ok, r_ok = make_case(td, 'judge_score_ok')
-    st = {'passed': False, 'score_version': 2}
+    st = {'passed': False, 'score_version': 3}
     sc, det = j2.score(f_ok, r_ok, st, project='Chase')
     assert sc == 100 and sum(i['max'] for i in det) == 100
     assert st['passed'] is True and st['audit_status'] == 'complete' and st['raw_score'] == 100
@@ -94,7 +94,7 @@ with tempfile.TemporaryDirectory() as td:
     # Incomplete evidence never turns into passed even if caller state had passed=True.
     f_inc, r_inc = make_case(td, 'judge_score_incomplete')
     (r_inc / 'drc.json').unlink()
-    st_inc = {'passed': True, 'score_version': 2, 'audit_status': 'complete'}
+    st_inc = {'passed': True, 'score_version': 3, 'audit_status': 'complete'}
     sc_inc, det_inc = j2.score(f_inc, r_inc, st_inc, project='Chase')
     assert st_inc['passed'] is False and st_inc['audit_status'] == 'failed' and st_inc['score_caps'] == []
     assert sc_inc > 0 and len(det_inc) > 0  # verifiable subitems preserved
