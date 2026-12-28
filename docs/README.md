@@ -1,6 +1,6 @@
 # KiCad 模型竞技场 · 开发进度与验收
 
-**当前阶段**　V2 和 V3-01 已验收；R1、R2、V3-02 已独立验收。2026-12-28 用户调整优先级：先执行 V3-T 高难度题库扩充，V3-03、V3-04 顺延到 V3-T 之后，尚未开始。T1 `usb-c-sink`（L4 困难）已验收；T2 `relay-driver`（L4 困难，继电器驱动与隔离间距）规格已细化并派发开发窗口，待验收。五灯板新轮使用评分 V2，旧轮与其他题沿用原评分。
+**当前阶段**　V2 和 V3-01 已验收；R1、R2、V3-02 已独立验收。2026-12-28 用户调整优先级：先执行 V3-T 高难度题库扩充，V3-03、V3-04 顺延到 V3-T 之后，尚未开始。T1 `usb-c-sink` 与 T2 `relay-driver`（均为 L4 困难）已验收；题库现有 7 题（另含 5 道原题）。下一批 T3 `ntc-alarm` 待细化派发。五灯板新轮使用评分 V2，旧轮与其他题沿用原评分。
 
 | 入口 | 用途 |
 | --- | --- |
@@ -29,7 +29,7 @@
 | R1 | 保存变化帧和事件 | V2-04 | 已验收 | 双路预览、容量与异常收卷通过，DRC 误报已修正 |
 | R2 | 双侧同步回放 | R1 | 已验收 | 双侧选帧、迟到请求和旧轮通过，已修正提前展示终帧问题 |
 | V3-02 | 成本快照和预算 | V2-01 | 已验收 | 价格快照、分币种、计量完整性与下一轮预算拦截通过 |
-| [V3-T](V3题库扩充方案.md) | 高难度题库扩充（T1 `usb-c-sink` L4 等） | V3-01 | 开发中 | T1 已验收（`11a2a40`..`3b904a2`，含返工）；T2 `relay-driver` 规格已定并派发，待验收 |
+| [V3-T](V3题库扩充方案.md) | 高难度题库扩充（T1 `usb-c-sink`、T2 `relay-driver` 等） | V3-01 | 开发中 | T1 已验收（`11a2a40`..`3b904a2`，含返工）；T2 已验收（`f729e2b`..`fc32b4b`）；下一批 T3 `ntc-alarm` 待细化 |
 | V3-03 | 批量队列 | V3-01、V3-02、V2-05 | 待开始 | 排在 V3-T 之后；三轮模拟、暂停、故障与重启恢复 |
 | V3-04 | 历史比较 | V3-03 | 待开始 | 排在 V3-03 之后；分母、覆盖率、筛选和原始证据对照 |
 | [UI-P0/P1](UI视觉化改造方案.md) | 工程台视觉重构、板框聚焦、图上错误标点、视觉化选题与评分弹窗 | 无（不改判定与赛程） | 待验收 | 实现与 8 项离线测试已完成，详见下方检查记录与本地截图证据 |
@@ -246,3 +246,15 @@ Orca 的 Codex 窗口在 `12bbb0c` 基础上分批实现了题库、赛程、裁
 | 返工记录 | 首轮验收发现 `src/arena.py` 实时计数正则只匹配 `[UCJDR]` 开头位号，漏掉 F1，导致 usb-c-sink 满图只显示 10/11（仅实时进度显示，不影响评分）。已发回原开发窗口，`3b904a2` 抽出 `SCH_REF_RE` 与 `schematic_part_count()` 改为通用字母前缀+数字并排除 `#` 符号，`tests/test_usb_c_sink.py` 补 `render_loop` 回归；复验通过。 |
 | 回归结果 | 监督窗口复跑退出码均为 0：`tests/test_usb_c_sink.py`（含真实 kicad-cli Starter 净表/ERC/DRC 与裁判不崩溃）、`test_judge_v3.py`、`test_tasks.py`、`test_multi_task.py`、`test_arena.py`、`test_replay_capture.py`、`test_preview_binding.py`、`test_task_library.py`（浏览器题图与卡片）、`test_history_page.py`、`test_home_dashboard.py`、`test_judge_v2_judge_adapter.py`；`node --check web/assets/task-topology.js` 退出 0。开发者报告全套 35 个脚本通过。 |
 | 已知边界 | 与既有 V1 题一致，`passed` 硬门槛覆盖网表/BOM/ERC/DRC/板框与布局，走线段数、线宽、丝印不足计入 PCB 评分项扣分而不翻转 `passed`；未运行真实模型比赛；未用完整 11 件成品实测真实 KiCad DRC（合成夹具 + 真实 Starter 导出验证）。T2 `relay-driver` 待按方案细化后派发。 |
+
+### 2026-12-28 · V3-T T2 `relay-driver` 高难题库扩充 · 已验收
+
+| 记录项 | 填写内容 |
+| --- | --- |
+| 日期、任务、开发者 | 2026-12-28 · V3-T T2 `relay-driver`（12 V 继电器低边驱动板，L4 困难，75 分钟，11 件 9 网）· 用户新开的 Orca Codex 窗口开发（会话 `b514ea66`），监督窗口派发、代码审查、独立验收 |
+| 版本与范围 | 基线 `99c4309`（细化 T2 规格）。4 个提交：`f729e2b` 题面与 RelayDriver Starter；`ebf014d` 独立裁判 `src/judge_relay.py` 与题库注册；`cd9db62` 离线正反例回归；`fc32b4b` 题图与使用说明（同步题数 6→7、`relay_driver_v1` 键）。未改 `judge_usbc.py`、`judge_circuit.py` 旧题判定、`Runs/` 与本地价格文件。 |
+| 规格核对 | 对照 Omron G5LE 数据手册核对 K1 引脚 1=COM、2/5=线圈、3=NO、4=NC，线圈 360 Ω ±10%（12 V 额定 33.3 mA，可靠吸合 75% 即 9 V）；BC547 符号为 CBE（1=C、2=B、3=E）；1N4007/LED 1=K、2=A。R1 参数区间 820～1780 Ω 与最坏工况 Ib_min（未取整约 1.07282 mA）一致，1.78k 边界通过、1.8k 失败。 |
+| 独立复核 | `judge_relay` 按物理引脚分组核对 9 网 27 脚；无极性两脚件可对调，K1 线圈 2/5 整组对调单独作为第二种拓扑，触点脚不得与线圈脚互换；D1 续流方向、D2 极性、Q1 CBE 严格；R1 解析阻值 + Ib 公式判定，R2/R3 按 ±1% 窗口，其余 Value/封装精确。隔离间距从 PCB 源文件计算：焊盘外接圆、走线半宽、过孔半径，触点侧（K1 1/3/4、J3 1/2/3 及其网络）与其余铜最小边缘距离 ≥2.0 mm 且 zone 数 0 才通过并计入 `passed`。 |
+| 独立验收证据 | 监督窗口自写 `work/orca/accept_t2.py`（未入库）通过：正例 100 分；K1 线圈对调、无极性全对调及两者叠加均 100；全网络改名后仍 100 且改名的细功率线/近间距仍被抓出；R1 边界（820、820r、0.82k、1.78k、1k78 通过；810、819、1781、1.8k 失败）与 R2/R3 边界（9.9k/10.1k、2.178k/2.222k 通过，越界失败）；D1/D2 反接、Q1 C/E 与 B/C 对调、K1 触点/线圈互换、NO/NC 互换、J1/J2/J3 反接、缺脚、跨网、LED 接地、绕开 R3 均失败；板框容差边界、背面/越界、间距与三处流向反例；20 段以下、信号 0.24 mm、六个功率网各改 0.49 mm 均扣「走线与线宽」；隔离间距两侧（控制线近 J3 触点焊盘、触点线近 K1 线圈焊盘）按 2.0 mm ±0.001 mm 边界正确翻转，网络改名同样生效；zone 非零时隔离与走线项均 0 且 `passed=false`；缺 ERC/DRC/原理图/PCB 与伪造 state 不得分，空白 Starter 0 分。 |
+| 回归结果 | 监督窗口复跑退出码均为 0：`tests/test_relay_driver.py`（含真实 kicad-cli Starter 净表/ERC/DRC 与裁判不崩溃）、`test_usb_c_sink.py`、`test_judge_v3.py`、`test_tasks.py`、`test_multi_task.py`、`test_arena.py`、`test_task_library.py`（浏览器题图）、`test_history_page.py`、`test_home_dashboard.py`、`test_judge_v2_judge_adapter.py`、`test_replay_capture.py`、`test_preview_binding.py`、`work/orca/accept_t1.py`、`work/orca/accept_t2.py`；`node --check web/assets/task-topology.js` 退出 0。开发者报告其余相关回归通过。 |
+| 已知边界 | 与既有 V1 题一致，`passed` 硬门槛覆盖网表/BOM/ERC/DRC/板框与布局及隔离间距，走线段数、线宽、丝印不足计入 PCB 评分项扣分；隔离几何统计焊盘/走线段/过孔，不计弧线走线（zone 强制为 0）。未运行真实模型比赛，未用完整 11 件成品实测真实 KiCad DRC。根 `README.md` 的旧“五题”表述已在本批同步为七题。T3 `ntc-alarm` 待细化派发。 |
