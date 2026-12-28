@@ -1,11 +1,10 @@
 const {$,esc,icon,minsec,fmtTok,pct,post,costHtml,costAtStartHtml}=window.Platform,cards=[],taskTopology=window.TaskTopology;
 let mode='sch',state,closed=false,pending=false,focusMode=true,showIssues=true,lastPhase=null,modalReadonly=false,historyData=null,reviewMetaRun=null,forceSetup=false,cleanSetupView=false;
-let configuredRun, modelsSig='', tasksList=[], tasksReady=false, connected=false, selectedTaskId=null, modalTaskId=null, taskErr='', connErr='', briefErr='', briefSeq=0, briefForId=null, detailForId=null;
+let configuredRun, modelsSig='', tasksList=[], tasksReady=false, connected=false, selectedTaskId=null, modalTaskId=null, taskErr='', connErr='', briefErr='', briefSeq=0, briefForId=null;
 let selectedMode='standard', selectedRounds=1;
 let preflightData=null, preflightLoading=false, preflightSeq=0, preflightTimer=null, preflightLastReady=null;
 const MODE_ORDER=['legacy','standard','full','engineer'];
 const MODE_LABELS={legacy:'传统模式',standard:'标准模式',full:'增强模式',engineer:'自主模式'};
-const BRIEF_HINT='点击「查看完整题面」预览题面';
 const GSHORT={'电路连接':'电路','元件与封装':'元件','原理图可读性':'原理图','PCB':'PCB','验证':'验证','电路功能':'功能','PCB 布局':'布局','PCB 布线':'布线','工程验证':'验证'};
 const hasScore=s=>s.score!==null&&s.score!==undefined;
 const auditDone=s=>s.audit_status==='complete';
@@ -933,13 +932,13 @@ function openTaskModal(forceView=false){
  if(state?.busy&&!forceView)return;
  modalReadonly=!!state?.busy;
  $('#taskModalTitle').textContent=modalReadonly?'赛题库（观赛只读）':'题库选题';
- $('#taskModal .dlg-sub').textContent=modalReadonly?'比赛进行中，仅可浏览赛题与完整题面，选用与确认已锁定。':'浏览题库与完整题面；选用只更新赛前或下一轮设置，不启动比赛';
+ $('#taskModal .dlg-sub').textContent=modalReadonly?'比赛进行中，仅可浏览赛题与完整题面，选用与确认已锁定。':'点卡片选题，点「题面」只预览。确认选题不会启动比赛。';
  modalTaskId=selectedTaskId||sortedTasks()[0]?.id||null;
- briefErr='';briefForId=null;detailForId=modalTaskId;$('#taskModal').classList.remove('brief-open');$('#taskSearch').value='';renderDiffOptions();
- $('#taskDiffFilter').value='';$('#taskBriefTitle').textContent='完整题面';
- $('#taskBriefPre').textContent=BRIEF_HINT;$('#taskBriefPre').classList.add('hint-state');
+ briefErr='';briefForId=null;$('#taskSearch').value='';renderDiffOptions();
+ $('#taskDiffFilter').value='';
  if(!$('#taskModal').open)$('#taskModal').showModal();
  renderModalList();
+ $('#taskList .sel')?.scrollIntoView({block:'nearest'});
  if(!tasksReady)loadTasks();
 }
 function renderDiffOptions(){
@@ -957,12 +956,6 @@ function updateModalError(){
  const msg=briefErr||(!tasksReady?(taskErr||'题库未加载成功，请稍后重试'):'');
  $('#taskModalError').hidden=!msg;$('#taskModalError').textContent=msg;
 }
-function clearBriefPreview(msg){
- briefSeq++;briefForId=null;briefErr='';$('#taskModal').classList.remove('brief-open');
- $('#taskBriefTitle').textContent='完整题面';
- $('#taskBriefPre').textContent=msg||BRIEF_HINT;$('#taskBriefPre').classList.add('hint-state');
- updateModalError();
-}
 function syncModalConfirmUI(){
  const list=modalFiltered(),chosen=taskById(modalTaskId);
  const ok=tasksReady&&!state?.busy&&!!chosen&&list.some(t=>t.id===modalTaskId);
@@ -977,7 +970,6 @@ function syncModalConfirmUI(){
 function renderTaskDetail(t){
  const hero=$('#taskDetailHero');
  if(!t){hero.innerHTML='<p class="muted" style="font-size:12px;padding:18px 0;text-align:center">没有符合筛选条件的赛题</p>';return;}
- detailForId=t.id;
  hero.innerHTML='<div class="detail-hero-top"><h3>'+esc(t.title)+'</h3><span class="pill ok">'+esc(taskDiffText(t))+'</span></div>'
   +'<div class="detail-topo">'+taskTopology(t.id)+'</div>'
   +'<div class="detail-specs">'
@@ -988,55 +980,62 @@ function renderTaskDetail(t){
    +'<p class="detail-summary">'+esc(t.summary||'')+'</p>'
    +'<div class="muted" style="font-size:11px;margin-top:5px">适用模式：'+esc(taskModesFor(t.id).map(modeLabel).join(' / '))+'</div>';
 }
-function currentDetailTask(){return taskById(briefForId)||taskById(modalTaskId)||modalFiltered()[0]||null;}
 function renderModalList(){
- briefErr='';
- const list=modalFiltered(),visIds=new Set(list.map(t=>t.id));
- if(briefForId&&!visIds.has(briefForId))clearBriefPreview('预览的题面不在当前筛选结果中，已清空；请重新查看可见题目的题面。');
- else updateModalError();
+ const list=modalFiltered();
  syncModalConfirmUI();
- if(!list.length){$('#taskList').innerHTML='<p class="muted" style="padding:14px 4px;font-size:12.5px">没有符合筛选或搜索条件的题目。</p>';renderTaskDetail(null);return;}
+ showTaskBrief(list.find(t=>t.id===modalTaskId)||list[0]);
+ if(!list.length){$('#taskList').innerHTML='<p class="muted" style="padding:14px 4px;font-size:12.5px">没有符合筛选或搜索条件的题目。</p>';return;}
  $('#taskList').innerHTML=list.map(t=>{
   const on=t.id===modalTaskId;
   return '<div class="task-opt'+(on?' sel':'')+'" data-task-id="'+esc(t.id)+'" tabindex="0">'
    +'<input type="radio" class="task-radio" name="taskPickRadio" aria-label="选择 '+esc(t.title)+'"'+(on?' checked':'')+'>'
    +'<span class="sel-mark">'+icon('check')+'</span>'
    +'<div class="task-thumb">'+taskTopology(t.id)+'</div>'
-   +'<div class="body"><div class="task-headline"><b>'+esc(t.title)+'</b><span class="pill ok">'+esc(taskDiffText(t))+'</span></div>'
+   +'<div class="task-copy"><div class="task-headline"><b>'+esc(t.title)+'</b><span class="pill ok">'+esc(taskDiffText(t))+'</span></div>'
     +'<div class="task-meta"><span title="限时">'+icon('clock')+esc(taskTimeText(t))+'</span><span title="器件">'+icon('cpu')+esc(t.parts)+'</span><span title="网络">'+icon('net')+esc(t.nets)+'</span>'+(t.id==='open-led'?'<span class="pill mut" title="仅限 engineer 自主模式">engineer</span>':'')+'</div></div>'
-   +'<div class="acts"><button type="button" class="task-brief-btn">题面</button><button type="button" class="task-use-btn"'+(state?.busy?' disabled':'')+'>选用</button></div></div>';
+   +'<div class="acts"><button type="button" class="task-brief-btn" aria-label="查看完整题面：'+esc(t.title)+'">题面</button><button type="button" class="task-use-btn"'+(state?.busy?' disabled':'')+'>选用</button></div></div>';
  }).join('');
- renderTaskDetail(currentDetailTask());
 }
 function syncModalSelection(){
  $('#taskList').querySelectorAll('.task-opt').forEach(row=>{
   const on=row.dataset.taskId===modalTaskId;
   row.classList.toggle('sel',on);row.querySelector('.task-radio').checked=on;
  });
- if(briefForId&&briefForId!==modalTaskId)clearBriefPreview();
- renderTaskDetail(taskById(modalTaskId)||currentDetailTask());
+ showTaskBrief(taskById(modalTaskId));
  syncModalConfirmUI();
 }
-async function showTaskBrief(t){
- const seq=++briefSeq;briefForId=t.id;briefErr='';updateModalError();renderTaskDetail(t);
+function setBriefExpanded(expanded){
+ $('#taskModal').classList.toggle('brief-open',expanded);
+ $('#taskReadToggle').textContent=expanded?'返回概览':'展开阅读';
+ $('#taskModal .task-detail-pane').scrollTop=0;
+ $('#taskModal .task-modal-body').scrollTop=0;
+}
+$('#taskReadToggle').onclick=()=>setBriefExpanded(!$('#taskModal').classList.contains('brief-open'));
+async function showTaskBrief(t,expanded=false){
+ setBriefExpanded(expanded);
+ if(t&&t.id===briefForId&&!briefErr)return;
+ const seq=++briefSeq;briefForId=t?.id;briefErr='';updateModalError();renderTaskDetail(t);
+ const box=$('#taskModal .brief-box'),pre=$('#taskBriefPre');
+ box.hidden=!t;
+ if(!t){pre.textContent='';return;}
  $('#taskBriefTitle').textContent=t.title+' · 完整题面';
- $('#taskBriefPre').textContent='正在读取题面…';$('#taskBriefPre').classList.remove('hint-state');
+ pre.textContent='正在读取题面…';
  try{
   const r=await fetch('/brief?task_id='+encodeURIComponent(t.id),{cache:'no-store'});
   if(!r.ok)throw Error('HTTP '+r.status);
   const txt=await r.text();
-  if(seq!==briefSeq||briefForId!==t.id)return;
-  $('#taskModal').classList.add('brief-open');$('#taskBriefPre').textContent=txt;
+  if(seq!==briefSeq)return;
+  pre.textContent=txt;
  }catch(e){
-  if(seq!==briefSeq||briefForId!==t.id)return;
-  briefErr='题面加载失败（'+(e?.message||'网络异常')+'），请重试。';$('#taskModal').classList.remove('brief-open');
-  updateModalError();$('#taskBriefPre').textContent='';
+  if(seq!==briefSeq)return;
+  briefErr='题面加载失败（'+(e?.message||'网络异常')+'），请点击「题面」重试。';
+  setBriefExpanded(false);updateModalError();pre.textContent=briefErr;
  }
 }
 $('#taskList').addEventListener('click',e=>{
  const row=e.target.closest('.task-opt');if(!row)return;
  const t=taskById(row.dataset.taskId);if(!t)return;
- if(e.target.closest('.task-brief-btn')){showTaskBrief(t);return;}
+ if(e.target.closest('.task-brief-btn')){showTaskBrief(t,true);$('#taskReadToggle').focus({preventScroll:true});return;}
  if(e.target.closest('.task-use-btn')||e.target.closest('.task-radio')||!e.target.closest('button')){modalTaskId=t.id;syncModalSelection();}
 });
 $('#taskList').addEventListener('change',e=>{

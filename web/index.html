@@ -142,7 +142,7 @@
 <dialog id="modal" class="dlg" style="width:min(92vw,880px)" aria-labelledby="briefModalTitle"><div class="dlg-head"><h2 id="briefModalTitle">赛题详情</h2><button type="button" class="icon-btn" onclick="this.closest('dialog').close()" aria-label="关闭" title="关闭"><svg class="ico"><use href="#i-close"/></svg></button></div><pre style="padding:16px 22px 22px;margin:0;color:var(--ink)"></pre></dialog>
 
 <dialog id="taskModal" class="dlg task-dlg" aria-labelledby="taskModalTitle">
-  <div class="dlg-head"><div><h2 id="taskModalTitle">题库选题</h2><p class="dlg-sub">浏览题库与完整题面；选用只更新赛前或下一轮设置，不启动比赛</p></div><button id="taskClose" type="button" class="icon-btn" aria-label="关闭" title="关闭"><svg class="ico"><use href="#i-close"/></svg></button></div>
+  <div class="dlg-head"><div><h2 id="taskModalTitle">题库选题</h2><p class="dlg-sub"></p></div><button id="taskClose" type="button" class="icon-btn" aria-label="关闭" title="关闭"><svg class="ico"><use href="#i-close"/></svg></button></div>
   <div class="task-modal-body">
     <div class="task-list-pane">
       <div class="task-filters">
@@ -152,9 +152,12 @@
       <div id="taskList" role="radiogroup" aria-label="可选赛题"></div>
       <p id="taskModalError" class="picker-err" role="alert" hidden></p>
     </div>
-    <div class="task-detail-pane">
+    <div class="task-detail-pane" tabindex="0" aria-label="赛题详情" role="region">
       <div id="taskDetailHero" class="task-detail-hero"></div>
-      <div class="brief-box"><div class="brief-box-head"><b id="taskBriefTitle">完整题面</b></div><pre id="taskBriefPre" class="hint-state">点击「查看完整题面」预览题面</pre></div>
+      <div class="brief-box" hidden>
+        <div class="brief-box-head"><b id="taskBriefTitle">完整题面</b><button type="button" class="mini" id="taskReadToggle" aria-controls="taskBriefPre">展开阅读</button></div>
+        <pre id="taskBriefPre"></pre>
+      </div>
     </div>
   </div>
   <div class="task-modal-foot">

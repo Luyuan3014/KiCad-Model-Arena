@@ -190,8 +190,6 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert page.locator('.task-opt.sel').get_attribute('data-task-id') == 'led-chaser'  # default still chaser
 
                     # Repro: chaser selected, filter simple -> simple tasks only, no selected row, confirm disabled.
-                    expect(page.locator('#taskBriefPre')).to_have_text('点击「查看完整题面」预览题面')
-                    page.locator('.task-opt[data-task-id="led-chaser"] .task-brief-btn').click()
                     expect(page.locator('#taskBriefPre')).to_contain_text('Chase 工程')
                     page.locator('#taskDiffFilter').select_option('简单')
                     easy_cnt = sum(1 for t in tasks.REGISTRY.values() if t['difficulty'] == '简单')
@@ -209,6 +207,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     # Zero results also disables confirm; choosing visible row updates hint; cancel discards.
                     page.locator('#taskSearch').fill('zzz-none')
                     assert page.locator('#taskList .task-opt').count() == 0
+                    expect(page.locator('#taskBriefPre')).to_be_hidden()
                     expect(page.locator('#taskConfirm')).to_be_disabled()
                     page.locator('#taskSearch').fill('')
                     assert page.locator('#taskList .task-opt').count() == easy_cnt
@@ -411,7 +410,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.locator('#modal button').click()
 
                     mark('simulated busy/complete & next-task preservation ok')
-                    # Desktop 1440x900 with unexpanded brief: all three tasks fully visible without list clipping.
+                    # The list itself used to extend behind the footer, even when all rows fit inside it.
                     page.set_viewport_size({'width': 1440, 'height': 900})
                     page.locator('#taskPickBtn').click()
                     expect(page.locator('#taskModal')).to_be_visible()
@@ -420,14 +419,22 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                         const opts = [...l.querySelectorAll('.task-opt')].map(e => e.getBoundingClientRect());
                         const lb = l.getBoundingClientRect();
                         return {n: opts.length, scrollH: l.scrollHeight, clientH: l.clientHeight,
-                                lastBottom: opts[opts.length - 1].bottom, listBottom: lb.bottom};
+                                lastBottom: opts.at(-1).bottom, listBottom: lb.bottom,
+                                footer: document.querySelector('.task-modal-foot').getBoundingClientRect().top};
                     }""")
                     assert um['n'] == len(tasks.REGISTRY) and um['scrollH'] <= um['clientH'] + 1 and um['lastBottom'] <= um['listBottom'] + 1, um
+                    assert um['listBottom'] <= um['footer'], um
+                    page.locator('.task-opt[data-task-id="relay-driver"]').click()
+                    expect(page.locator('#taskBriefPre')).to_contain_text('RelayDriver 工程')
+                    assert page.locator('#taskBriefPre').text_content().strip() == (ROOT/'task'/'relay-driver'/'brief.txt').read_text('utf-8').strip()
 
                     # Expand long brief: confirm remains visible in viewport and clickable.
                     page.locator('.task-opt[data-task-id="timer-led"] .task-brief-btn').click()
                     expect(page.locator('#taskBriefPre')).to_contain_text('Timer 工程')
-                    assert page.locator('#taskModal').evaluate("el => el.classList.contains('brief-open')")
+                    expect(page.locator('#taskDetailHero')).to_be_hidden()
+                    expect(page.locator('.task-opt.sel')).to_have_attribute('data-task-id', 'relay-driver')
+                    page.locator('#taskReadToggle').click()
+                    expect(page.locator('#taskDetailHero')).to_be_visible()
                     cb = page.locator('#taskConfirm').bounding_box()
                     assert cb['y'] >= 0 and cb['y'] + cb['height'] <= 900 and page.locator('#taskConfirm').is_enabled(), cb
                     page.locator('#taskConfirm').click()
@@ -437,9 +444,24 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.set_viewport_size({'width': 1440, 'height': 600})
                     page.locator('#taskPickBtn').click()
                     expect(page.locator('#taskModal')).to_be_visible()
-                    mh_short = float(page.evaluate("getComputedStyle(document.querySelector('#taskList')).maxHeight").replace('px', ''))
-                    assert abs(mh_short - 192) < 1, mh_short  # 32vh of 600px
-                    assert page.evaluate("getComputedStyle(document.querySelector('#taskList')).overflowY") in ('auto', 'scroll')
+                    def check_picker_scroll(reader):
+                        listing = page.locator('#taskList')
+                        assert listing.evaluate("l => l.scrollHeight > l.clientHeight && getComputedStyle(l).overflowY === 'auto'")
+                        listing.evaluate('l => l.scrollTop = l.scrollHeight')
+                        last = listing.locator('.task-opt').last
+                        expect(last).to_be_in_viewport(ratio=1)
+                        last.locator('.task-brief-btn').click()
+                        expect(page.locator('#taskBriefPre')).to_contain_text('UsbSink 工程')
+                        expect(page.locator('#taskReadToggle')).to_be_in_viewport(ratio=1)
+                        assert page.locator(reader).evaluate("""pane => {
+                            pane.scrollTop = pane.scrollHeight;
+                            const pre = document.querySelector('#taskBriefPre');
+                            return pane.scrollTop > 0 && pre.scrollWidth <= pre.clientWidth &&
+                                pre.getBoundingClientRect().bottom <= document.querySelector('.task-modal-foot').getBoundingClientRect().top;
+                        }""")
+                        page.locator('#taskReadToggle').click()
+                        expect(page.locator('#taskSearch')).to_be_in_viewport(ratio=1)
+                    check_picker_scroll('.task-detail-pane')
                     page.locator('#taskClose').click()
                     expect(page.locator('#taskModal')).to_be_hidden()
 
@@ -452,7 +474,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert b1['y'] > b0['y'] + 50, (b0, b1)
                     page.locator('#taskPickBtn').click()
                     expect(page.locator('#taskModal')).to_be_visible()
-                    assert page.evaluate("getComputedStyle(document.querySelector('#taskList')).maxHeight") != 'none'  # phone keeps bounded scroll
+                    check_picker_scroll('.task-modal-body')
                     mb = page.locator('#taskModal').bounding_box()
                     assert mb['x'] >= 0 and mb['x'] + mb['width'] <= 391, mb
                     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
