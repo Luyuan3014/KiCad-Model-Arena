@@ -72,7 +72,7 @@ def base_lane(model, effort='high', passed=True, status='已交卷', usage_meta=
     d = dict(model=model, effort=effort, mode='standard', status=status, score=80, score_detail=[],
              calls=1, seconds=30, events=[], sch=1, pcb=1, parts=20, nets=17, footprints=20,
              erc=0, drc=0, open=0, parity=0, warns=0, audit_status='complete', passed=passed,
-             score_version=1, task_version=1, task_id='led-chaser', limit=2700,
+             score_version=2, task_version=1, task_id='led-chaser', limit=2700,
              usage=usage if usage is not None else {}, preflight={'ok': True})
     if usage_meta is not None:
         d['usage_meta'] = usage_meta

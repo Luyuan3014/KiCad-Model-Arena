@@ -7,6 +7,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'src'))
 import arena, tasks
+from types import SimpleNamespace
 
 
 def http_request(server, method, path, body=None, auth=True):
@@ -442,10 +443,13 @@ def run_http_cases():
                 for ext in ('pro', 'sch', 'pcb'):
                     (tdir/'Starter'/f'Probe.kicad_{ext}').write_text(f'({ext})\n', encoding='utf-8')
                 defn = dict(id='pf-broken-task', difficulty='简单', level='L1', limit=900, parts=1, nets=1,
-                            version=1, score_version=1, project='Probe', judge=tasks.DEFAULT_JUDGE_KEY,
+                            version=1, score_version=2, project='Probe', judge='pf_probe_v2',
                             meta='pf-task/task.json', brief='pf-task/brief.txt', starter='pf-task/Starter')
-                t_ok = tasks.validate_task(defn, task_root=bank)
-                with patch.dict(tasks.REGISTRY, {'pf-broken-task': t_ok}, clear=False):
+                with patch.dict(tasks.JUDGES, {'pf_probe_v2': SimpleNamespace(task_id='pf-broken-task', task_version=1, score_version=2)}, clear=False):
+                    t_ok = tasks.validate_task(defn, task_root=bank)
+                  # Rebind registry within judge patch scope below.
+                with patch.dict(tasks.JUDGES, {'pf_probe_v2': SimpleNamespace(task_id='pf-broken-task', task_version=1, score_version=2)}, clear=False), \
+                     patch.dict(tasks.REGISTRY, {'pf-broken-task': t_ok}, clear=False):
                     assert json.loads(http_request(server, 'GET', '/preflight?task_id=pf-broken-task')[1])['ready'] is True
                     (tdir/'Starter/Probe.kicad_pcb').unlink()
                     pf_t = json.loads(http_request(server, 'GET', '/preflight?task_id=pf-broken-task')[1])

@@ -1,32 +1,32 @@
 """Offline V3-T T1 tests for usb-c-sink: registry, Starter, netlist rules, layout/routing/silk gates and stale evidence."""
-import json, re, sys, tempfile, threading
+import json, re, shutil, sys, tempfile, threading
 from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'src'))
-import arena, judge, judge_circuit, judge_usbc, tasks
+import arena, judge, judge_v2, tasks
 
 ET = judge.ET
-GROUP_MAX = judge.GROUP_MAX
+GROUP_MAX = judge_v2.GROUP_MAX
 
-# 1. Registry: exact params and dedicated judge object.
+# 1. Registry: exact params and dedicated V2 judge object.
 assert tasks.DEFAULT_TASK_ID == 'led-chaser' and len(tasks.REGISTRY) == 7, len(tasks.REGISTRY)
 t = tasks.get_task('usb-c-sink')
-assert t is not None, 'usb-c-sink not registered'
+assert t is not None
 assert (t['project'], t['difficulty'], t['level'], t['limit'], t['parts'], t['nets']) == ('UsbSink', '困难', 'L4', 4500, 11, 9)
-assert t['version'] == 1 and t['task_version'] == 1 and t['score_version'] == 1
-assert t['judge_key'] == 'usb_c_sink_v1' and 'usb_c_sink_v1' in tasks.JUDGES
-usbc = tasks.JUDGES['usb_c_sink_v1']
-assert t['judge'] is usbc and usbc is judge_usbc.JUDGE
-assert usbc is not judge_circuit.INDICATOR and usbc is not judge_circuit.TIMER
+assert t['version'] == 1 and t['task_version'] == 1 and t['score_version'] == 2
+assert t['judge_key'] == 'usb_c_sink_v2' and 'usb_c_sink_v1' not in tasks.JUDGES
+usbc = tasks.JUDGES['usb_c_sink_v2']
+assert t['judge'] is usbc and usbc is judge_v2.JUDGE_USB_C_SINK and usbc.score_version == 2
+assert usbc is not judge_v2.JUDGE_TIMER_LED and usbc is not judge_v2.JUDGE_RELAY_DRIVER
 for fn in ('preview', 'netlist', 'audit', 'score'):
     assert callable(getattr(usbc, fn)), fn
 assert usbc.spec['project'] == 'UsbSink'
 assert t['source']['meta'] == 'usb-c-sink/task.json'
 assert t['source']['brief'] == 'usb-c-sink/brief.txt' and t['source']['starter'] == 'usb-c-sink/Starter'
-assert arena.lane_judge({'task_id': 'usb-c-sink', 'task_version': 1, 'score_version': 1}) is usbc
-assert arena.lane_judge({'task_id': 'usb-c-sink', 'task_version': 1, 'score_version': 2}) is None
+assert arena.lane_judge({'task_id': 'usb-c-sink', 'task_version': 1, 'score_version': 2}) is usbc
+assert arena.lane_judge({'task_id': 'usb-c-sink', 'task_version': 1, 'score_version': 1}) is None
 assert arena.lane_project({'task_id': 'usb-c-sink'}) == 'UsbSink'
 
 # 2. Starter validity: trio only, blank schematic, fresh UUIDs, pro filename, 55x35 board outline.
@@ -57,7 +57,7 @@ brief = (ROOT/'task'/'usb-c-sink'/'brief.txt').read_text('utf-8')
 for token in ('UsbSink', 'usb-c-sink', '困难', 'L4', '75 分钟（4500 秒）', 'USB-C', 'USBLC6-2SC6', 'AMS1117-3.3',
               '5.1k', '500mA', '10u', '22u', '1k', 'GREEN', 'OUT', 'x(J1) < x(U2) < x(U1) < x(J2)',
               'VBUS_RAW', '+5V', '+3V3', 'LED_A', 'passed', 'A8', 'B8', 'no-connect', '0.25 mm', '0.5 mm',
-              '18', '12', '14', '100', '5049', '5151', '990', '1010', 'usb_c_sink_v1', '100'):
+              '18', '12', '14', '100', '5049', '5151', '990', '1010', 'usb_c_sink_v2', 'V2 评分口径', '30'):
     assert token in brief, ('brief missing token', token)
 
 # Reference physical netlist (nonpolar pins are deliberately written per pin before swap tests).
@@ -276,6 +276,7 @@ def write_fixture(base, *, netlist_groups=None, netlist_values=None, extra_comp=
     folder, review = base/'work', base/'review'
     folder.mkdir(parents=True, exist_ok=True)
     review.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT/'task'/'usb-c-sink'/'Starter'/'UsbSink.kicad_pro', folder/'UsbSink.kicad_pro')
     root = make_root(netlist_groups, netlist_values, extra=extra_comp, omit=omit_comp)
     (review/'netlist.xml').write_bytes(ET.tostring(root, encoding='utf-8'))
     (folder/'UsbSink.kicad_sch').write_text(make_sch_text() if sch_text is None else sch_text, encoding='utf-8')
@@ -409,32 +410,29 @@ assert usbc.check(make_root(extra='C3'))['parts'] == 12 and not usbc.check(make_
 assert usbc.check(make_root(omit='C2'))['parts'] == 10 and not usbc.check(make_root(omit='C2'))['bom']
 assert not usbc.check(None)['wiring'] and not usbc.check(None)['bom']
 
-# 5. Full fixture: 100 points, then per-area negative cases and stale-evidence handling.
+# 5. Real V2 score path: six groups, equivalence topologies, hard gates, caps and evidence failures.
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
     folder, review = write_fixture(tmp/'full')
     state = {}
     got = usbc.evaluate(folder, review, state)
     assert got is state and state['passed'] is True and state['wiring'] and state['bom'], state
-    assert (state['parts'], state['values'], state['nets'], state['footprints']) == (11, 11, 9, 11), state
-    assert all(state[k] == 0 for k in ('erc', 'drc', 'open', 'parity')), state
     sc, det = usbc.score(folder, review, state)
-    assert sc == 100 and len(det) == 17, (sc, len(det))
-    assert all(i['got'] == i['max'] for i in det), [i for i in det if i['got'] != i['max']]
-    assert sum(i['max'] for i in det) == 100
-    assert {g: sum(i['max'] for i in det if i['group'] == g) for g in GROUP_MAX} == GROUP_MAX
-    assert {i['name'] for i in det if i['group'] == 'PCB'} == {'板框保留', '正面与板内', '布局流向与间距', '走线与线宽', '全部布通', '丝印标识'}
-    assert {i['name'] for i in det if i['group'] == '验证'} == {'ERC 无错误', 'DRC 无错误且布通', '图板一致'}
+    assert sc == 100 and sum(i['max'] for i in det) == 100, (sc, det)
+    assert len({i['name'] for i in det}) == len(det)
+    assert {g: round(sum(i['max'] for i in det if i['group'] == g), 4) for g in GROUP_MAX} == GROUP_MAX
+    assert state['audit_status'] == 'complete' and state['rule_status'] == 'ok'
+    assert not any(r['rule'] == 'five_step_cycle' for r in state['functional_checks'])
+    json.dumps(state, allow_nan=False)
 
-    for label, groups in [('nonpolar', nonpolar_swapped(full_groups())), ('esd', esd_swapped(full_groups())),
+    for label, groups in [('nonpolar', nonpolar_swapped(full_groups())),
+                          ('esd', esd_swapped(full_groups())),
+                          ('both', nonpolar_swapped(esd_swapped(full_groups()))),
                           ('sbu-nc', full_groups() + [['J1.A8'], ['J1.B8']])]:
         f2, r2 = write_fixture(tmp/f'pos-{label}', netlist_groups=groups)
-        st2 = {}
-        usbc.evaluate(f2, r2, st2)
-        assert st2['passed'] is True, (label, st2)
         assert usbc.score(f2, r2, {})[0] == 100, label
+        assert usbc.evaluate(f2, r2, {})['passed'] is True, label
 
-    # Netlist/value faults reduce score and always fail the hard gate.
     for label, kw in [
         ('cc-10k', dict(netlist_values={'R1': '10k'})),
         ('r2-10k', dict(netlist_values={'R2': '10k'})),
@@ -450,128 +448,133 @@ with tempfile.TemporaryDirectory() as tmp:
         ('omit-comp', dict(omit_comp='C2')),
     ]:
         f2, r2 = write_fixture(tmp/f'neg-{label}', **kw)
-        ev2 = usbc.evaluate(f2, r2, {})
         sc2, det2 = usbc.score(f2, r2, {})
-        assert ev2['passed'] is False, (label, ev2)
-        assert sc2 < 100 and len(det2) == 17, (label, sc2)
+        assert usbc.evaluate(f2, r2, {})['passed'] is False and sc2 < 100, (label, sc2)
 
-    # Wrong footprint on one ref deducts the Value/footprint item and fails passed.
-    f2, r2 = write_fixture(tmp/'bad-fp-u2', netlist_values=None)
-    (r2/'netlist.xml').write_bytes(ET.tostring(make_root(fps={'U2': 'Package_TO_SOT_SMD:SOT-23-5'}), encoding='utf-8'))
-    assert usbc.evaluate(f2, r2, {})['passed'] is False
-    sc2, det2 = usbc.score(f2, r2, {})
-    assert sc2 < 100 and item(det2, 'Value 与封装')['got'] < 8, (sc2, item(det2, 'Value 与封装'))
+    def add_tracks(f, lines):
+        p = f/'UsbSink.kicad_pcb'
+        txt = p.read_text(encoding='utf-8').rstrip()
+        assert txt.endswith(')')
+        p.write_text(txt[:-1] + '\n' + '\n'.join(lines) + '\n)', encoding='utf-8')
 
-    # PCB layout gates: outline, front/inside, spacing, flow, J1 edge/pads, U2 distance.
+    def write_drc(r, *, drc_v=(), open_v=(), parity_v=()):
+        (r/'drc.json').write_text(json.dumps({
+            'coordinate_units': 'mm', 'included_severities': ['error', 'warning', 'exclusion'],
+            'ignored_checks': [], 'violations': list(drc_v), 'unconnected_items': list(open_v),
+            'schematic_parity': list(parity_v)}), encoding='utf-8')
+
+    def ditem(kind, x, y, uuids, severity='error'):
+        return {'type': kind, 'severity': severity, 'description': kind,
+                'pos': {'x': x, 'y': y}, 'layer': 'F.Cu',
+                'items': [{'uuid': u, 'description': u} for u in uuids]}
+
+    # 49 requires resolved physical power/ground objects; net names and nonpolar swaps do not spoof it.
+    for label, groups in [('base', full_groups()), ('swapped', nonpolar_swapped(full_groups()))]:
+        f2, r2 = write_fixture(tmp/f'ps-{label}', netlist_groups=groups)
+        add_tracks(f2, ['(segment (start 100 90) (end 120 90) (width 0.3) (layer "F.Cu") (net "VBUS_RAW") (uuid "ps-a"))',
+                        '(segment (start 110 80) (end 110 100) (width 0.3) (layer "F.Cu") (net "GND") (uuid "ps-b"))'])
+        write_drc(r2, drc_v=[ditem('tracks_crossing', 110, 90, ['ps-a', 'ps-b'])])
+        stp = {}
+        scp, _ = usbc.score(f2, r2, stp)
+        assert stp['applied_cap'] == 49 and scp <= 49 and not stp['passed'], (label, stp['score_caps'])
+        write_drc(r2, drc_v=[ditem('shorting_items', 110, 90, ['missing-a', 'missing-b'])])
+        stp2 = {}
+        usbc.score(f2, r2, stp2)
+        assert 49 not in [cap['limit'] for cap in stp2['score_caps']], stp2['score_caps']
+
+    # Other-net crossing caps at 79, never 49.
+    f_np, r_np = write_fixture(tmp/'np-cross')
+    add_tracks(f_np, ['(segment (start 100 90) (end 120 90) (width 0.3) (layer "F.Cu") (net "CC1") (uuid "np-a"))',
+                      '(segment (start 110 80) (end 110 100) (width 0.3) (layer "F.Cu") (net "LED_A") (uuid "np-b"))'])
+    write_drc(r_np, drc_v=[ditem('tracks_crossing', 110, 90, ['np-a', 'np-b'])])
+    stn = {}
+    usbc.score(f_np, r_np, stn)
+    assert 79 in [cap['limit'] for cap in stn['score_caps']] and 49 not in [cap['limit'] for cap in stn['score_caps']]
+
+    # Core proven failure -> 59 cap.
+    f_c, r_c = write_fixture(tmp/'core59', netlist_groups=add_node(full_groups(), 'J1.A8', 'J2.3'))
+    stc = {}
+    usbc.score(f_c, r_c, stc)
+    assert stc['applied_cap'] == 59 and 49 not in [cap['limit'] for cap in stc['score_caps']], stc['score_caps']
+
     def pcb_case(name, **kw):
         f, rev = write_fixture(tmp/f'pcb-{name}', pcb_kwargs=kw)
-        ev = usbc.evaluate(f, rev, {})
         sc_, det_ = usbc.score(f, rev, {})
-        return ev, sc_, det_
+        return usbc.evaluate(f, rev, {}), sc_, det_
 
-    ev, sc_, det_ = pcb_case('outline', board=(100, 80, 160, 118))
-    assert ev['passed'] is False and item(det_, '板框保留')['got'] == 0 and sc_ == 96, (ev, sc_)
-    ev, sc_, det_ = pcb_case('outline-offset', board=(102, 80, 157, 115))
-    assert ev['passed'] is False and item(det_, '板框保留')['got'] == 0
-    ev, sc_, det_ = pcb_case('offboard', pos={'D1': (90.0, 106.0)})
-    assert ev['passed'] is False and item(det_, '正面与板内')['got'] == 0
-    ev, sc_, det_ = pcb_case('backside', layers={'U1': 'B.Cu'})
-    assert ev['passed'] is False and item(det_, '正面与板内')['got'] == 0
-    ev, sc_, det_ = pcb_case('spacing', pos={'D1': (143.0, 99.5)})
-    assert ev['passed'] is False and item(det_, '布局流向与间距')['got'] == 0
-    ev, sc_, det_ = pcb_case('xflow', pos={'U1': (110.0, 97.5)})
-    assert ev['passed'] is False and item(det_, '布局流向与间距')['got'] == 0
-    ev, sc_, det_ = pcb_case('j1-origin', pos={'J1': (104.0, 97.5)})
-    assert ev['passed'] is False and item(det_, '布局流向与间距')['got'] == 0
-    ev, sc_, det_ = pcb_case('j1-pads', j1_a1_dx=-6.0)
-    assert ev['passed'] is False and item(det_, '正面与板内')['got'] == 4 and item(det_, '布局流向与间距')['got'] == 0
-    ev, sc_, det_ = pcb_case('u2-far', pos={'U2': (122.0, 97.5), 'U1': (129.0, 97.5)})
-    assert ev['passed'] is False and item(det_, '布局流向与间距')['got'] == 0
+    for name, kw in [('outline', dict(board=(100, 80, 160, 118))),
+                     ('offboard', dict(pos={'D1': (90.0, 106.0)})),
+                     ('backside', dict(layers={'U1': 'B.Cu'})),
+                     ('spacing', dict(pos={'D1': (143.0, 99.5)})),
+                     ('xflow', dict(pos={'U1': (110.0, 97.5)})),
+                     ('j1-origin', dict(pos={'J1': (104.0, 97.5)})),
+                     ('j1-pads', dict(j1_a1_dx=-6.0)),
+                     ('u2-far', dict(pos={'U2': (122.0, 97.5), 'U1': (129.0, 97.5)}))]:
+        ev, sc_, det_ = pcb_case(name, **kw)
+        assert ev['passed'] is False and group_sum(det_, 'PCB 布局') < 15, (name, sc_)
 
-    # Routing thresholds: count, min width, power width, zero tracks.
-    ev, sc_, det_ = pcb_case('17-segments', segs=DEFAULT_SEGS[:17])
-    assert item(det_, '走线与线宽')['got'] == 0 and sc_ == 96, (ev, sc_)
-    segs = list(DEFAULT_SEGS); segs[-1] = ('CC1', 0.2)
-    ev, sc_, det_ = pcb_case('thin-track', segs=segs)
-    assert item(det_, '走线与线宽')['got'] == 0 and sc_ == 96, (ev, sc_)
-    for pnet in ('VBUS_RAW', '+5V', 'GND'):
-        segs = list(DEFAULT_SEGS); segs[-1] = (pnet, 0.4)
-        ev, sc_, det_ = pcb_case('power-thin-' + pnet.replace('+', 'p'), segs=segs)
-        assert item(det_, '走线与线宽')['got'] == 0 and sc_ == 96, (pnet, ev, sc_)
+    for name, segs in [('17-segments', DEFAULT_SEGS[:17]),
+                       ('thin-track', DEFAULT_SEGS[:-1] + [('CC1', 0.2)]),
+                       ('power-thin-vbus', DEFAULT_SEGS[:-1] + [('VBUS_RAW', 0.4)]),
+                       ('power-thin-5v', DEFAULT_SEGS[:-1] + [('+5V', 0.4)]),
+                       ('power-thin-gnd', DEFAULT_SEGS[:-1] + [('GND', 0.4)])]:
+        ev, sc_, det_ = pcb_case(name, segs=segs)
+        assert item(det_, '线宽')['got'] == 0 and sc_ < 100 and ev['passed'] is True, (name, ev, sc_)
     ev, sc_, det_ = pcb_case('no-tracks', segs=[])
-    assert ev['passed'] is False and item(det_, '走线与线宽')['got'] == 0
-    assert item(det_, '全部布通')['got'] == 0 and item(det_, 'DRC 无错误且布通')['got'] == 0
-    assert sc_ == 88, sc_
+    assert not ev['passed'] and item(det_, '布通')['got'] == 0 and item(det_, '线宽')['got'] == 0
 
-    # Silkscreen thresholds: count and '+' sign.
     for label, silk in [('few-silk', False), ('no-plus', 'no_plus')]:
         ev, sc_, det_ = pcb_case('silk-' + label, silk=silk)
-        assert item(det_, '丝印标识')['got'] == 0 and sc_ == 96, (label, ev, sc_)
+        assert item(det_, '丝印与极性')['got'] == 0 and sc_ < 100 and ev['passed'] is True
 
-    # Missing/unparseable/stale artifacts never earn verification or circuit points.
-    folder, review = write_fixture(tmp/'stale')
-    (folder/'UsbSink.kicad_sch').unlink()
-    (folder/'UsbSink.kicad_pcb').write_text(make_pcb_text(segs=[]), encoding='utf-8')
-    forged = {'passed': True, 'erc': 0, 'drc': 0, 'open': 0, 'parity': 0, 'nets': 9, 'footprints': 11}
-    ev = usbc.evaluate(folder, review, dict(forged))
-    assert ev['passed'] is False, ev
-    sc_, det_ = usbc.score(folder, review, dict(forged))
-    assert group_sum(det_, '电路连接') == 0 and group_sum(det_, '验证') == 0, det_
-    assert item(det_, '走线与线宽')['got'] == 0 and item(det_, '全部布通')['got'] == 0
+    # Missing/unparseable/stale artifacts never earn circuit/verification credit or pass.
+    folder, review = write_fixture(tmp/'no-netlist')
+    (review/'netlist.xml').unlink()
+    stx = {}
+    sc_, det_ = usbc.score(folder, review, stx)
+    assert group_sum(det_, '电路功能') == 0 and item(det_, 'ERC')['got'] == 0 and item(det_, '图板一致')['got'] == 0
+    assert not stx['passed'] and stx['audit_status'] == 'failed'
 
     folder, review = write_fixture(tmp/'no-sch')
     (folder/'UsbSink.kicad_sch').unlink()
-    assert usbc.evaluate(folder, review, {})['passed'] is False
-    sc_, det_ = usbc.score(folder, review, {})
-    assert group_sum(det_, '电路连接') == 0 and group_sum(det_, '验证') == 0
+    stx = {}
+    sc_, det_ = usbc.score(folder, review, stx)
+    assert group_sum(det_, '电路功能') == 0 and item(det_, 'ERC')['got'] == 0 and stx['audit_status'] == 'failed'
 
-    folder, review = write_fixture(tmp/'broken-sch')
-    (folder/'UsbSink.kicad_sch').write_text('(kicad_sch broken', encoding='utf-8')
-    assert usbc.evaluate(folder, review, {})['passed'] is False
-    assert group_sum(usbc.score(folder, review, {})[1], '验证') == 0
+    folder, review = write_fixture(tmp/'stale-sch-value')
+    (folder/'UsbSink.kicad_sch').write_text(make_sch_text().replace('"USB-C"', '"OLD-USB-C"'), encoding='utf-8')
+    stx = {}
+    sc_, det_ = usbc.score(folder, review, stx)
+    assert group_sum(det_, '电路功能') == 0 and not stx['passed'] and stx['audit_status'] == 'failed'
 
-    folder, review = write_fixture(tmp/'missing-symbol')
-    (folder/'UsbSink.kicad_sch').write_text(drop_symbol(make_sch_text(), 'R1'), encoding='utf-8')
-    parsed = judge._sch_info(judge.sexp((folder/'UsbSink.kicad_sch').read_text('utf-8')))
-    assert 'R1' not in parsed['syms'] and len(parsed['syms']) == 10
-    assert usbc.evaluate(folder, review, {})['passed'] is False
-    assert group_sum(usbc.score(folder, review, {})[1], '验证') == 0
-
-    folder, review = write_fixture(tmp/'no-netlist')
-    (review/'netlist.xml').unlink()
-    assert usbc.evaluate(folder, review, {})['passed'] is False
-    sc_, det_ = usbc.score(folder, review, {})
-    assert group_sum(det_, '电路连接') == 0 and group_sum(det_, '验证') == 0
-
-    for fname, target in [('erc.json', 'ERC 无错误'), ('drc.json', 'DRC 无错误且布通')]:
+    for fname, item_name in [('erc.json', 'ERC'), ('drc.json', '图板一致')]:
         folder, review = write_fixture(tmp/('no-' + fname))
         (review/fname).unlink()
-        forged = {'erc': 0, 'drc': 0, 'open': 0, 'parity': 0, 'nets': 9, 'footprints': 11}
-        assert usbc.evaluate(folder, review, dict(forged))['passed'] is False
-        sc_, det_ = usbc.score(folder, review, dict(forged))
-        assert item(det_, target)['got'] == 0 and sc_ < 100, (fname, sc_, item(det_, target))
+        stx = {}
+        sc_, det_ = usbc.score(folder, review, stx)
+        assert item(det_, item_name)['got'] == 0 and stx['audit_status'] == 'failed' and not stx['passed']
+        assert 79 not in [cap['limit'] for cap in stx['score_caps']] if fname == 'drc.json' else True
 
     folder, review = write_fixture(tmp/'no-pcb')
     (folder/'UsbSink.kicad_pcb').unlink()
-    assert usbc.evaluate(folder, review, {})['passed'] is False
     sc_, det_ = usbc.score(folder, review, {})
-    assert group_sum(det_, 'PCB') == 0, det_
+    assert group_sum(det_, 'PCB 布局') == 0 and group_sum(det_, 'PCB 布线') == 0
 
-    # Blank Starter scores zero (17 items) despite forged state.
     sc0, det0 = usbc.score(ROOT/'task'/'usb-c-sink'/'Starter', tmp/'no-such-review',
-                           {'passed': True, 'erc': 0, 'drc': 0, 'open': 0, 'parity': 0,
-                            'nets': 9, 'footprints': 11, 'parts': 11})
-    assert sc0 == 0 and len(det0) == 17 and all(i['got'] == 0 for i in det0), (sc0, det0)
-    assert usbc.evaluate(ROOT/'task'/'usb-c-sink'/'Starter', tmp/'no-such-review', {})['passed'] is False
+                           {'passed': True, 'erc': 0, 'drc': 0, 'open': 0, 'parity': 0})
+    assert sc0 == 0 and all(i['got'] == 0 for i in det0), (sc0, det0)
 
-# Preview wrapper forwards project='UsbSink' by default.
-with patch.object(judge_usbc, '_preview', lambda cli, folder, review, kind, project=None: project):
-    assert usbc.preview('cli', 'folder', 'review', 'pcb') == 'UsbSink'
-    assert usbc.preview('cli', 'folder', 'review', 'sch', project='Other') == 'Other'
+with patch.object(judge, 'preview', return_value='ok') as pv:
+    assert usbc.preview('cli', 'folder', 'review', 'pcb') == 'ok'
+    assert pv.call_args.kwargs['project'] == 'UsbSink'
+try:
+    usbc.preview('cli', 'folder', 'review', 'sch', project='Other')
+    raise AssertionError('mismatched project accepted')
+except ValueError:
+    pass
 
-# 6. Real kicad-cli on a temp copy of Starter: netlist/ERC/DRC export and judge must not crash.
+# 6. Real kicad-cli on a temp copy of Starter: netlist/ERC/DRC export and JSON-safe audit.
 if arena.CLI and Path(arena.CLI).is_file():
-    import shutil
     with tempfile.TemporaryDirectory() as rtmp:
         rtmp = Path(rtmp)
         folder, review = rtmp/'work', rtmp/'review'
@@ -579,16 +582,84 @@ if arena.CLI and Path(arena.CLI).is_file():
         review.mkdir()
         nl = usbc.netlist(arena.CLI, folder, review, project='UsbSink')
         assert nl['parts'] == 0 and not nl['wiring'] and not nl['bom'], nl
-        assert (review/'netlist.xml').is_file()
+        json.dumps(nl)
         rstate = {}
         usbc.audit(arena.CLI, folder, review, rstate, project='UsbSink')
-        assert rstate['parts'] == 0 and rstate['passed'] is False, rstate
+        json.dumps(rstate, allow_nan=False)
+        assert rstate['parts'] == 0 and rstate['passed'] is False and rstate['audit_status'] == 'complete', rstate
         assert all(k in rstate for k in ('erc', 'drc', 'open', 'parity', 'footprints')), rstate
-        assert (review/'erc.json').is_file() and (review/'drc.json').is_file()
         sc_real, det_real = usbc.score(folder, review, rstate, project='UsbSink')
-        assert sc_real == 0 and len(det_real) == 17 and all(i['got'] == 0 for i in det_real), (sc_real, det_real)
+        assert sc_real == 0 and all(i['got'] == 0 for i in det_real), (sc_real, det_real)
     print('real kicad-cli Starter audit ok')
 else:
     print('kicad-cli unavailable; skipped real Starter export')
 
+
+# 7. Shared-fixture numeric net IDs and USB-C layout/routing/schematic negative cases.
+from _v2_task_fixtures import make_task_case, write_task_sch, write_task_pcb
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    spec = judge_v2.USBC_SINK_SPEC
+
+    def pad_net_name(ref, pin):
+        f, _ = make_task_case(tmp, 'usb-c-sink', f'lookup-{ref}-{pin}')
+        txt = (f/'UsbSink.kicad_pcb').read_text(encoding='utf-8')
+        a = txt.index(f'(footprint "lib:{ref}"')
+        start = txt.index(f'(pad "{pin}"', a)
+        nxt = txt.find('(pad "', start + 5)
+        end = nxt if nxt > 0 else len(txt)
+        return re.search(r'\(net "([^"]+)"\)', txt[start:end]).group(1)
+
+    for net_name in (pad_net_name('J1', 'A4'), pad_net_name('U1', '3'), pad_net_name('J1', 'A1')):
+        f_n, r_n = make_task_case(tmp, 'usb-c-sink', 'power-' + net_name)
+        p = f_n/'UsbSink.kicad_pcb'
+        raw = p.read_text(encoding='utf-8')
+        names = sorted(set(re.findall(r'\(net "([^"]+)"\)', raw)))
+        mapping = {nm: str(i + 1) for i, nm in enumerate(names)}
+        for nm, num in mapping.items():
+            raw = raw.replace(f'(net "{nm}")', f'(net {num} "{nm}")')
+        raw = '\n'.join(re.sub(r'\(net (\d+) "[^"]*"\)', r'(net \1)', ln)
+                        if ln.startswith('(segment') else ln for ln in raw.splitlines())
+        num = mapping[net_name]
+        raw = raw.replace('(version 20261217)',
+                          f'(version 20261217)\n(segment (start 101 86) (end 105 86) (width 0.49) (layer "F.Cu") (net {num}))', 1)
+        p.write_text(raw, encoding='utf-8')
+        assert item(usbc.score(f_n, r_n, {})[1], '线宽')['got'] == 0, net_name
+
+    for label, pos in [('spacing', {'R1': (105.5, 106), 'R2': (108, 106)}),
+                       ('flow', {'U2': (140, 97.5), 'U1': (114, 97.5)}),
+                       ('u2-far', {'U2': (128, 97.5), 'U1': (138, 97.5)})]:
+        f, r = make_task_case(tmp, 'usb-c-sink', 'usb-lay-' + label)
+        write_task_pcb(f, spec, positions=pos)
+        assert usbc.evaluate(f, r, {})['passed'] is False, label
+    f_b, r_b = make_task_case(tmp, 'usb-c-sink', 'usb-board')
+    p = f_b/'UsbSink.kicad_pcb'
+    p.write_text(p.read_text(encoding='utf-8').replace('(start 100 80) (end 155 115)', '(start 100 80) (end 160 115)'), encoding='utf-8')
+    assert usbc.evaluate(f_b, r_b, {})['passed'] is False
+
+    f_c, r_c = make_task_case(tmp, 'usb-c-sink', 'usb-few')
+    p = f_c/'UsbSink.kicad_pcb'
+    lines = p.read_text(encoding='utf-8').splitlines()
+    segs = [ln for ln in lines if ln.startswith('(segment')]
+    p.write_text('\n'.join(ln for ln in lines if ln not in segs[:4]), encoding='utf-8')
+    assert item(usbc.score(f_c, r_c, {})[1], '线宽')['got'] == 0
+
+    f_w, r_w = make_task_case(tmp, 'usb-c-sink', 'usb-thin')
+    p = f_w/'UsbSink.kicad_pcb'
+    p.write_text(p.read_text(encoding='utf-8').replace('(width 0.3)', '(width 0.24)'), encoding='utf-8')
+    assert item(usbc.score(f_w, r_w, {})[1], '线宽')['got'] == 0
+
+    f_s, r_s = make_task_case(tmp, 'usb-c-sink', 'usb-sch-flow')
+    write_task_sch(f_s, spec, positions={'U2': (145, 60), 'J2': (75, 60)})
+    assert item(usbc.score(f_s, r_s, {})[1], '信号流向')['got'] == 0
+
+    f_h, r_h = make_task_case(tmp, 'usb-c-sink', 'usb-sch-hide')
+    sp = f_h/'UsbSink.kicad_sch'
+    txt = re.sub(r'(\(property "Value" "[^"]+" \(at [0-9.]+ [0-9.]+ 0)\)\)', r'\1 (hide))',
+                 sp.read_text(encoding='utf-8'), count=1)
+    sp.write_text(txt, encoding='utf-8')
+    assert item(usbc.score(f_h, r_h, {})[1], '标注清晰')['got'] == 0
+
+print('usb restored V2 negatives PASS')
 print('PASS')

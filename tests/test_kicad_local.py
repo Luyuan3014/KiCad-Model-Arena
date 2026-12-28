@@ -10,7 +10,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'src'))
 import arena
-import judge_circuit
 import tasks
 
 
@@ -34,7 +33,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(lambda mode: probe(root, mode), ['standard','full','legacy','engineer']))
     folder, review = root/'standard', root/'standard-review'
-    judge = judge_circuit.INDICATOR
+    judge = tasks.get_task('led-indicator')['judge']
     initial = judge.netlist(arena.CLI, folder, review)
     assert not initial['wiring'] and not initial['bom'] and initial['parts'] == 3
     sch = folder/'Indicator.kicad_sch'
@@ -43,9 +42,11 @@ with tempfile.TemporaryDirectory() as tmp:
     fixed = judge.netlist(arena.CLI, folder, review)
     assert fixed['wiring'] and fixed['bom'], fixed
     state = {'mode':'engineer'}
-    judge_circuit.OPEN_LED.audit(arena.CLI, folder, review, state)
+    open_judge = tasks.get_task('open-led')['judge']
+    open_judge.audit(arena.CLI, folder, review, state)
     assert not state['passed'] and state['wiring'] and state['bom']  # still no PCB
     if arena.CLI.with_name('ngspice.dll').is_file():
-        assert [round(v,3) for v in state['spice_mA']] == [2.525, 3.485]
-    print(state['spice_note'])
+        assert [round(v, 3) for v in state['simulation']['currents_mA']] == [2.525, 3.485]
+        assert state['simulation']['status'] == 'pass'
+    print(state['simulation']['note'])
 print('PASS')

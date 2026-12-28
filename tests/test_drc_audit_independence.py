@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'src'))
-import arena, judge
+import arena, judge, judge_v2
 
 
 def write_case(base, drc):
@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             raise AssertionError('replay endpoint accepted a violation without severity')
 
-    # Formal audit keeps the original counting code: optional diagnostic fields are ignored.
+    # Raw judge.audit records CLI counts without judging pass; strict V2 scorer validates report structure.
     folder, review = write_case(tmp/'malformed', malformed)
     state = {}
     with patch.object(judge, 'netlist', return_value={'bom': True, 'wiring': True}), \
@@ -78,9 +78,10 @@ with tempfile.TemporaryDirectory() as tmp:
         judge.audit('kicad-cli', folder, review, state, project='Chase')
     assert state['drc'] == 1 and state['warns'] == 1, state
     assert state['open'] == 1 and state['parity'] == 1, state
-    assert state['footprints'] == 20 and state['passed'] is False, state
+    assert state['footprints'] == 20 and 'passed' not in state, state
+    assert judge_v2._parse_drc_report_full(review/'drc.json')['ok'] is False
 
-    # Minimal empty arrays still pass formal audit without replay-only metadata.
+    # Minimal empty arrays are accepted by both raw audit and strict V2 report parser.
     clean = {'violations': [], 'unconnected_items': [], 'schematic_parity': []}
     folder, review = write_case(tmp/'clean', clean)
     state = {}
@@ -88,7 +89,8 @@ with tempfile.TemporaryDirectory() as tmp:
             patch.object(judge, 'run'):
         judge.audit('kicad-cli', folder, review, state, project='Chase')
     assert state['drc'] == 0 and state['warns'] == 0 and state['open'] == 0 and state['parity'] == 0, state
-    assert state['footprints'] == 20 and state['passed'] is True, state
+    assert state['footprints'] == 20 and 'passed' not in state, state
+    assert judge_v2._parse_drc_report_full(review/'drc.json')['ok'] is True
 
     # Original exception semantics: missing severity is a formal audit KeyError.
     folder, review = write_case(tmp/'missing-severity', missing_severity)

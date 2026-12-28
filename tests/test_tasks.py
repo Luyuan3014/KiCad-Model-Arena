@@ -8,6 +8,7 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'src'))
 import arena, judge, tasks
+from types import SimpleNamespace
 
 
 def build_fixture(base):
@@ -20,7 +21,7 @@ def build_fixture(base):
     for ext in ('pro', 'sch', 'pcb'):
         (st/f'Demo.kicad_{ext}').write_text(f'({ext} content)\n', encoding='utf-8')
     return dict(id='demo-task', difficulty='简单', level='L2', limit=1800, parts=10, nets=8, version=2,
-                score_version=1, project='Demo', judge='led_chaser_v1',
+                score_version=2, project='Demo', judge='demo_v2',
                 meta='task.json', brief='brief.txt', starter='Starter')
 
 
@@ -42,14 +43,14 @@ def assert_public(meta):
         assert secret not in blob, (secret, blob)
 
 
-# Default registration reuses task/ files and V1 scoring in place.
+# Default registration reuses task/ files and unified V2 scoring in place.
 default = tasks.get_task(tasks.DEFAULT_TASK_ID)
 assert default and default['id'] == 'led-chaser' and tasks.DEFAULT_TASK_ID == 'led-chaser'
 assert default['brief_path'] == (ROOT/'task'/'brief.txt').resolve()
 assert default['starter_dir'] == (ROOT/'task'/'Starter').resolve()
 assert default['judge'] is tasks.JUDGES['led_chaser_v2'] and default['judge_key'] == 'led_chaser_v2'
 assert default['score_version'] == 2 and default['version'] == 1 and default['task_version'] == 1
-assert tasks.JUDGES['led_chaser_v1'] is judge and arena.lane_judge({'task_id': 'led-chaser', 'score_version': 1}) is judge
+assert 'led_chaser_v1' not in tasks.JUDGES and arena.lane_judge({'task_id': 'led-chaser', 'score_version': 1}) is None
 assert arena.lane_judge({'task_id': 'led-chaser', 'score_version': 2}) is tasks.JUDGES['led_chaser_v2']
 pub = tasks.public_task(default)
 assert_public(pub)
@@ -63,7 +64,9 @@ for bad_id in ('unknown', '../led-chaser', 'LED-CHASER', '', None, 123, 'a/b', '
     assert tasks.get_task(bad_id) is None, bad_id
 
 # Synthetic fixture validation and rejection matrix.
-with tempfile.TemporaryDirectory() as tmp:
+with patch.dict(tasks.JUDGES, {'demo_v2': SimpleNamespace(task_id='demo-task', task_version=2, score_version=2),
+                              'unreg_v2': SimpleNamespace(task_id='unregistered', task_version=2, score_version=2)},
+                clear=False), tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
     bank = tmp/'bank'
     sub = bank
@@ -89,7 +92,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Unregistered directory on disk is not discoverable by ID.
     unreg = bank/'unregistered'
     unreg_def = build_fixture(unreg)
-    unreg_def['id'] = 'unregistered'
+    unreg_def.update(id='unregistered', judge='unreg_v2')
     assert tasks.validate_task(unreg_def, unreg)['id'] == 'unregistered'
     assert tasks.get_task('unregistered') is None
 

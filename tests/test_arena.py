@@ -10,6 +10,25 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'src'))
 import arena, judge, judge_v2
 
+with tempfile.TemporaryDirectory() as tmp:
+    review=Path(tmp)/'A-review'
+    review.mkdir()
+    lane=arena.fresh()[0]
+    diag=b'INFO codex_otel.trace_safe: event.name="codex.sse_event" event.kind=response.completed '
+    arena.consume_diagnostics(io.BytesIO(
+        b'warning\n'+diag+b'input_token_count=34000 output_token_count=90 cached_token_count=30000\n'
+        +diag+b'input_token_count=12000 output_token_count=30\n'
+        +diag+b'input_token_count=-3 output_token_count=50\n'
+        +b'INFO codex_otel.trace_safe: event.name="codex.user_prompt" prompt_length=456\n'),lane,review)
+    assert lane['context_usage']==dict(input=12000,output=30,responses=2) and not lane['usage']
+    assert (review/'codex.log').read_bytes()==b'warning\n'
+    (review/'events.txt').write_text('private message\n'+'0 run_drc\n'*9,encoding='utf-8')
+    lane.update(events=['00:00  run_drc']*6,calls=9)
+    arena.restore_tool_events(Path(tmp),'A',lane)
+    assert lane['events']==['00:00  run_drc']*9
+    for n in range(arena.EVENT_LIMIT):arena.event(lane,str(n))
+    assert len(lane['events'])==arena.EVENT_LIMIT and lane['events'][-1]=='00:00  0'
+
 for unit, limit, window, expected in [('bytes',10000,128000,32768),('tokens',10000,128000,10000),
                                        ('bytes',64000,200000,64000),('bytes',10000,32000,10000)]:
     config=dict(context_window=window,truncation_policy=dict(mode=unit,limit=limit))
@@ -176,7 +195,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         def mk(model,effort,status='已交卷',score=None,passed=False,usage=None):
             d=dict(model=model,effort=effort,status=status,calls=5,events=[],seconds=60,sch=1,pcb=1,audit_status='complete',
                    nets=16,footprints=20,erc=0,drc=0 if passed else 3,open=0,parity=0,passed=passed,usage=usage or dict(u),
-                   score_detail=[dict(group='验证',name='ERC 无错误',got=4 if passed else 0,max=4,ok=passed,note='合成测试')])
+                   task_id='led-chaser',task_version=1,score_version=2,
+                   score_detail=[dict(group='工程验证',name='ERC',got=4 if passed else 0,max=4,ok=passed,note='合成测试')])
             if score is not None:d['score']=score
             return d
         fixtures=[
@@ -251,7 +271,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 def V(model,effort='high',status='已交卷',score=90,passed=False,audit_status='complete',**kw):
     d=dict(model=model,effort=effort,status=status,score=score,passed=passed,
            erc=0 if passed else 1,drc=0 if passed else 3,open=0,parity=0,audit_status=audit_status,
-           score_version=1,task_version=1)
+           score_version=2,task_version=1,task_id='led-chaser')
     d.update(kw)
     return d
 
@@ -314,7 +334,7 @@ for kw in [dict(audit_status='failed'),dict(score=float('nan')),dict(score=float
 legacy_a=V(mA,score=96,passed=False);legacy_a.pop('audit_status');legacy_a.pop('score_version');legacy_a.pop('task_version')
 legacy_b=V(mB,score=88,passed=False);legacy_b.pop('audit_status')
 o=arena.round_outcome([legacy_a,legacy_b])
-assert o['reason']=='both_failed' and o['leader']=='A' and o['outcome_version']==2
+assert o['reason']=='unverified' and o['winner'] is None and not o['counted'] and o['outcome_version']==2
 assert arena.round_outcome([dict(legacy_a,erc=None),legacy_b])['reason']=='unverified'
 assert arena.round_outcome([V(mA,score=96,passed=True,score_version=2),V(mB,score=90,passed=True,score_version=1)])['reason']=='unverified'
 
@@ -335,7 +355,7 @@ class _FakePipe:
 def run_lane_case(audit_ok,score_ok=True):
     with tempfile.TemporaryDirectory() as td:
         base=Path(td)
-        s=dict(model=mA,effort='high',status='就绪',calls=0,events=[],seconds=10,sch=1,pcb=1,usage={},score=None,score_detail=[],audit_status='pending')
+        s=dict(model=mA,effort='high',status='就绪',calls=0,events=[],seconds=10,sch=1,pcb=1,usage={},score=None,score_detail=[],audit_status='pending',task_id='led-chaser',task_version=1,score_version=2,project='Chase')
         b=dict(model=mB,effort='high',status='已交卷',passed=False,score=70,erc=0,drc=2,open=0,parity=0,audit_status='complete')
         made=[]
         def fake_popen(*a,**k):
@@ -343,7 +363,7 @@ def run_lane_case(audit_ok,score_ok=True):
             p=_FakePipe(None if not made else 0);made.append(p);return p
         def _audit(cli,folder,review,state,project='Chase'):
             if not audit_ok:raise RuntimeError('audit interrupted')
-            state.update(passed=True,erc=0,drc=0,open=0,parity=0,bom=True,wiring=True)
+            state.update(passed=True,erc=0,drc=0,open=0,parity=0,bom=True,wiring=True,audit_status='complete')
         def _score(*a,**kw):
             if not score_ok:raise RuntimeError('score broken')
             return 96,[dict(group='验证',name='ERC',got=4,max=4,ok=True,note='ok')]
@@ -356,7 +376,7 @@ def run_lane_case(audit_ok,score_ok=True):
         with patch.multiple(arena,run_dir=base,lanes=[s,b]), patch('shutil.copytree'), patch.object(arena.subprocess,'run',side_effect=fake_run_pf), \
              patch('os.listdir',side_effect=lambda d:[str(base/'A'/'api.sock')]), patch.object(arena.subprocess,'Popen',side_effect=fake_popen), \
              patch.object(arena,'render_loop',lambda *a:None), patch.object(arena,'consume',lambda p,st,r:st.update(calls=3)), \
-             patch.object(judge,'audit',_audit), patch.object(judge,'score',_score), patch.object(arena,'kill',lambda p:None):
+             patch.object(judge_v2.JUDGE,'audit',_audit), patch.object(judge_v2.JUDGE,'score',_score), patch.object(arena,'kill',lambda p:None):
             arena.lane(0,SimpleNamespace(wait=lambda timeout=None:0,abort=lambda:None))
         return s
 
@@ -378,7 +398,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             d=dict(model=model,effort=effort,status='已交卷',calls=5,events=[],seconds=120,sch=1,pcb=1,
                    nets=17 if passed else 16,footprints=20,erc=0,drc=0 if passed else 3,open=0,parity=0,passed=passed,
                    score=score,score_detail=[dict(group='验证',name='ERC',got=4,max=4,ok=True,note='ok')],
-                   usage=dict(u2),audit_status='complete')
+                   usage=dict(u2),audit_status='complete',task_id='led-chaser',task_version=1,score_version=2)
             d.update(kw)
             return d
         def put_round(rid,ls,manual=None,auto=None):
@@ -427,16 +447,16 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         arena.lanes=orig_lanes
 
         # Grouping by score_version, version mismatch -> unverified, mirror in pass denominator not W-L-D.
-        put_round('20261225-120000-000002',[lane_rec(mA,90,True,score_version=2),lane_rec(mB,80,False)])
+        put_round('20261225-120000-000002',[lane_rec(mA,90,True,score_version=2),lane_rec(mB,80,False,score_version=1)])
         put_round('20261225-120000-000003',[lane_rec(mA,80,True,score_version=1),lane_rec(mA,70,True,score_version=2)])
         put_round('20261225-120000-000004',[lane_rec(mA,88,True),lane_rec(mA,88,True)])
         h=json.loads(request('/history')[1])
         rmap={x['run']:x for x in h['rounds']}
-        assert rmap['20261225-120000-000002']['reason']=='unverified' and not rmap['20261225-120000-000002']['counted']
-        assert rmap['20261225-120000-000003']['reason']=='unverified'  # score_version mismatch precedes mirror
+        assert rmap['20261225-120000-000002']['reason']=='unscored' and not rmap['20261225-120000-000002']['counted']
+        assert rmap['20261225-120000-000003']['reason']=='unscored'
         assert rmap['20261225-120000-000004']['reason']=='mirror'
         groups=[(s['model'],s['effort'],s['score_version'],s['task_version']) for s in h['stats']]
-        assert (mA,'high',1,1) in groups and (mA,'high',2,1) in groups
+        assert (mA,'high',2,1) in groups and (mA,'high',1,1) not in groups
 
         # Sorting by pass_rate, then median passed score, then median passed seconds; None medians.
         shutil.rmtree(runs2);runs2.mkdir()
@@ -467,7 +487,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         put_round('20261225-130000-000010',legacy_bool)
         h=json.loads(request('/history')[1])
         rmap={x['run']:x for x in h['rounds']}
-        assert rmap['20261225-130000-000008']['reason']=='both_failed' and rmap['20261225-130000-000008']['leader']=='A'
+        assert rmap['20261225-130000-000008']['reason']=='unscored' and rmap['20261225-130000-000008']['winner'] is None and not rmap['20261225-130000-000008']['counted']
         assert rmap['20261225-130000-000009']['reason']=='unverified'
         assert rmap['20261225-130000-000010']['reason']=='unverified'
 
@@ -498,15 +518,16 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         ctrl_stats={(s['model'],s['effort']):s for s in h['stats']}
         assert ctrl_stats[(mA,'high')]['valid_lanes']==1 and ctrl_stats[(mB,'high')]['valid_lanes']==1
 
-        fake_detail=[dict(group='验证',name='ERC',got=4,max=4,ok=True,note='补算')]
+        fake_detail=[dict(group='工程验证',name='ERC',got=4,max=4,ok=True,note='补算')]
         for bad in (True,101,-1):
             calls=[]
-            def fake_score(*a,**kw):
-                calls.append(a)
+            def fake_score(folder,review,st=None,*a,**kw):
+                calls.append(st)
+                if isinstance(st,dict):st.update(passed=True,raw_score=99,audit_status='complete',passed_reasons=[],rule_status='ok',score_caps=[],functional_checks=[])
                 return 99,fake_detail
             pair=[lane_rec(mA,80,True,score_detail=[]),lane_rec(mB,70,False)]
             pair[0]['score']=bad
-            with patch.object(judge,'score',side_effect=fake_score):
+            with patch.object(judge_v2.JUDGE,'score',side_effect=fake_score):
                 st,h,r,rep=isolated_outcome(next_rid(),pair)
             assert not calls, (bad,'invalid explicit score was recomputed',len(calls))
             for o in (st['outcome'],r):
@@ -522,7 +543,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         # A valid legacy score without detail keeps its original score.
         calls=[]
         pair=[lane_rec(mA,80,True,score_detail=[]),lane_rec(mB,70,False)]
-        with patch.object(judge,'score',side_effect=fake_score):
+        with patch.object(judge_v2.JUDGE,'score',side_effect=fake_score):
             st,h,r,_=isolated_outcome(next_rid(),pair)
         assert not calls and arena.lanes[0]['score']==80 and arena.lanes[0]['score_detail']==[]
         assert st['lanes'][0]['score']==80 and r['lanes'][0]['score']==80
@@ -532,8 +553,9 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
         # Truly missing legacy score still falls back to score_design.
         missing=lane_rec(mA,0,True)
+        calls=[]
         for k in ('score','score_detail','audit_status'):missing.pop(k)
-        with patch.object(judge,'score',side_effect=fake_score):
+        with patch.object(judge_v2.JUDGE,'score',side_effect=fake_score):
             st,h,r,_=isolated_outcome(next_rid(),[missing,lane_rec(mB,70,False)])
         assert calls and arena.lanes[0]['score']==99 and st['lanes'][0]['score']==99 and r['lanes'][0]['score']==99
         assert st['outcome']['reason']=='only_pass' and st['outcome']['winner']=='A'
@@ -547,7 +569,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             folder=put_round(next_rid(),[bad_a,lane_rec(mB,70,False)])
             raw=(folder/'results.json').read_bytes()
             calls=[]
-            with patch.object(judge,'score',side_effect=fake_score):
+            with patch.object(judge_v2.JUDGE,'score',side_effect=fake_score):
                 rec_dir,rec_pair=arena.latest()
                 assert rec_dir==folder and not calls
                 saved_dir,saved_lanes=arena.run_dir,arena.lanes
@@ -576,7 +598,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             assert stats[(mA,'high')]['valid_lanes']==0 and stats[(mA,'high')]['passes']==0 and stats[(mA,'high')]['pass_rate'] is None
             assert (folder/'results.json').read_bytes()==raw
 
-        # Recovered legacy lanes truly missing score (or null) still keep one V1 recompute.
+        # Legal V2 lanes truly missing score (or null) keep one V2 backfill without file writeback.
         for mode in ('missing',None):
             legacy_a=lane_rec(mA,0,True)
             legacy_a.pop('audit_status')
@@ -588,7 +610,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             folder=put_round(next_rid(),[legacy_a,lane_rec(mB,70,False)])
             raw=(folder/'results.json').read_bytes()
             calls=[]
-            with patch.object(judge,'score',side_effect=fake_score):
+            with patch.object(judge_v2.JUDGE,'score',side_effect=fake_score):
                 rec_dir,rec_pair=arena.latest()
                 assert rec_pair[0]['score']==99 and len(calls)==1
                 hl=arena.history_lane(rec_dir,'A',rec_pair[0],arena.load_pricing())
@@ -625,7 +647,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         legacy_pair=[lane_rec(mA,80,True),lane_rec(mB,70,False)]
         for s in legacy_pair:s.pop('audit_status')
         st,h,r,_=isolated_outcome(next_rid(),legacy_pair)
-        assert r['legacy'] is True and st['outcome']['reason']=='only_pass' and st['outcome']['winner']=='A' and st['outcome']['counted'] is True
+        assert r['legacy'] is False and st['outcome']['reason']=='only_pass' and st['outcome']['winner']=='A' and st['outcome']['counted'] is True
 
         # R3: in-progress rounds return null on /state.outcome without enumerating stage labels.
         live_dir=Path(tmp)/'live-round'
@@ -657,7 +679,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
         # A restored unfinished record is pending (never reported as a finished non-submission).
         prog=lane_rec(mA,None,False,status='自定义未列举阶段',audit_status='pending')
-        with patch.object(judge,'score',return_value=(99,fake_detail)):
+        with patch.object(judge_v2.JUDGE,'score',return_value=(99,fake_detail)):
             st,h,r,rep=isolated_outcome(next_rid(),[prog,lane_rec(mB,70,False)])
         assert st['outcome'] is None
         assert r['reason']=='pending' and r['winner'] is None and r['counted'] is False
@@ -795,8 +817,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             m=st.get('mode','legacy')
             calls_mode.append(m)
             return ({'legacy':71,'standard':82,'full':93}.get(m,55)),[]
-        with patch.object(judge,'score',side_effect=sc_by_mode):
-            base_s={'score':None,'task_id':'led-chaser','score_version':1}
+        with patch.object(judge_v2.JUDGE,'score',side_effect=sc_by_mode):
+            base_s={'score':None,'task_id':'led-chaser','task_version':1,'score_version':2}
             r1=arena.ensure_score(folder,'A',dict(base_s))
             r2=arena.ensure_score(folder,'A',dict(base_s,mode='legacy'))
             r3=arena.ensure_score(folder,'A',dict(base_s,mode='standard'))

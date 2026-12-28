@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'src'))
-import arena, judge, judge_circuit, judge_v2, tasks
+import arena, judge, judge_v2, tasks
 
 real_listdir = os.listdir
 
@@ -52,12 +52,18 @@ def make_task_files(bank, rel, tid, title, brief, project, limit, version=1, par
     for ext in ('pro', 'sch', 'pcb'):
         body = '(kicad_sch (property "Reference" "R1" "R"))\n' if ext == 'sch' else f'({project} {ext})\n'
         (st / f'{project}.kicad_{ext}').write_text(body, encoding='utf-8')
+    jkey = tid.replace('-', '_') + '_test_v2'
+    test_j = SimpleNamespace(
+        task_id=tid, task_version=version, score_version=2, spec={'project': project},
+        preview=lambda *a, **k: True, netlist=lambda *a, **k: {'nets': nets},
+        audit=lambda *a, **k: None, score=lambda *a, **k: (0, []))
+    tasks.JUDGES[jkey] = test_j
     return dict(id=tid, difficulty='困难', level='L4', limit=limit, parts=parts, nets=nets, version=version,
-                score_version=1, project=project, judge=tasks.DEFAULT_JUDGE_KEY,
+                score_version=2, project=project, judge=jkey,
                 meta=f'{rel}/task.json', brief=f'{rel}/brief.txt', starter=f'{rel}/Starter')
 
 
-def outcome_view(task_id=None, tv=1, sv=1, limit=None, score=90, passed=True, model='mA', mode=None):
+def outcome_view(task_id='led-chaser', tv=1, sv=2, limit=None, score=90, passed=True, model='mA', mode=None):
     d = dict(model=model, effort='high', status='已交卷', score=score, passed=passed, audit_status='complete',
              erc=0, drc=0 if passed else 1, open=0, parity=0, task_version=tv, score_version=sv)
     if mode is not None:
@@ -97,7 +103,8 @@ def pf_ok_run(args, **kw):
     return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
 
 
-def simulated_env(runs_dir, pricing_file, project, parts, nets, judge_obj=judge):
+def simulated_env(runs_dir, pricing_file, project, parts, nets, judge_obj=None):
+    judge_obj = judge_obj or judge_v2.JUDGE_CHASER
     state = {'popen_args': [], 'sockets': [], 'verify_calls': [], 'previews': [], 'netlists': [],
              'audits': [], 'scores': [], 'preflight_calls': [], 'preflight_timeouts': [],
              'preflight_hook': None, 'proc_order': [], 'codex_procs': [], 'gate': None}
@@ -151,17 +158,15 @@ def simulated_env(runs_dir, pricing_file, project, parts, nets, judge_obj=judge)
         return {'nets': nets}
     def fake_audit(cli, folder, review, s, project='Chase'):
         state['audits'].append((Path(folder).name, project))
-        s.update(parts=parts, nets=nets, footprints=parts, erc=0, drc=0, open=0, parity=0, passed=True)
-    def fake_score(folder, review, s, project='Chase'):
-        state['scores'].append((Path(folder).name, project))
-        sc = 88 if Path(folder).name == 'A' else 77
-        return sc, [dict(group='验证', name='ERC 无错误', got=4, max=4, ok=True, note='模拟评分')]
+        s.update(parts=parts, nets=nets, footprints=parts, erc=0, drc=0, open=0, parity=0,
+                 passed=True, audit_status='complete')
     def fake_score_v2(folder, review, s, project='Chase'):
         state['scores'].append((Path(folder).name, project))
         sc = 88 if Path(folder).name == 'A' else 77
         det = [dict(group=g, name='模拟项', got=sc if g == '电路功能' else 0, max=mx, ok=False, note='模拟V2') for g, mx in judge_v2.GROUP_MAX.items()]
-        s.update(raw_score=sc, score_caps=[], functional_checks=[], passed_reasons=[], audit_status='complete')
+        s.update(raw_score=sc, score_caps=[], functional_checks=[], passed_reasons=[], audit_status='complete', passed=True)
         return sc, det
+    fake_score = fake_score_v2
     cm = patch.multiple(arena, RUNS=runs_dir, PRICING_FILE=pricing_file, busy=False, run_dir=None, lanes=[],
                         round_ctx=None, start_time=None)
     ctxs = [cm,
@@ -173,11 +178,6 @@ def simulated_env(runs_dir, pricing_file, project, parts, nets, judge_obj=judge)
             patch.object(judge_obj, 'netlist', side_effect=fake_netlist),
             patch.object(judge_obj, 'audit', side_effect=fake_audit),
             patch.object(judge_obj, 'score', side_effect=fake_score)]
-    if judge_obj is judge:
-        ctxs += [patch.object(judge_v2.JUDGE, 'preview', side_effect=fake_preview),
-                 patch.object(judge_v2.JUDGE, 'netlist', side_effect=fake_netlist),
-                 patch.object(judge_v2.JUDGE, 'audit', side_effect=fake_audit),
-                 patch.object(judge_v2.JUDGE, 'score', side_effect=fake_score_v2)]
     return state, ctxs
 
 
@@ -202,42 +202,67 @@ def wait_idle(req, timeout=30):
 
 
 # Single code-internal judge registry and strict lane resolution (no fallback for unknown tasks/versions).
-assert set(tasks.JUDGES) == {'led_chaser_v1', 'led_chaser_v2', 'led_indicator_v1', 'timer_led_v1', 'open_led_v1', 'usb_c_sink_v1', 'relay_driver_v1'} and not hasattr(arena, 'JUDGE_IMPL')
-assert arena.lane_judge({'task_id': 'led-chaser'}) is judge and arena.lane_judge({}) is judge  # missing score_version -> V1
-assert arena.lane_judge({'task_id': 'led-chaser', 'score_version': 1}) is judge
+expected_keys = set(judge_v2.JUDGES)
+assert set(tasks.JUDGES) == expected_keys and not hasattr(arena, 'JUDGE_IMPL')
+assert arena.lane_judge({}) is None and arena.lane_judge({'task_id': 'led-chaser'}) is None
+assert arena.lane_judge({'task_id': 'led-chaser', 'score_version': 1}) is None
 assert arena.lane_judge({'task_id': 'led-chaser', 'score_version': 2}) is judge_v2.JUDGE
-for bad_lane in ({'task_id': None}, {'task_id': 'no-such-task'}, {'task_id': 'led-chaser', 'score_version': 99},
-                 {'task_id': 'led-chaser', 'score_version': True}, {'task_id': 'led-chaser', 'task_version': 99}, {'task_id': 123}):
+for bad_lane in ({'task_id': None}, {'task_id': 'no-such-task'}, {'task_id': 'led-chaser', 'task_version': 1, 'score_version': 99},
+                 {'task_id': 'led-chaser', 'task_version': 1, 'score_version': True},
+                 {'task_id': 'led-chaser', 'task_version': 99, 'score_version': 2}, {'task_id': 123}):
     assert arena.lane_task(bad_lane) is None and arena.lane_judge(bad_lane) is None, bad_lane
 assert arena.lane_project({}) == 'Chase' and arena.lane_project({'project': 'Pulse'}) == 'Pulse'
 assert arena.lane_project({'task_id': 'no-such-task'}) is None and arena.lane_project({'task_id': None}) is None
 assert arena.lane_project({'project': '../../etc/passwd'}) is None and arena.lane_project({'project': 'bad/name'}) is None
 
-with tempfile.TemporaryDirectory() as td, patch.object(judge, 'score', return_value=(77, [])) as sc_spy, \
-     patch.object(judge_v2.JUDGE, 'score', return_value=(77, [])) as sc_v2_spy:
+with tempfile.TemporaryDirectory() as td, patch.object(judge_v2.JUDGE, 'score', return_value=(77, [])) as sc_v2_spy:
     td = Path(td)
     assert arena.ensure_score(td, 'A', {'score': None, 'task_id': 'no-such-task', 'score_version': 1}) == (None, [])
-    assert arena.ensure_score(td, 'A', {'score': None, 'task_id': 'led-chaser', 'score_version': 99}) == (None, [])
-    assert not sc_spy.called and not sc_v2_spy.called, 'unrecognized task/version must not borrow chaser recompute'
+    assert arena.ensure_score(td, 'A', {'task_id': 'led-chaser', 'task_version': 1, 'score_version': 99, 'score': None}) == (None, [])
+    assert arena.ensure_score(td, 'A', {'score': None}) == (None, [])
+    assert not sc_v2_spy.called, 'unrecognized/missing version must never trigger V2 recompute'
     keep = {'score': 86, 'task_id': 'no-such-task', 'score_version': 99, 'score_detail': []}
-    assert arena.ensure_score(td, 'A', keep)[0] == 86 and not sc_spy.called
+    assert arena.ensure_score(td, 'A', keep)[0] == 86 and not sc_v2_spy.called
     hl = arena.history_lane(td, 'A', keep, arena.load_pricing())
-    assert hl['score'] == 86 and hl['task_id'] == 'no-such-task'
-    assert arena.ensure_score(td, 'A', {'score': None})[0] == 77 and sc_spy.call_count == 1  # true legacy V1 fallback
-    assert arena.ensure_score(td, 'A', {'score': None, 'task_id': 'led-chaser', 'score_version': 2}) == (77, []) and sc_v2_spy.call_count == 1
+    assert hl['score'] == 86 and hl['task_id'] == 'no-such-task' and hl['archive_only'] and not hl['score_counted']
+    s_ok = {'score': None, 'task_id': 'led-chaser', 'task_version': 1, 'score_version': 2}
+    assert arena.ensure_score(td, 'A', s_ok) == (77, []) and sc_v2_spy.call_count == 1
 
-# Outcome must reject cross-task, version and limit mismatches; legacy lanes default to led-chaser V1.
+# Outcome must reject cross-task, version and limit mismatches; only legal V2 tasks count.
 o = arena.round_outcome([outcome_view(), outcome_view(score=70, passed=False, model='mB')])
 assert o['reason'] == 'only_pass' and o['counted'] is True
-for kw in (dict(task_id='other-task'), dict(tv=2), dict(sv=2), dict(limit=1800)):
+for kw in (dict(task_id='other-task'), dict(tv=2), dict(sv=1), dict(limit=1800)):
     o = arena.round_outcome([outcome_view(), outcome_view(score=70, passed=False, model='mB', **kw)])
-    assert (o['reason'], o['winner'], o['counted']) == ('unverified', None, False), (kw, o)
+    assert (o['reason'], o['winner'], o['counted']) in (('unverified', None, False), ('unscored', None, False)), (kw, o)
 for m_a, m_b in [('standard', 'legacy'), ('full', 'standard'), ('weird', 'legacy')]:
     o = arena.round_outcome([outcome_view(mode=m_a), outcome_view(score=70, passed=False, model='mB', mode=m_b)])
     assert (o['reason'], o['counted']) == ('unverified', False), (m_a, m_b, o)
 o = arena.round_outcome([outcome_view(mode='weird'), outcome_view(mode='weird', score=70, passed=False, model='mB')])
 assert o['reason'] == 'unverified' and '模式未知' in o['note'] and not o['counted']
 assert arena.lane_mode({}) == 'legacy' and arena.lane_mode({'mode': None}) is None
+
+# Project spoofing is rejected; cache keys separate different legal task judges/projects.
+with tempfile.TemporaryDirectory() as td:
+    folder = Path(td)
+    arena.score_cache.clear()
+    seen = []
+    def sc_chase(f, review, st, project='Chase'):
+        seen.append(project)
+        return 80, []
+    def sc_timer(f, review, st, project='Timer'):
+        seen.append(project)
+        return 60, []
+    s_chase = {'score': None, 'task_id': 'led-chaser', 'task_version': 1, 'project': 'Chase', 'score_version': 2}
+    s_spoof = dict(s_chase, project='Pulse')
+    s_timer = {'score': None, 'task_id': 'timer-led', 'task_version': 1, 'project': 'Timer', 'score_version': 2}
+    with patch.object(judge_v2.JUDGE_CHASER, 'score', side_effect=sc_chase), \
+         patch.object(judge_v2.JUDGE_TIMER_LED, 'score', side_effect=sc_timer):
+        assert arena.ensure_score(folder, 'A', s_spoof) == (None, [])
+        assert arena.ensure_score(folder, 'A', s_chase)[0] == 80
+        assert arena.ensure_score(folder, 'A', s_timer)[0] == 60
+        assert arena.ensure_score(folder, 'A', s_chase)[0] == 80
+    assert sorted(seen) == ['Chase', 'Timer'], seen
+    arena.score_cache.clear()
 
 # verify.py honors explicit project and keeps legacy default.
 with tempfile.TemporaryDirectory() as td:
@@ -251,23 +276,6 @@ with tempfile.TemporaryDirectory() as td:
             pass
         else:
             raise AssertionError('verify.py should reject mismatched board or KiCad version')
-
-# Score cache keys include task, versions and project stem.
-with tempfile.TemporaryDirectory() as td:
-    folder = Path(td)
-    arena.score_cache.clear()
-    seen = []
-    def sc_mock(f, review, st, project='Chase'):
-        seen.append(project)
-        return (80 if project == 'Chase' else 60), []
-    s_chase = {'score': None, 'task_id': 'led-chaser', 'project': 'Chase', 'score_version': 1}
-    s_pulse = {'score': None, 'task_id': 'led-chaser', 'project': 'Pulse', 'score_version': 1}
-    with patch.object(judge, 'score', side_effect=sc_mock):
-        assert arena.ensure_score(folder, 'A', s_chase)[0] == 80
-        assert arena.ensure_score(folder, 'A', s_pulse)[0] == 60
-        assert arena.ensure_score(folder, 'A', s_chase)[0] == 80
-    assert seen == ['Chase', 'Pulse'], seen
-    arena.score_cache.clear()
 
 models = list(arena.OPTIONS)
 m0 = models[0]
@@ -375,7 +383,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
         # Simulated non-default task match end-to-end.
         runs_main = tmp / 'runs-main'
-        state, ctxs = simulated_env(runs_main, tmp/'pricing-main.json', 'Pulse', 6, 4)
+        state, ctxs = simulated_env(runs_main, tmp/'pricing-main.json', 'Pulse', 6, 4, judge_obj=t_demo['judge'])
         enter_all(ctxs + [patch.dict(tasks.REGISTRY, {'timer-lab': t_demo}, clear=False)])
         try:
             starter_src = bank/'timer-lab'/'Starter'
@@ -404,7 +412,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert str(bank) not in res_text and 'judge' not in res_text
             for i, lane in enumerate(saved):
                 assert (lane['task_id'], lane['task_version'], lane['score_version'], lane['limit'], lane['project']) == \
-                       ('timer-lab', 3, 1, 900, 'Pulse')
+                       ('timer-lab', 3, 2, 900, 'Pulse')
                 assert (lane['model'], lane['effort']) == (choices[i]['model'], choices[i]['effort'])
                 assert lane['status'] == '已交卷' and lane['audit_status'] == 'complete'
 
@@ -453,7 +461,7 @@ with tempfile.TemporaryDirectory() as tmp:
             # Displayed round drives /state.task, /state.limit and bare /brief; snapshot does not leak paths.
             st = json.loads(req('GET', '/state')[1])
             assert st['task']['id'] == 'timer-lab' and st['task']['limit'] == 900 and st['limit'] == 900
-            assert st['task']['version'] == 3 and st['task']['score_version'] == 1
+            assert st['task']['version'] == 3 and st['task']['score_version'] == 2
             assert not {'judge', 'brief_path', 'starter_dir', 'root'} & set(st['task'])
             assert req('GET', '/brief')[1].decode('utf-8') == brief_text
 
@@ -508,9 +516,9 @@ with tempfile.TemporaryDirectory() as tmp:
         finally:
             exit_all(ctxs)
 
-        # Real registered non-default task 'timer-led' routes to its own CircuitJudge, never V1 chaser judge.
+        # Real registered timer-led routes to its own V2 judge, never chaser judge.
         runs_tl = tmp / 'runs-timer-led'
-        tj = judge_circuit.TIMER
+        tj = judge_v2.JUDGE_TIMER_LED
         tj_calls = {'audit': [], 'score': [], 'preview': [], 'netlist': 0}
         def tj_preview(cli, folder, review, kind, project=None):
             tj_calls['preview'].append(project)
@@ -520,10 +528,11 @@ with tempfile.TemporaryDirectory() as tmp:
             return {'nets': 7}
         def tj_audit(cli, folder, review, s, project=None):
             tj_calls['audit'].append(project)
-            s.update(parts=9, nets=7, footprints=9, erc=0, drc=0, open=0, parity=0, passed=True)
+            s.update(parts=9, nets=7, footprints=9, erc=0, drc=0, open=0, parity=0, passed=True, audit_status='complete')
         def tj_score(folder, review, s, project=None):
             tj_calls['score'].append(project)
-            return 91, [dict(group='验证', name='ERC 无错误', got=4, max=4, ok=True, note='timer judge')]
+            s.update(raw_score=91, score_caps=[], functional_checks=[], passed=True, audit_status='complete')
+            return 91, [dict(group='电路功能', name='模拟定时', got=4, max=4, ok=True, note='timer judge')]
         socks_tl = []
         def popen_tl_impl(args, **kw):
             sargs = [str(a) for a in args]
@@ -540,7 +549,7 @@ with tempfile.TemporaryDirectory() as tmp:
              patch('os.listdir', side_effect=listdir_tl), \
              patch.object(tj, 'preview', side_effect=tj_preview), patch.object(tj, 'netlist', side_effect=tj_netlist), \
              patch.object(tj, 'audit', side_effect=tj_audit), patch.object(tj, 'score', side_effect=tj_score), \
-             patch.object(judge, 'audit') as v1_audit, patch.object(judge, 'score') as v1_score:
+             patch.object(judge_v2.JUDGE_CHASER, 'audit') as v1_audit, patch.object(judge_v2.JUDGE_CHASER, 'score') as v1_score:
             assert req('POST', '/start', {'task_id': 'timer-led', 'lanes': choices})[0] == 200
             deadline = time.monotonic() + 10
             while json.loads(req('GET', '/state')[1])['busy']:
@@ -553,7 +562,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert all(l['task_id'] == 'timer-led' and l['project'] == 'Timer' and l['limit'] == 1500 and l['score'] == 91 for l in saved_tl)
             st_tl = json.loads(req('GET', '/state')[1])
             assert st_tl['task']['id'] == 'timer-led' and st_tl['limit'] == 1500 and req('GET', '/brief')[1] == tasks.read_brief(tasks.get_task('timer-led'))
-            assert judge_circuit.INDICATOR.spec['project'] == 'Indicator' and arena.lane_judge({'task_id': 'led-indicator'}) is judge_circuit.INDICATOR
+            assert judge_v2.JUDGE_LED_INDICATOR.spec['project'] == 'Indicator' and arena.lane_judge({'task_id': 'led-indicator', 'score_version': 2}) is judge_v2.JUDGE_LED_INDICATOR
 
         # Legacy array start -> default led-chaser; legacy round without task fields restores as led-chaser V1.
         runs_leg = tmp / 'runs-legacy'
@@ -584,33 +593,33 @@ with tempfile.TemporaryDirectory() as tmp:
             arena.round_ctx = None
             assert arena.run_dir == old_folder
             st = json.loads(req('GET', '/state')[1])
-            assert st['task']['id'] == 'led-chaser' and st['task']['task_version'] == 1 and st['task']['score_version'] == 1
+            assert st['task']['id'] == 'led-chaser' and st['task']['task_version'] == 1 and st['task']['score_version'] is None
             assert st['task']['limit'] == 2700 and st['limit'] == 2700
             assert req('GET', '/brief')[1] == (ROOT/'task'/'brief.txt').read_bytes()
             h = json.loads(req('GET', '/history')[1])
             assert all(r['lanes'][0]['task_id'] for r in h['rounds'])
             old_r = next(r for r in h['rounds'] if r['run'] == old_folder.name)
-            assert old_r['lanes'][0]['task_id'] == 'led-chaser' and old_r['lanes'][0]['task_version'] == 1
+            assert old_r['lanes'][0]['task_id'] == 'led-chaser' and old_r['lanes'][0]['task_version'] is None and old_r['lanes'][0]['archive_only']
             assert all(s['task_id'] is not None for s in h['stats'])
         finally:
             exit_all(ctxs2)
 
-        # History grouping by task, task_version, score_version, limit, model and effort.
+        # History grouping for legal V2 (task/task_version/score_version/limit/model/effort); archives excluded.
         runs_hist = tmp / 'runs-hist'
-        def h_lane(model, effort, score=80, passed=True, task_id=None, tv=1, sv=1, limit=None):
+        def h_lane(model, effort, score=80, passed=True, task_id='led-chaser', tv=1, sv=2, limit=2700, omit_sv=False):
             d = dict(model=model, effort=effort, status='已交卷', score=score, passed=passed,
                      calls=1, events=[], seconds=60, sch=1, pcb=1, usage={}, score_detail=[],
                      erc=0, drc=0, open=0, parity=0, audit_status='complete',
-                     task_version=tv, score_version=sv)
-            if task_id is not None: d['task_id'] = task_id
-            if limit is not None: d['limit'] = limit
+                     task_version=tv, task_id=task_id, limit=limit)
+            if not omit_sv:
+                d['score_version'] = sv
             return d
         hist_rounds = [
-            ('20261201-000000-000001', [h_lane(m0, e0, 90), h_lane(m1, e1, 70, False)]),  # legacy no task_id -> led-chaser v1
-            ('20261201-000000-000002', [h_lane(m0, e0, 80, task_id='led-chaser', limit=2700), h_lane(m1, e1, 60, False, task_id='led-chaser', limit=2700)]),
-            ('20261201-000000-000003', [h_lane(m0, e0, 80, task_id='led-chaser', tv=2, limit=2700), h_lane(m1, e1, 60, False, task_id='led-chaser', tv=2, limit=2700)]),
+            ('20261201-000000-000001', [h_lane(m0, e0, 90, omit_sv=True), h_lane(m1, e1, 70, False, omit_sv=True)]),  # archive
+            ('20261201-000000-000002', [h_lane(m0, e0, 80, task_id='led-chaser'), h_lane(m1, e1, 60, False, task_id='led-chaser')]),
+            ('20261201-000000-000003', [h_lane(m0, e0, 70, task_id='led-chaser'), h_lane(m1, e1, 50, False, task_id='led-chaser')]),
             ('20261201-000000-000004', [h_lane(m0, e0, 80, task_id='led-chaser', limit=1800), h_lane(m1, e1, 60, False, task_id='led-chaser', limit=1800)]),
-            ('20261201-000000-000005', [h_lane(m0, e0, 90, task_id='timer-lab', limit=900), h_lane(m1, e1, 80, task_id='timer-lab', limit=900)]),
+            ('20261201-000000-000005', [h_lane(m0, e0, 90, task_id='timer-lab', tv=3, limit=900), h_lane(m1, e1, 80, task_id='timer-lab', tv=3, limit=900)]),
         ]
         runs_hist.mkdir()
         for rid, ls in hist_rounds:
@@ -619,28 +628,28 @@ with tempfile.TemporaryDirectory() as tmp:
             (d/'results.json').write_text(json.dumps(ls), encoding='utf-8')
         with patch.multiple(arena, RUNS=runs_hist, PRICING_FILE=tmp/'pricing-h.json'), \
              patch.dict(tasks.REGISTRY, {'timer-lab': t_demo}, clear=False), \
-             patch.object(judge, 'score') as sd_mock:
+             patch.object(judge_v2.JUDGE, 'score') as sd_mock:
+            arena.history_cache['key'] = None
             h = json.loads(req('GET', '/history')[1])
             sd_mock.assert_not_called()
             def bucket(tid, tv, sv, lim, m, e):
                 found = [s for s in h['stats'] if (s['task_id'], s['task_version'], s['score_version'], s['limit'], s['model'], s['effort']) == (tid, tv, sv, lim, m, e)]
                 assert len(found) == 1, (tid, tv, sv, lim, found)
                 return found[0]
-            # Legacy round + explicit led-chaser V1 2700s round merged into one bucket.
-            assert bucket('led-chaser', 1, 1, 2700, m0, e0)['rounds'] == 2
-            assert bucket('led-chaser', 2, 1, 2700, m0, e0)['rounds'] == 1
-            assert bucket('led-chaser', 1, 1, 1800, m0, e0)['rounds'] == 1
-            assert bucket('timer-lab', 1, 1, 900, m0, e0)['rounds'] == 1
-            # Report generated from history for timer-lab carries its task title.
+            assert bucket('led-chaser', 1, 2, 2700, m0, e0)['rounds'] == 2
+            assert bucket('led-chaser', 1, 2, 1800, m0, e0)['rounds'] == 1
+            assert bucket('timer-lab', 3, 2, 900, m0, e0)['rounds'] == 1
+            assert not any(s['score_version'] != 2 for s in h['stats'])
             rep = (runs_hist/'20261201-000000-000005'/'自动评审.md').read_text('utf-8')
             assert '脉冲计时灯' in rep and 'reason=higher_score' in rep
 
-            # Cross-task round: A led-chaser, B timer-lab must never produce a winner.
             d = runs_hist / '20261201-000000-000006'
             d.mkdir()
             (d/'results.json').write_text(json.dumps([
-                h_lane(m0, e0, 50, True, task_id='led-chaser'), h_lane(m1, e1, 95, True, task_id='timer-lab', limit=900)
+                h_lane(m0, e0, 50, True, task_id='led-chaser', tv=1, limit=2700),
+                h_lane(m1, e1, 95, True, task_id='timer-lab', tv=3, limit=900)
             ]), encoding='utf-8')
+            arena.history_cache['key'] = None
             h = json.loads(req('GET', '/history')[1])
             cross = next(r for r in h['rounds'] if r['run'] == '20261201-000000-000006')
             assert (cross['reason'], cross['winner'], cross['counted']) == ('unverified', None, False)
@@ -799,10 +808,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
         # open-led runs only in engineer end-to-end (simulated judge/MCP processes).
         t_open = tasks.get_task('open-led')
-        assert t_open and arena.lane_judge({'task_id': 'open-led'}) is judge_circuit.OPEN_LED
+        assert t_open and arena.lane_judge({'task_id': 'open-led', 'score_version': 2}) is judge_v2.JUDGE_OPEN_LED
         runs_open = tmp / 'runs-open-led'
         state_open, ctxs_open = simulated_env(runs_open, tmp/'pricing-open.json', 'Indicator', t_open['parts'], t_open['nets'],
-                                              judge_obj=judge_circuit.OPEN_LED)
+                                              judge_obj=judge_v2.JUDGE_OPEN_LED)
         enter_all(ctxs_open)
         try:
             assert req('POST', '/start', {'task_id': 'open-led', 'mode': 'engineer', 'rounds': 1, 'lanes': choices})[0] == 200
