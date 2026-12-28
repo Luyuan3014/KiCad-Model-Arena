@@ -2080,6 +2080,160 @@ def round_drc_report(run,side):
     binding_ok,binding_reason,preview_token=_validate_drc_binding(folder,run,side,raw,meta)
     return dict(run=run,side=side,**parsed,binding=dict(ok=binding_ok,reason=binding_reason),preview_token=preview_token)
 
+REPLAY_MAX_FRAME=999999
+_REPLAY_INDEX_MAX_BYTES=32*1024*1024
+_REPLAY_TOOL_SET=frozenset(t for lst in MODE_TOOLS.values() for t in lst)
+_REPLAY_MILESTONES=frozenset(('first_drc_call','first_drc_pass','submit','stop','timeout'))
+
+def _replay_round_and_dirs(run,side):
+    if not isinstance(run,str) or not re.fullmatch(RUN_ID,run):raise RoundReviewError('轮次不存在或编号无效',404)
+    folder=round_folder(run)
+    if not folder:raise RoundReviewError('轮次不存在',404)
+    if side not in ('A','B'):raise RoundReviewError('席位无效，仅支持 A/B',404)
+    review=folder/(side+'-review')
+    rdir=review/'replay'
+    try:
+        if review.is_symlink() or rdir.is_symlink():raise RoundReviewError('回放目录路径无效',422)
+        for fn in ('frames.jsonl','events.jsonl'):
+            if (rdir/fn).is_symlink():raise RoundReviewError('回放索引路径无效',422)
+    except OSError:
+        raise RoundReviewError('回放目录路径无效',422)
+    return folder,review,rdir
+
+def _replay_index_read(path,max_bytes,label):
+    try:
+        p=Path(path)
+        if not p.exists():return [],True
+        if p.is_symlink() or not p.is_file():raise RoundReviewError(label+'路径无效',422)
+        if p.stat().st_size>max_bytes:raise RoundReviewError(label+'过大',422)
+    except OSError:
+        raise RoundReviewError(label+'不可读取',422)
+    return read_replay_jsonl(p)
+
+def _replay_validated_frames(folder,side,rdir):
+    raw,complete=_replay_index_read(Path(rdir)/'frames.jsonl',_REPLAY_INDEX_MAX_BYTES,'回放帧索引')
+    out=[];seen=set()
+    for r in raw:
+        n=r.get('frame');kind=r.get('kind');t_ms=r.get('t_ms');sha=r.get('sha256');pv=r.get('preview_v')
+        if type(n) is not int or n<1 or n>REPLAY_MAX_FRAME or n in seen:continue
+        if kind not in ('sch','pcb') or type(t_ms) is not int or t_ms<0 or t_ms>10**12:continue
+        if not isinstance(sha,str) or not re.fullmatch(r'[0-9a-f]{64}',sha):continue
+        if type(pv) is not int or pv<=0:continue
+        # Only server-derived numbered filename is ever used, never the record's file field.
+        if _round_file(folder,f'{side}-review/replay/{n:06d}.png') is None:continue
+        seen.add(n)
+        out.append(dict(frame=n,t_ms=t_ms,kind=kind,preview_v=pv,sha256=sha))
+    out.sort(key=lambda x:x['frame'])
+    return out,complete
+
+def round_replay_index(run,side):
+    folder,review,rdir=_replay_round_and_dirs(run,side)
+    frames,frames_complete=_replay_validated_frames(folder,side,rdir)
+    ev_raw,ev_complete=_replay_index_read(Path(rdir)/'events.jsonl',_REPLAY_INDEX_MAX_BYTES,'回放事件索引')
+    ev_clean=[]
+    for e in ev_raw:
+        t=e.get('t_ms')
+        if type(t) is not int or t<0 or t>10**12:continue
+        typ=e.get('type')
+        if typ=='tool':
+            tool=e.get('tool');st=e.get('status')
+            if tool not in _REPLAY_TOOL_SET or st not in ('started','completed','failed'):continue
+            item=dict(t_ms=t,type='tool',tool=tool,status=st)
+            if st!='started':
+                dur=e.get('duration_ms')
+                item['duration_ms']=dur if type(dur) is int and dur>=0 else 0
+            ev_clean.append(item)
+        elif typ=='milestone':
+            ms=e.get('milestone')
+            if ms not in _REPLAY_MILESTONES:continue
+            item=dict(t_ms=t,type='milestone',milestone=ms)
+            if ms.startswith('first_drc_'):item['tool']='run_drc'
+            ev_clean.append(item)
+    ev_clean.sort(key=lambda x:x['t_ms'])
+    ev_clean=ev_clean[:20000]
+
+    summary=replay_round_status(folder)
+    side_sum=summary['sides'].get(side) if summary and side in summary['sides'] else None
+    try:has_files=(rdir/'frames.jsonl').is_file() or (rdir/'events.jsonl').is_file()
+    except OSError:has_files=False
+    captured=bool(has_files or side_sum is not None)
+    if not captured:frames=[];ev_clean=[]
+
+    def first_ms(name):
+        for e in ev_clean:
+            if e['type']=='milestone' and e['milestone']==name:return e['t_ms']
+        if side_sum is not None and isinstance(side_sum.get(name+'_ms'),int):return side_sum[name+'_ms']
+        return None
+
+    submit_ms,stop_ms,timeout_ms=first_ms('submit'),first_ms('stop'),first_ms('timeout')
+    saved=None
+    try:saved=_read_round_results(folder)
+    except RoundReviewError:saved=None
+    lane=saved[0 if side=='A' else 1] if saved else {}
+    lane_sec=lane.get('seconds') if type(lane.get('seconds')) is int and lane['seconds']>=0 else 0
+    legacy_events=[x[:200] for x in lane.get('events',[]) if isinstance(x,str)][:50] if isinstance(lane.get('events'),list) else []
+    end_candidates=[f['t_ms'] for f in frames]+[e['t_ms'] for e in ev_clean]+[lane_sec*1000]
+    for v in (submit_ms,stop_ms,timeout_ms):
+        if type(v) is int:end_candidates.append(v)
+    end_ms=max(end_candidates or [0])
+    degraded=dict(stopped=bool(summary and summary['stopped']),
+                  reason=summary['reason'] if summary else '',
+                  message=summary['message'] if summary else '',
+                  events_stopped=bool(side_sum and side_sum['events_stopped']),
+                  events_reason=side_sum['events_reason'] if side_sum else '')
+    return dict(v=1,run=run,side=side,captured=captured,frames=frames,events=ev_clean,
+                submit_ms=submit_ms,stop_ms=stop_ms,timeout_ms=timeout_ms,end_ms=end_ms,
+                bad_tail=bool(not frames_complete or not ev_complete),degraded=degraded,legacy_events=legacy_events)
+
+def round_replay_frame(run,side,seg):
+    folder,review,rdir=_replay_round_and_dirs(run,side)
+    if not isinstance(seg,str) or not re.fullmatch(r'\d{1,6}(?:\.png)?',seg):
+        raise RoundReviewError('帧号无效',404)
+    n=int(seg[:-4] if seg.endswith('.png') else seg)
+    if n<1 or n>REPLAY_MAX_FRAME:raise RoundReviewError('帧号无效',404)
+    frames,_=_replay_validated_frames(folder,side,rdir)
+    entry=next((f for f in frames if f['frame']==n),None)
+    if entry is None:raise RoundReviewError('回放帧不存在或未收录',404)
+    f=_round_file(folder,f'{side}-review/replay/{n:06d}.png')
+    if not f:raise RoundReviewError('回放帧图像不存在',404)
+    try:raw=f.read_bytes()
+    except OSError:raise RoundReviewError('回放帧图像不可读取',404)
+    if _png_size(raw) is None or hashlib.sha256(raw).hexdigest()!=entry['sha256']:
+        raise RoundReviewError('回放帧图像损坏或哈希不匹配',422)
+    return raw
+
+def round_replay_meta(run):
+    if not isinstance(run,str) or not re.fullmatch(RUN_ID,run):raise RoundReviewError('轮次不存在或编号无效',404)
+    folder=round_folder(run)
+    if not folder:raise RoundReviewError('轮次不存在',404)
+    data=round_review(run)
+    saved=_read_round_results(folder)
+    t={}
+    for k in ('id','title','summary','difficulty','level','limit','task_version','version','score_version'):
+        v=(data.get('task') or {}).get(k)
+        if isinstance(v,(str,int)) and not isinstance(v,bool):t[k]=v
+    lanes=[]
+    for i,side in enumerate('AB'):
+        v=data['lanes'][i]
+        pv={}
+        for kind in ('sch','pcb'):
+            p=v.get('previews',{}).get(kind,{}) if isinstance(v.get('previews'),dict) else {}
+            m=p.get('meta') if isinstance(p,dict) else None
+            sha=m.get('png_sha256') if isinstance(m,dict) and isinstance(m.get('png_sha256'),str) else None
+            pv[kind]=dict(available=bool(isinstance(p,dict) and p.get('available') is True),sha256=sha)
+        sev=saved[i].get('events')
+        legacy=[x[:200] for x in sev if isinstance(x,str)][:50] if isinstance(sev,list) else []
+        lanes.append(dict(side=side,model=v.get('model') if isinstance(v.get('model'),str) else '',
+                          effort=v.get('effort') if isinstance(v.get('effort'),str) else '',
+                          status=v.get('status') if isinstance(v.get('status'),str) else '',
+                          seconds=v.get('seconds') if type(v.get('seconds')) is int else 0,
+                          calls=v.get('calls') if type(v.get('calls')) is int else 0,
+                          previews=pv,legacy_events=legacy))
+    nb=data.get('neighbors') if isinstance(data.get('neighbors'),dict) else {}
+    neighbors={k:(nb.get(k) if isinstance(nb.get(k),str) and re.fullmatch(RUN_ID,nb.get(k)) else None) for k in ('older','newer')}
+    return dict(v=1,run=run,task=t,legacy=bool(data.get('legacy')),neighbors=neighbors,
+                replay=replay_round_status(folder),lanes=lanes)
+
 def _file_sig(path):
     try:
         st=path.stat()
@@ -2475,6 +2629,23 @@ class Handler(BaseHTTPRequestHandler):
             try:return self.reply(json.dumps(round_drc_report(m[1],m[2]),ensure_ascii=False),'application/json')
             except RoundReviewError as e:
                 return self.reply(json.dumps({'error':e.message},ensure_ascii=False),'application/json',code=e.code)
+        m=re.fullmatch(r'/rounds/([^/]+)/replay/meta',path)
+        if m:
+            try:return self.reply(json.dumps(round_replay_meta(m[1]),ensure_ascii=False),'application/json')
+            except RoundReviewError as e:
+                return self.reply(json.dumps({'error':e.message},ensure_ascii=False),'application/json',code=e.code)
+        m=re.fullmatch(r'/rounds/([^/]+)/replay/([^/]+)/index',path)
+        if m:
+            try:return self.reply(json.dumps(round_replay_index(m[1],m[2]),ensure_ascii=False),'application/json')
+            except RoundReviewError as e:
+                return self.reply(json.dumps({'error':e.message},ensure_ascii=False),'application/json',code=e.code)
+        m=re.fullmatch(r'/rounds/([^/]+)/replay/([^/]+)/frames/([^/]+)',path)
+        if m:
+            try:return self.reply(round_replay_frame(m[1],m[2],m[3]),'image/png',cache='private, max-age=3600')
+            except RoundReviewError as e:
+                return self.reply(json.dumps({'error':e.message},ensure_ascii=False),'application/json',code=e.code)
+        if path.startswith('/rounds/') and '/replay' in path:
+            return self.reply('回放接口路径无效',code=404)
         m=re.fullmatch(r'/rounds/('+RUN_ID+r')/previews/([AB])/(sch|pcb)\.png',path)
         if m:
             folder=round_folder(m[1])
