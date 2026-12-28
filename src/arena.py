@@ -1235,20 +1235,33 @@ def _replay_drc_payload(res):
                     if isinstance(obj,dict) and 'verdict' in obj:return obj
     return None
 
-def _verified_drc_pass(i):
-    """Verify a fresh, conclusive clean run_drc verdict; never treat bare tool success as DRC pass."""
-    args=i.get('arguments')
-    if isinstance(args,dict) and args.get('report_token'):return False
-    if isinstance(args,str) and 'report_token' in args:return False
+def _has_drc_report_token(args):
+    if isinstance(args,dict):return args.get('report_token') is not None
+    if isinstance(args,str):return 'report_token' in args
+    return False
+
+def _verified_drc_pass(i,paged=False):
+    """Require an explicit, complete, clean fresh run_drc report; never accept bare/empty/unknown/paged/truncated evidence."""
+    if paged or _has_drc_report_token(i.get('arguments')):return False
+    if i.get('status')=='failed' or i.get('error'):return False
+    res=i.get('result')
+    if not isinstance(res,dict) or _result_truncated(res):return False
     sc=_replay_drc_payload(i.get('result'))
     if not isinstance(sc,dict) or sc.get('verdict')!='PASS':return False
-    if 'failure_mode' in sc and sc.get('failure_mode')!='none':return False
+    if sc.get('failure_mode')!='none':return False
+    if sc.get('error') or sc.get('isError') is True or sc.get('is_error') is True or sc.get('retryable') is True:return False
+    if sc.get('truncated') or sc.get('isTruncated'):return False
     md=sc.get('metadata')
-    if not isinstance(md,dict) or md.get('available',True) is not True:return False
-    if md.get('report_status') in ('incomplete','malformed','unavailable','findings'):return False
-    if md.get('completeness_problems') or md.get('omitted_findings'):return False
+    if not isinstance(md,dict) or not md:return False
+    if md.get('available') is not True or md.get('report_status')!='clean':return False
+    if md.get('failure_mode') not in (None,'none') or md.get('error'):return False
+    if md.get('truncated') or md.get('isTruncated') or md.get('items_truncated') or md.get('omitted_findings'):return False
+    if type(md.get('truncated_chars')) is int and md['truncated_chars']>0:return False
+    cp=md.get('completeness_problems')
+    if not isinstance(cp,list) or cp:return False
     for k in ('actionable_violations','unconnected_items','courtyard_issues'):
-        if k in md and md[k]!=0:return False
+        v=md.get(k)
+        if type(v) is not int or v!=0:return False
     return True
 
 def _replay_stop_events(st,sst,s,reason,msg):
@@ -1293,14 +1306,15 @@ def _replay_tool_event(review,s,t,i):
             t_ms=_replay_ms_at(st,now_mono)
             iid=i.get('id') if type(i.get('id')) in (str,int) else None
             failed=False;is_dup=False
+            call_paged=_has_drc_report_token(i.get('arguments'))
             if t=='item.started':
                 if iid is not None:
                     pend=sst['pending']
-                    pend[('i',iid)]=(tool,now_mono)
+                    pend[('i',iid)]=(tool,now_mono,call_paged)
                     while len(pend)>4096:pend.pop(next(iter(pend)))
                 else:
                     q=sst['anon_pending'].setdefault(tool,[])
-                    q.append(now_mono)
+                    q.append((now_mono,call_paged))
                     if len(q)>1024:del q[:-1024]
                 _replay_append_event(st,sst,dict(t_ms=t_ms,type='tool',tool=tool,status='started'),s)
             elif t in ('item.completed','item.failed'):
@@ -1314,10 +1328,15 @@ def _replay_tool_event(review,s,t,i):
                 start_mono=None
                 if iid is not None:
                     info=sst['pending'].pop(('i',iid),None)
-                    if info:start_mono=info[1]
+                    if info:
+                        start_mono=info[1]
+                        call_paged=call_paged or info[2]
                 else:
                     q=sst['anon_pending'].get(tool)
-                    if q:start_mono=q.pop(0)
+                    if q:
+                        prev=q.pop(0)
+                        start_mono=prev[0]
+                        call_paged=call_paged or prev[1]
                 dur=max(0,int(round((now_mono-start_mono)*1000))) if start_mono is not None else 0
                 if not is_dup:
                     _replay_append_event(st,sst,dict(t_ms=t_ms,type='tool',tool=tool,
@@ -1327,8 +1346,8 @@ def _replay_tool_event(review,s,t,i):
                 _replay_append_event(st,sst,dict(t_ms=t_ms,type='milestone',milestone='first_drc_call',tool='run_drc'),s)
                 _replay_notice(s,'首次调用 DRC')
                 _replay_write_summary(st)
-            if tool=='run_drc' and t in ('item.completed','item.failed') and not failed and not is_dup \
-                    and sst['first_drc_pass_ms'] is None and _verified_drc_pass(i):
+            if tool=='run_drc' and t=='item.completed' and not failed and not is_dup \
+                    and sst['first_drc_pass_ms'] is None and _verified_drc_pass(i,paged=call_paged):
                 sst['first_drc_pass_ms']=t_ms
                 _replay_append_event(st,sst,dict(t_ms=t_ms,type='milestone',milestone='first_drc_pass',tool='run_drc'),s)
                 _replay_notice(s,'DRC 首次通过（工具报告证实）')

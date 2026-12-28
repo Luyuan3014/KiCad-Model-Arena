@@ -433,6 +433,125 @@ def test_tool_whitelist_and_drc_milestones(base):
     print('ok: strict tool whitelist and separate first DRC call/pass milestones', flush=True)
 
 
+def test_drc_pass_strict_evidence_and_paging(base):
+    clean_md = dict(available=True, report_status='clean', actionable_violations=0,
+                    unconnected_items=0, courtyard_issues=0, completeness_problems=[])
+
+    def run_case(name, md, paging_started=False, paging_completed=False, start_anon=False, end_anon=False,
+                 sc_extra=None, res_extra=None, end_extra=None, expect_pass=False):
+        review = base / 'Runs' / ('r-drc-' + name) / 'A-review'
+        review.mkdir(parents=True)
+        s = dict(events=[], calls=0, seconds=0, mode='standard')
+        item = dict(type='mcp_tool_call', id='probe', tool='run_drc')
+        if start_anon:
+            item.pop('id', None)
+            end_item_base = {k: v for k, v in item.items()}
+        else:
+            end_item_base = dict(item)
+        if end_anon:
+            end_item_base.pop('id', None)
+        start_args = {'report_token': 'PAGED_SECRET_TOKEN_' + name, 'detail_limit': 5} if paging_started else {'note': 'ARGS_SECRET_' + name}
+        end = dict(type='item.completed', item=dict(end_item_base, status='completed',
+                   result=dict(structuredContent=dict(verdict='PASS', failure_mode='none', metadata=md,
+                                                     findings=[]))))
+        if paging_completed:
+            end['item']['arguments'] = {'report_token': 'PAGED_SECRET_TOKEN_' + name}
+        if sc_extra:
+            end['item']['result']['structuredContent'].update(sc_extra)
+        if res_extra:
+            end['item']['result'].update(res_extra)
+        if end_extra:
+            end['item'].update(end_extra)
+        lines = [dict(type='item.started', item=dict(item, arguments=start_args)), end]
+        raw = '\n'.join(json.dumps(x) for x in lines) + '\n'
+        arena.consume(SimpleNamespace(stdout=io.StringIO(raw)), s, review)
+        raw_ev = (review / 'replay' / 'events.jsonl').read_text(encoding='utf-8')
+        assert 'PAGED_SECRET_TOKEN_' + name not in raw_ev
+        assert 'ARGS_SECRET_' + name not in raw_ev
+        assert 'PAGED_SECRET_TOKEN' not in json.dumps(s, ensure_ascii=False)
+        assert 'ARGS_SECRET_' + name not in json.dumps(s, ensure_ascii=False)
+        recs, ok = arena.read_replay_jsonl(review / 'replay' / 'events.jsonl')
+        assert ok
+        tools = [r for r in recs if r.get('type') == 'tool']
+        # Call records are preserved regardless of whether DRC pass was proven.
+        assert any(r['tool'] == 'run_drc' and r['status'] == 'started' for r in tools), (name, tools)
+        end_tools = [r for r in tools if r['tool'] == 'run_drc' and r['status'] != 'started']
+        assert end_tools and all('duration_ms' in r and 'arguments' not in r for r in end_tools), (name, end_tools)
+        ms = [r['milestone'] for r in recs if r.get('type') == 'milestone']
+        assert ms.count('first_drc_call') == 1, (name, ms)
+        assert ('first_drc_pass' in ms) == expect_pass, (name, 'got pass=' + str('first_drc_pass' in ms), recs)
+        return review, s, recs
+
+    run_case('valid', clean_md, expect_pass=True)
+    run_case('empty-md', {}, expect_pass=False)
+    # Every single required metadata key is mandatory.
+    for key in list(clean_md.keys()):
+        md_missing = {k: v for k, v in clean_md.items() if k != key}
+        run_case('missing-' + key, md_missing, expect_pass=False)
+    # Unknown or non-clean report_status strings never pass.
+    for bad_status in ('unknown', 'partial', 'incomplete', 'findings', '', None, 1):
+        run_case('status-' + str(bad_status), dict(clean_md, report_status=bad_status), expect_pass=False)
+    # available must be explicit True (False, 1, missing rejected).
+    for bad_avail in (False, 1, 0, 'true'):
+        run_case('avail-' + str(bad_avail), dict(clean_md, available=bad_avail), expect_pass=False)
+    # Non-zero or non-int counts rejected.
+    for field in ('actionable_violations', 'unconnected_items', 'courtyard_issues'):
+        run_case('count1-' + field, dict(clean_md, **{field: 1}), expect_pass=False)
+        run_case('countbool-' + field, dict(clean_md, **{field: False}), expect_pass=False)
+    # Non-empty or non-list completeness_problems rejected.
+    run_case('comp-nonempty', dict(clean_md, completeness_problems=['x']), expect_pass=False)
+    run_case('comp-str', dict(clean_md, completeness_problems=''), expect_pass=False)  # str '' is falsy but not list
+
+    # Paging token only on item.started (completed has no arguments at all), with and without call id.
+    run_case('paged-started-only', clean_md, paging_started=True, paging_completed=False, expect_pass=False)
+    run_case('paged-completed-only', clean_md, paging_started=False, paging_completed=True, expect_pass=False)
+    run_case('paged-anon', clean_md, paging_started=True, paging_completed=False, start_anon=True, end_anon=True,
+             expect_pass=False)
+    # Failed terminal item carrying a PASS payload never passes and is recorded as failed.
+    run_case('failed-item-pass-payload', clean_md, end_extra={'status': 'failed', 'error': {'message': 'SECRET_FAIL_MSG'}},
+             expect_pass=False)
+    # Explicit error flags inside result or structured content override PASS text.
+    run_case('isError-result', clean_md, res_extra={'isError': True}, expect_pass=False)
+    run_case('is_error-sc', clean_md, sc_extra={'is_error': True}, expect_pass=False)
+    run_case('error-field-sc', clean_md, sc_extra={'error': 'SECRET_SC_ERR'}, expect_pass=False)
+    run_case('md-nonempty-count-str', dict(clean_md, actionable_violations='0'), expect_pass=False)
+    run_case('failure-mode-md', dict(clean_md, failure_mode='environment'), expect_pass=False)
+    run_case('failure-mode-sc', clean_md, sc_extra={'failure_mode': 'environment'}, expect_pass=False)
+    # Truncation signals at result, structuredContent and metadata levels all block pass.
+    run_case('truncated-result', clean_md, res_extra={'truncated': True}, expect_pass=False)
+    run_case('truncated-text', clean_md, res_extra={'content': [{'type': 'text', 'text': 'evidence is incomplete or potentially truncated'}]},
+             expect_pass=False)
+    run_case('truncated-sc', clean_md, sc_extra={'truncated': True}, expect_pass=False)
+    run_case('truncated-md', dict(clean_md, truncated=True), expect_pass=False)
+    run_case('omitted-findings-md', dict(clean_md, omitted_findings=2), expect_pass=False)
+
+    # After many rejected look-alikes, one genuine clean report still earns the single first_drc_pass.
+    review = base / 'Runs' / 'r-drc-eventually-valid' / 'A-review'
+    review.mkdir(parents=True)
+    s = dict(events=[], calls=0, seconds=0, mode='standard')
+    seq = [
+        dict(type='item.started', item=dict(id='p1', type='mcp_tool_call', tool='run_drc',
+                                           arguments={'report_token': 'SECRET_PAGING', 'detail_limit': 5})),
+        dict(type='item.completed', item=dict(id='p1', type='mcp_tool_call', tool='run_drc', status='completed',
+                                              result=dict(structuredContent=dict(
+                                                  verdict='PASS', failure_mode='none', metadata=clean_md, findings=[])))),
+        dict(type='item.completed', item=dict(id='e1', type='mcp_tool_call', tool='run_drc', status='completed',
+                                              result=dict(structuredContent=dict(
+                                                  verdict='PASS', failure_mode='none', metadata={}, findings=[])))),
+        dict(type='item.started', item=dict(id='ok1', type='mcp_tool_call', tool='run_drc', arguments={})),
+        dict(type='item.completed', item=dict(id='ok1', type='mcp_tool_call', tool='run_drc', status='completed',
+                                              result=dict(structuredContent=dict(
+                                                  verdict='PASS', failure_mode='none', metadata=clean_md, findings=[])))),
+    ]
+    arena.consume(SimpleNamespace(stdout=io.StringIO('\n'.join(json.dumps(x) for x in seq))), s, review)
+    raw_ev = (review / 'replay' / 'events.jsonl').read_text(encoding='utf-8')
+    assert 'SECRET_PAGING' not in raw_ev
+    assert raw_ev.count('first_drc_pass') == 1
+    recs, _ = arena.read_replay_jsonl(review / 'replay' / 'events.jsonl')
+    assert len([r for r in recs if r.get('type') == 'tool' and r['tool'] == 'run_drc' and r['status'] == 'completed']) == 3
+    print('ok: DRC pass requires explicit clean complete report and blocks paged/error/truncated cases', flush=True)
+
+
 def test_shared_capacity_and_untouched_other_rounds(base):
     runs = base / 'Runs'
     other = runs / '20261226-000000-000001'
@@ -857,7 +976,7 @@ def main():
     if 'events' in selected:
         with tempfile.TemporaryDirectory(prefix='arena-r1-events-') as tmp:
             root = Path(tmp).resolve()
-            for i, fn in enumerate((test_tool_whitelist_and_drc_milestones, test_event_write_failures_and_corrupt_tail)):
+            for i, fn in enumerate((test_tool_whitelist_and_drc_milestones, test_event_write_failures_and_corrupt_tail, test_drc_pass_strict_evidence_and_paging)):
                 d = root / f'e{i}'
                 d.mkdir()
                 fn(d)
