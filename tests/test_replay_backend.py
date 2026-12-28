@@ -53,6 +53,7 @@ def write_final_previews(folder, side):
 
 
 def make_round(runs, rid, frames=None, events=None, extra_results=None):
+    assert Path(arena.RUNS).resolve() != (ROOT / 'Runs').resolve(), 'tests must never write official repo Runs'
     folder = runs / rid
     folder.mkdir(parents=True)
     t = tasks.get_task('led-chaser')
@@ -98,6 +99,92 @@ def req(server_address, path):
     status, ctype = res.status, res.getheader('Content-Type') or ''
     conn.close()
     return status, ctype, body
+
+
+def test_malformed_fields_deep_nesting_and_junctions(tmp):
+    import shutil, subprocess
+    runs = Path(arena.RUNS)
+    runs.mkdir(parents=True, exist_ok=True)
+    good_before = dict(t_ms=100, type='tool', tool='sch_add_wire', status='started')
+    good_after = dict(t_ms=500, type='tool', tool='pcb_add_track', status='started')
+    bad_json_ok_items = [
+        dict(type='tool', tool=[], status='started', t_ms=110),
+        dict(type='milestone', milestone={}, t_ms=120),
+        dict(type='tool', tool='sch_add_wire', status=[], t_ms=130),
+        dict(type=[], tool='run_drc', status='started', t_ms=140),
+        dict(type='milestone', milestone=['first_drc_pass'], t_ms=150),
+        dict(type='milestone', milestone=json.loads('['*1500+']'*1500), t_ms=160),
+    ]
+    rj = make_round(runs, '20261227-120000-000001', {'A': [dict(frame=1, t_ms=1000, kind='pcb', png=make_png((1, 2, 3)))]},
+                    {'A': [good_before] + bad_json_ok_items + [good_after]})
+    # HTTP level check for valid JSON with wrong field types (must not 500 / drop connection).
+    with arena.ThreadingHTTPServer(('127.0.0.1', 0), arena.Handler) as server:
+        server.address = f'127.0.0.1:{server.server_port}'
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        try:
+            st, _, body = req(server.address, f"/rounds/{'20261227-120000-000001'}/replay/A/index")
+            assert st == 200, (st, body[:200])
+            idx = json.loads(body)
+            tools = [e['tool'] for e in idx['events'] if e.get('type') == 'tool']
+            assert 'sch_add_wire' in tools and 'pcb_add_track' in tools, tools
+            assert all(isinstance(e.get('tool'), str) if e.get('type') == 'tool' else isinstance(e.get('milestone'), str) for e in idx['events'])
+
+            # Deeply nested JSON tail in events.jsonl and frames.jsonl -> RecursionError must not drop request.
+            deep = ('{"type":"milestone","milestone":' + '[' * 10000 + ']' * 10000 + ',"t_ms":999}\n').encode('utf-8')
+            with (rj / 'A-review' / 'replay' / 'events.jsonl').open('ab') as f:
+                f.write(deep)
+            st2, _, body2 = req(server.address, f"/rounds/{'20261227-120000-000001'}/replay/A/index")
+            assert st2 == 200, st2
+            idx2 = json.loads(body2)
+            assert idx2['bad_tail'] is True
+            tools2 = [e['tool'] for e in idx2['events'] if e.get('type') == 'tool']
+            assert 'sch_add_wire' in tools2 and 'pcb_add_track' in tools2, tools2
+
+            with (rj / 'A-review' / 'replay' / 'frames.jsonl').open('ab') as f:
+                f.write(('{"frame":' + '[' * 10000 + ']' * 10000 + '}\n').encode('utf-8'))
+            st3, _, body3 = req(server.address, f"/rounds/{'20261227-120000-000001'}/replay/A/index")
+            assert st3 == 200, st3
+            assert json.loads(body3)['frames'][0]['frame'] == 1 and json.loads(body3)['bad_tail'] is True
+
+            # Windows junction on replay/ pointing outside must not be read or served.
+            outside = tmp / 'junction-outside'
+            outside.mkdir()
+            out_png = make_png((9, 99, 9), 'JUNCTION_OUTSIDE')
+            (outside / '000001.png').write_bytes(out_png)
+            (outside / 'frames.jsonl').write_text(json.dumps(dict(
+                t_ms=1, frame=1, kind='pcb', preview_v=2, sha256=sha(out_png), bytes=len(out_png), file='000001.png')) + '\n', encoding='utf-8')
+            rid_j = '20261227-120000-000002'
+            fj = make_round(runs, rid_j, {'A': [dict(frame=1, t_ms=1000, kind='pcb', png=make_png((8, 8, 8)))]}, {'A': []})
+            shutil.rmtree(fj / 'A-review' / 'replay')
+            ps = (
+                f"New-Item -ItemType Junction -Path '{fj / 'A-review' / 'replay'}' -Target '{outside}' | Out-Null"
+            )
+            cp = subprocess.run(['powershell', '-NoProfile', '-Command', ps], capture_output=True, text=True)
+            assert cp.returncode == 0 and os.path.isjunction(fj / 'A-review' / 'replay'), cp.stderr
+            assert (fj / 'A-review' / 'replay' / 'frames.jsonl').read_text(encoding='utf-8').find(sha(out_png)) >= 0
+
+            for path in (f'/rounds/{rid_j}/replay/A/index', f'/rounds/{rid_j}/replay/A/frames/1.png'):
+                sj, _, bj = req(server.address, path)
+                assert 400 <= sj < 500 and bj != out_png, (path, sj, bj[:80])
+
+            # Junction directly on A-review directory itself also rejected.
+            outside_rev = tmp / 'junction-review'
+            outside_rev.mkdir()
+            rid_j2 = '20261227-120000-000003'
+            fj2 = make_round(runs, rid_j2, {'A': [dict(frame=1, t_ms=1000, kind='pcb', png=make_png((7, 7, 7)))]}, {'A': []})
+            shutil.rmtree(fj2 / 'A-review')
+            (outside_rev / 'replay').mkdir()
+            cp2 = subprocess.run(['powershell', '-NoProfile', '-Command',
+                f"New-Item -ItemType Junction -Path '{fj2 / 'A-review'}' -Target '{outside_rev}' | Out-Null"],
+                capture_output=True, text=True)
+            assert cp2.returncode == 0 and os.path.isjunction(fj2 / 'A-review'), cp2.stderr
+            for path in (f'/rounds/{rid_j2}/replay/A/index', f'/rounds/{rid_j2}/replay/A/frames/1.png'):
+                sj2, _, bj2 = req(server.address, path)
+                assert 400 <= sj2 < 500, (path, sj2)
+        finally:
+            server.shutdown()
+    print('ok: malformed event fields, deep nesting and Windows junctions handled safely', flush=True)
 
 
 def main():
@@ -293,6 +380,11 @@ def main():
                 assert 400 <= sev < 500 and b'outside_secret' not in bev, (sev, bev[:100])
             finally:
                 server.shutdown()
+    with tempfile.TemporaryDirectory(prefix='r2-backend-edge-') as tmp:
+        edge_runs = Path(tmp).resolve() / 'runs'
+        edge_runs.mkdir(parents=True)
+        with patch.object(arena, 'RUNS', edge_runs):
+            test_malformed_fields_deep_nesting_and_junctions(Path(tmp).resolve())
     print('R2 BACKEND PASS', flush=True)
 
 

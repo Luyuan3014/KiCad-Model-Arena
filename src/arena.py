@@ -924,7 +924,7 @@ def read_replay_jsonl(path):
     for line in raw.split(b'\n'):
         if not line.strip():continue
         try:obj=json.loads(line.decode('utf-8'))
-        except (UnicodeError,ValueError):
+        except (UnicodeError,ValueError,RecursionError):
             complete=False
             break
         if not isinstance(obj,dict):
@@ -952,7 +952,7 @@ def _jsonl_tail_ok(path):
         last=body[idx+1:] if idx>=0 else body
         obj=json.loads(last.decode('utf-8'))
         return isinstance(obj,dict)
-    except (OSError,ValueError,UnicodeError):
+    except (OSError,ValueError,UnicodeError,RecursionError):
         return False
 
 def _replay_max_bytes():
@@ -1030,7 +1030,7 @@ def _replay_read_doc(root):
         p=Path(root)/'replay.json'
         if p.is_symlink() or not p.is_file() or p.stat().st_size>4*1024*1024:return None
         return _clean_replay_summary(json.loads(p.read_text('utf-8')))
-    except (OSError,ValueError,UnicodeError):
+    except (OSError,ValueError,UnicodeError,RecursionError):
         return None
 
 def _replay_round_state(review):
@@ -2089,22 +2089,39 @@ def _replay_round_and_dirs(run,side):
     if not isinstance(run,str) or not re.fullmatch(RUN_ID,run):raise RoundReviewError('轮次不存在或编号无效',404)
     folder=round_folder(run)
     if not folder:raise RoundReviewError('轮次不存在',404)
-    if side not in ('A','B'):raise RoundReviewError('席位无效，仅支持 A/B',404)
+    if not isinstance(side,str) or side not in ('A','B'):raise RoundReviewError('席位无效，仅支持 A/B',404)
     review=folder/(side+'-review')
     rdir=review/'replay'
     try:
-        if review.is_symlink() or rdir.is_symlink():raise RoundReviewError('回放目录路径无效',422)
+        if _is_link_or_junction(review) or _is_link_or_junction(rdir):raise RoundReviewError('回放目录路径无效',422)
+        if review.exists() and (not review.is_dir() or not _path_free_of_reparse(review)):raise RoundReviewError('回放目录路径无效',422)
+        if rdir.exists() and (not rdir.is_dir() or not _path_free_of_reparse(rdir)):raise RoundReviewError('回放目录路径无效',422)
         for fn in ('frames.jsonl','events.jsonl'):
-            if (rdir/fn).is_symlink():raise RoundReviewError('回放索引路径无效',422)
+            if _is_link_or_junction(rdir/fn):raise RoundReviewError('回放索引路径无效',422)
     except OSError:
         raise RoundReviewError('回放目录路径无效',422)
     return folder,review,rdir
 
+def _is_link_or_junction(p):
+    try:
+        if Path(p).is_symlink():return True
+        isj=getattr(os.path,'isjunction',None)
+        return bool(isj and isj(p))
+    except OSError:return True
+
+def _path_free_of_reparse(p):
+    try:
+        p=Path(p)
+        if _is_link_or_junction(p):return False
+        return os.path.normcase(os.path.realpath(p))==os.path.normcase(os.path.abspath(p))
+    except (OSError,ValueError):return False
+
 def _replay_index_read(path,max_bytes,label):
     try:
         p=Path(path)
+        if _is_link_or_junction(p):raise RoundReviewError(label+'路径无效',422)
         if not p.exists():return [],True
-        if p.is_symlink() or not p.is_file():raise RoundReviewError(label+'路径无效',422)
+        if not p.is_file() or not _path_free_of_reparse(p):raise RoundReviewError(label+'路径无效',422)
         if p.stat().st_size>max_bytes:raise RoundReviewError(label+'过大',422)
     except OSError:
         raise RoundReviewError(label+'不可读取',422)
@@ -2120,7 +2137,8 @@ def _replay_validated_frames(folder,side,rdir):
         if not isinstance(sha,str) or not re.fullmatch(r'[0-9a-f]{64}',sha):continue
         if type(pv) is not int or pv<=0:continue
         # Only server-derived numbered filename is ever used, never the record's file field.
-        if _round_file(folder,f'{side}-review/replay/{n:06d}.png') is None:continue
+        pf=_round_file(folder,f'{side}-review/replay/{n:06d}.png')
+        if pf is None or not _path_free_of_reparse(pf):continue
         seen.add(n)
         out.append(dict(frame=n,t_ms=t_ms,kind=kind,preview_v=pv,sha256=sha))
     out.sort(key=lambda x:x['frame'])
@@ -2135,9 +2153,11 @@ def round_replay_index(run,side):
         t=e.get('t_ms')
         if type(t) is not int or t<0 or t>10**12:continue
         typ=e.get('type')
+        if not isinstance(typ,str):continue
         if typ=='tool':
             tool=e.get('tool');st=e.get('status')
-            if tool not in _REPLAY_TOOL_SET or st not in ('started','completed','failed'):continue
+            if not isinstance(tool,str) or tool not in _REPLAY_TOOL_SET:continue
+            if not isinstance(st,str) or st not in ('started','completed','failed'):continue
             item=dict(t_ms=t,type='tool',tool=tool,status=st)
             if st!='started':
                 dur=e.get('duration_ms')
@@ -2145,7 +2165,7 @@ def round_replay_index(run,side):
             ev_clean.append(item)
         elif typ=='milestone':
             ms=e.get('milestone')
-            if ms not in _REPLAY_MILESTONES:continue
+            if not isinstance(ms,str) or ms not in _REPLAY_MILESTONES:continue
             item=dict(t_ms=t,type='milestone',milestone=ms)
             if ms.startswith('first_drc_'):item['tool']='run_drc'
             ev_clean.append(item)
