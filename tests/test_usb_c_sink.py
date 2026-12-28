@@ -1,6 +1,7 @@
 """Offline V3-T T1 tests for usb-c-sink: registry, Starter, netlist rules, layout/routing/silk gates and stale evidence."""
-import json, re, sys, tempfile
+import json, re, sys, tempfile, threading
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'src'))
@@ -306,6 +307,31 @@ def group_sum(det, group):
     return sum(i['got'] for i in det if i['group'] == group)
 
 
+# Live render_loop schematic count counts every designator prefix (F/L/Q/K/TP...), not only U/C/J/D/R.
+sch_sample = make_sch_text()
+assert arena.schematic_part_count(sch_sample) == 11, arena.schematic_part_count(sch_sample)
+assert set(arena.SCH_REF_RE.findall(sch_sample)) == set(REFS)
+assert [r for r in arena.SCH_REF_RE.findall(sch_sample) if r.startswith('F')] == ['F1']
+assert arena.schematic_part_count('(property "Reference" "#PWR0101") (property "Reference" "#FLG01") (property "Reference" "R")') == 0
+assert arena.schematic_part_count('(property "Reference" "TP1") (property "Reference" "L2") (property "Reference" "Q3") (property "Reference" "K4") (property "Reference" "SW5")') == 5
+with tempfile.TemporaryDirectory() as tmp:
+    folder, review = Path(tmp)/'work', Path(tmp)/'review'
+    folder.mkdir()
+    review.mkdir()
+    (folder/'UsbSink.kicad_sch').write_text(sch_sample, encoding='utf-8')
+    (folder/'UsbSink.kicad_pcb').write_text('(kicad_pcb)', encoding='utf-8')
+    state = {'seconds': 0, 'events': []}
+    done = threading.Event()
+    done.set()
+    class CountJudge:
+        def preview(self, cli, folder, review, kind, project=None):
+            return False
+    with patch.object(arena, 'lane_project', return_value='UsbSink'), \
+         patch.object(arena, 'lane_judge', return_value=CountJudge()):
+        arena.render_loop(folder, review, state, done)
+    assert state['parts'] == 11, state
+
+
 # 4. Netlist rules: values, footprints, polarity, symmetry, SBU no-connect and negative cases.
 r = usbc.check(make_root())
 assert r['wiring'] and r['bom'] and r['nets'] == 9 and r['parts'] == 11 and r['values'] == 11, r
@@ -539,7 +565,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert usbc.evaluate(ROOT/'task'/'usb-c-sink'/'Starter', tmp/'no-such-review', {})['passed'] is False
 
 # Preview wrapper forwards project='UsbSink' by default.
-from unittest.mock import patch
 with patch.object(judge_usbc, '_preview', lambda cli, folder, review, kind, project=None: project):
     assert usbc.preview('cli', 'folder', 'review', 'pcb') == 'UsbSink'
     assert usbc.preview('cli', 'folder', 'review', 'sch', project='Other') == 'Other'

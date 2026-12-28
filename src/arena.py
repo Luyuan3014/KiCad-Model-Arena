@@ -1543,6 +1543,11 @@ def _replay_lane_end(review,s,status):
             _replay_write_summary(st)
     except Exception:pass
 
+SCH_REF_RE = re.compile(r'\(property "Reference" "([A-Za-z][A-Za-z0-9_]*\d[A-Za-z0-9_]*)"')
+
+def schematic_part_count(raw):
+    return len(set(SCH_REF_RE.findall(raw)))
+
 def render_loop(folder,review,s,done):
     stamps={}
     project=lane_project(s)
@@ -1558,7 +1563,7 @@ def render_loop(folder,review,s,done):
                 if not final and stamps.get(k)==stamp:continue
                 raw=path.read_text('utf-8')
                 if k=='sch':
-                    s['parts']=len(set(re.findall(r'\(property "Reference" "([UCJDR]\d+)"',raw)))
+                    s['parts']=schematic_part_count(raw)
                 else:
                     s['footprints']=len(re.findall(r'(?m)^\s*\(footprint\s+"',raw))
                 ok=bool(j.preview(CLI,folder,review,k,project=project))
