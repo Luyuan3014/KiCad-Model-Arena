@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>同步回放 · $task_title · $run</title><link rel="icon" href="data:,">
+<style>@view-transition{navigation:auto}</style><link rel="stylesheet" href="/assets/platform.css">
+<link rel="stylesheet" href="/assets/round.css">
+<link rel="stylesheet" href="/assets/replay.css">
+</head>
+<body data-page="round" data-shell-busy="$shell_busy">
+<div data-platform-header="history"></div>
+<script src="/assets/platform.js"></script>
+<div class="platform-main">
+<main id="mainContent" class="round-main replay-main" tabindex="-1" aria-busy="true">
+  <header class="round-hero">
+    <div class="round-hero-main">
+      <small class="eyebrow">PROCESS REPLAY · 双侧同步回放</small>
+      <h1 id="replayTitle">正在加载同步回放…</h1>
+      <p id="replaySubtitle" class="round-subtitle">按共同时间轴回放已保存的过程帧与受限工具事件；只读历史证据，不修改比赛与工程文件。</p>
+      <div id="replayMeta" class="round-meta"></div>
+    </div>
+    <div class="replay-hero-side">
+      <nav id="replayNav" class="round-nav" aria-label="回放轮次导航">
+        <span id="replayPrevRound" class="tool-link nav-disabled" aria-disabled="true">← 上一轮</span>
+        <span id="replayNextRound" class="tool-link nav-disabled" aria-disabled="true">下一轮 →</span>
+        <a class="tool-link" id="replayReviewLink" href="/rounds/$run">返回历史复盘</a>
+        <a class="tool-link" id="replayHistoryLink" href="/history-records">返回历史战绩</a>
+      </nav>
+      <label class="replay-round-picker">切换轮次 <select id="replayRoundSelect" aria-label="切换回放轮次"></select></label>
+    </div>
+  </header>
+
+  <div id="replayLegacyBanner" class="replay-banner legacy" role="status" hidden></div>
+  <div id="replayNotice" class="replay-banner warn" role="status" hidden></div>
+  <div id="replayError" class="round-error" role="alert" hidden></div>
+
+  <section class="round-section replay-timeline-section" id="replayTimelineSection" aria-labelledby="replayTimelineTitle">
+    <div class="round-section-head">
+      <div><h2 id="replayTimelineTitle">同步时间轴</h2><p id="replayTimelineNote">共享游标按图种取各侧时间不晚于游标的最后一帧；首帧前显示等待，交卷后停在末帧。拖动进度条暂停并定位，点击事件或里程碑跳转。</p></div>
+      <div id="replayKindSwitch" class="round-seg" role="group" aria-label="回放图纸类型">
+        <button type="button" data-kind="sch" aria-pressed="true">原理图</button>
+        <button type="button" data-kind="pcb" aria-pressed="false">PCB</button>
+      </div>
+    </div>
+    <div class="replay-transport">
+      <button type="button" id="replayPlayBtn" aria-pressed="false">播放</button>
+      <label class="replay-speed-label">倍速
+        <select id="replaySpeed" aria-label="播放倍速">
+          <option value="0.5">0.5x</option>
+          <option value="1" selected>1x</option>
+          <option value="2">2x</option>
+          <option value="4">4x</option>
+        </select>
+      </label>
+      <button type="button" id="replayPrevEvent">上一事件</button>
+      <button type="button" id="replayNextEvent">下一事件</button>
+      <span id="replayTimeLabel" class="replay-time-label" data-ms="0" data-duration-ms="0">00:00.000 / 00:00.000</span>
+    </div>
+    <input type="range" id="replaySeek" class="replay-seek" min="0" max="1000" step="1" value="0" aria-label="回放进度（毫秒）">
+    <div class="replay-jump-grid">
+      <div class="replay-milestones-wrap">
+        <h3>关键里程碑</h3>
+        <div id="replayMilestones" class="replay-milestones"></div>
+      </div>
+      <div class="replay-events-wrap">
+        <div class="replay-events-head">
+          <h3>事件记录</h3>
+          <select id="replayEventFilter" aria-label="事件筛选">
+            <option value="all">全部事件</option>
+            <option value="milestone">仅里程碑</option>
+            <option value="A">仅 A 组</option>
+            <option value="B">仅 B 组</option>
+          </select>
+        </div>
+        <div id="replayEvents" class="replay-events" aria-label="回放事件列表"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="round-section" aria-labelledby="replayStageTitle">
+    <div class="round-section-head">
+      <div><h2 id="replayStageTitle">双侧画面</h2><p>当前显示帧号、时间与图像同步更新；过期请求响应会被丢弃，不会覆盖当前帧。</p></div>
+    </div>
+    <div id="replayPreviews" class="round-previews"></div>
+  </section>
+</main>
+</div>
+<script id="replayData" type="application/json">$round_data</script>
+<script src="/assets/replay.js"></script>
+</body></html>

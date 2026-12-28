@@ -78,6 +78,7 @@ python -B src/arena.py
 | 本轮文件页 | `web/files.html` |
 | 模型目录、文件与工具白名单、定时、双路进程、Token 统计、历史战绩、单价配置与本地 HTTP 接口 | `src/arena.py` |
 | 过程回放证据采集（R1：变化帧、事件白名单、整轮容量与降级摘要，详见 [使用说明](使用说明.md#过程回放采集r1)） | `src/arena.py`（`render_loop`/`consume`/`lane` 与 `replay_*` 辅助函数） |
+| 双侧同步回放页与受限回放接口（R2，详见 [使用说明](使用说明.md#双侧同步回放r2)） | `web/replay.html`、`web/assets/replay.js`、`web/assets/replay.css`、`src/arena.py`（`round_replay_*` 与路由）、历史/复盘入口 |
 | 默认题名称与摘要（重启及新轮生效，进行/显示中轮次读快照） | `task/task.json` |
 | 赛题注册、定义与三件套校验、公开元数据、唯一裁判注册表 `JUDGES` | `src/tasks.py` |
 | 分模式工具配置、独立工程预检、LED 双工况仿真 | `src/arena_tools.py`、`src/preflight.py`、`src/led_spice.py` |

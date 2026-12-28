@@ -2536,6 +2536,14 @@ def round_page(data,busy=False):
         task_title=escape(title),run=escape(data['run']),round_data=raw,
         shell_busy='1' if busy else '0'))
 
+def replay_page(data,busy=False):
+    title=str((data.get('task') or {}).get('title') or '历史轮次')
+    raw=(json.dumps(data,ensure_ascii=False).replace('<', '\\u003c').replace('>', '\\u003e')
+         .replace('&','\\u0026').replace('\u2028','\\u2028').replace('\u2029','\\u2029'))
+    return version_assets(Template((ROOT/'web'/'replay.html').read_text('utf-8')).substitute(
+        task_title=escape(title),run=escape(data['run']),round_data=raw,
+        shell_busy='1' if busy else '0'))
+
 def round_error_page(message,busy=False):
     return version_assets('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
             '<title>无法打开历史复盘 · KiCad 硬件评测平台</title><link rel="icon" href="data:,">'
@@ -2629,6 +2637,10 @@ class Handler(BaseHTTPRequestHandler):
             try:return self.reply(json.dumps(round_drc_report(m[1],m[2]),ensure_ascii=False),'application/json')
             except RoundReviewError as e:
                 return self.reply(json.dumps({'error':e.message},ensure_ascii=False),'application/json',code=e.code)
+        m=re.fullmatch(r'/rounds/([^/]+)/replay/?',path)
+        if m:
+            try:return self.reply(replay_page(round_replay_meta(m[1]),bool(busy)),'text/html')
+            except RoundReviewError as e:return self.reply(round_error_page(e.message,bool(busy)),'text/html',code=e.code)
         m=re.fullmatch(r'/rounds/([^/]+)/replay/meta',path)
         if m:
             try:return self.reply(json.dumps(round_replay_meta(m[1]),ensure_ascii=False),'application/json')
