@@ -1,7 +1,8 @@
 const {$,esc,icon,minsec,fmtTok,pct,post,costHtml}=window.Platform,cards=[],taskTopology=window.TaskTopology;
 let mode='sch',state,closed=false,pending=false,focusMode=true,showIssues=true,lastPhase=null,modalReadonly=false,historyData=null,reviewMetaRun=null,forceSetup=false,cleanSetupView=false;
-let configuredRun, tasksList=[], tasksReady=false, connected=false, selectedTaskId=null, modalTaskId=null, taskErr='', connErr='', briefErr='', briefSeq=0, briefForId=null, detailForId=null;
+let configuredRun, modelsSig='', tasksList=[], tasksReady=false, connected=false, selectedTaskId=null, modalTaskId=null, taskErr='', connErr='', briefErr='', briefSeq=0, briefForId=null, detailForId=null;
 let selectedMode='standard', selectedRounds=1;
+let preflightData=null, preflightLoading=false, preflightSeq=0, preflightTimer=null, preflightLastReady=null;
 const MODE_ORDER=['legacy','standard','full','engineer'];
 const MODE_LABELS={legacy:'传统模式',standard:'标准模式',full:'增强模式',engineer:'自主模式'};
 const BRIEF_HINT='点击「查看完整题面」预览题面';
@@ -62,13 +63,83 @@ function renderModeControls(){
 }
 const taskDiffText=t=>t?t.difficulty+(t.level?' '+t.level:''):'—';
 const taskTimeText=t=>t?minsec(t.limit):'—';
-function canStart(){return connected&&!!state?.modes&&tasksReady&&!pending&&!!selectedTaskId&&!!taskById(selectedTaskId)&&modeAllowed(selectedMode,selectedTaskId)&&[1,3,5].includes(selectedRounds);}
+function canStart(){return connected&&!!state?.modes&&tasksReady&&!pending&&!!selectedTaskId&&!!taskById(selectedTaskId)&&modeAllowed(selectedMode,selectedTaskId)&&[1,3,5].includes(selectedRounds)&&Object.keys(state?.models||{}).length>0;}
 function hasRunContext(){return !!state?.run&&!(forceSetup&&!state?.busy);}
 function syncErrors(){
  const parts=[connErr,taskErr].filter(Boolean);
  $('#taskErrRow').hidden=!parts.length;
  $('#taskError').textContent=parts.join('；');
  $('#taskRetry').hidden=tasksReady;
+}
+
+function preflightUrl(){
+ const q=new URLSearchParams();
+ if(selectedTaskId)q.set('task_id',selectedTaskId);
+ const md=state?.busy?state.mode:selectedMode;
+ if(md)q.set('mode',md);
+ if(cards.length===2){
+  const ls=choices();
+  if(ls.every(c=>c.model))q.set('lanes',JSON.stringify(ls));
+ }
+ return '/preflight?'+q.toString();
+}
+function renderPreflight(){
+ const panel=$('#preflightPanel');if(!panel)return;
+ const btn=$('#preflightRetry'),list=$('#preflightList'),badge=$('#preflightBadge'),note=$('#preflightNote'),details=$('#preflightDetails');
+ panel.hidden=!!state?.busy;
+ btn.disabled=preflightLoading;btn.title=preflightLoading?'正在检查本机环境…':'重新读取配置、依赖、模型目录与输出目录';
+ const items=preflightData&&Array.isArray(preflightData.checks)?preflightData.checks:[];
+ const warnItems=items.filter(x=>x&&x.status==='warn');
+ const readyFlag=preflightData?!!preflightData.ready:null;
+ if(readyFlag!==null&&readyFlag!==preflightLastReady){details.open=!readyFlag;preflightLastReady=readyFlag;}
+ const toggleLabel=$('#preflightToggleLabel');
+ if(toggleLabel)toggleLabel.textContent=details.open?'收起明细':'展开明细';
+ panel.dataset.ready=preflightData?(preflightData.ready?'true':'false'):'unknown';
+ badge.className='pill '+(preflightData?(preflightData.ready?'ok':'no'):'mut');
+ badge.textContent=preflightData?(preflightData.ready?(warnItems.length?'可开赛 · 有提醒':'环境可用'):'环境未就绪'):(preflightLoading?'检查中…':'待检查');
+ note.textContent=!preflightData?(preflightLoading?'正在检查本机配置与依赖…':'等待检查'):
+  (!preflightData.ready?'存在阻断项，开赛将被拒绝；修复后点「重新检查」，旧轮与历史仍可查看。':
+   warnItems.length?'提醒：'+warnItems.map(x=>x.message).join('；'):
+   '仅做本机可用性检查，不发送模型请求；不能证明代理额度或上游模型可用。');
+ note.title=note.textContent;
+ list.replaceChildren(...items.map(it=>{
+  const st=it&&it.status,row=document.createElement('li');
+  row.className='preflight-item';row.dataset.status=st==='ok'||st==='warn'||st==='error'?st:'error';
+  const tag=document.createElement('span');tag.className='pill '+(st==='ok'?'ok':st==='warn'?'warn':'no');
+  tag.textContent=st==='ok'?'通过':st==='warn'?'提醒':'阻断';
+  const nm=document.createElement('span');nm.className='preflight-item-name';nm.textContent=String(it?.name||'');
+  const msg=document.createElement('span');msg.className='preflight-item-msg';msg.textContent=String(it?.message||'');
+  row.append(tag,nm,msg);return row;
+ }));
+}
+function schedulePreflight(){
+ if(state?.busy||closed)return;
+ if(preflightTimer)clearTimeout(preflightTimer);
+ preflightTimer=setTimeout(()=>{preflightTimer=null;loadPreflight(false);},200);
+}
+async function loadPreflight(manual=false){
+ if(preflightTimer){clearTimeout(preflightTimer);preflightTimer=null;}
+ const seq=++preflightSeq;preflightLoading=true;renderPreflight();
+ try{
+  const getPf=async()=>{const r=await fetch(preflightUrl(),{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);return r.json();};
+  let data=await getPf();
+  if(seq!==preflightSeq||closed)return null;
+  if(manual&&state){
+   if(!state.busy)await poll();
+   if(seq!==preflightSeq||closed)return null;
+   data=await getPf();
+  }
+  if(seq!==preflightSeq||closed)return null;
+  preflightData=data&&typeof data==='object'?data:{ready:false,checks:[]};
+  return preflightData;
+ }catch(e){
+  if(seq!==preflightSeq||closed)return null;
+  preflightData={ready:false,checks:[{name:'预检接口',status:'error',message:'无法获取预检结果（'+(e?.message||'网络异常')+'），请检查服务连接后重新检查'}]};
+  renderPreflight();
+  return preflightData;
+ }finally{
+  if(seq===preflightSeq){preflightLoading=false;renderPreflight();}
+ }
 }
 
 function gateBadge(s,compact){
@@ -101,8 +172,8 @@ for(let i=0;i<2;i++){
  const model=card.querySelector('.model'), effort=card.querySelector('.effort');
  model.setAttribute('aria-label','AB'[i]+' 组模型');
  effort.setAttribute('aria-label','AB'[i]+' 组思考强度');
- model.onchange=()=>{setEfforts(card);render()};
- effort.onchange=render;
+ model.onchange=()=>{setEfforts(card);render();schedulePreflight()};
+ effort.onchange=()=>{render();schedulePreflight()};
  card.querySelector('.issue-btn').onclick=()=>toggleCardIssues(i);
  card.querySelector('.zoom-tools').addEventListener('click',e=>{
   const b=e.target.closest('button[data-z]');if(!b)return;
@@ -236,7 +307,7 @@ window.addEventListener('resize',()=>{if($('#zoom').open)renderZoom()});
 
 function setEfforts(card,previous){
  const option=state?.models?.[card.querySelector('.model').value], select=card.querySelector('.effort');
- if(!option)return;
+ if(!option){select.replaceChildren();return;}
  select.replaceChildren(...option.efforts.map(level=>new Option(level,level)));
  select.value=option.efforts.includes(previous)?previous:option.default;
 }
@@ -620,7 +691,7 @@ function applyPhaseLayout(phase,run){
 function render(){
  if(closed)return;
  if(!state){applyPhaseLayout('setup','');renderModeControls();$('#go').disabled=!canStart();renderPickerBar(taskById(selectedTaskId),null,false,false);$('#taskBar').hidden=true;return;}
- const {busy,lanes,run,models}=state;
+ const {busy,lanes,run}=state,models=state.models||{};
  const cleanSetup=!!forceSetup&&!busy;
  const useRun=!!run&&!cleanSetup;
  const showReview=useRun&&!busy;
@@ -650,12 +721,23 @@ function render(){
  cRing.classList.toggle('warn',ratio<0.2&&ratio>=0.05);
  cRing.classList.toggle('danger',ratio<0.05&&busy);
  $('#clockRingVal').style.strokeDashoffset=(100.53*(1-ratio)).toFixed(2);
- const configKey=useRun?'run:'+run:'setup';
- if(configuredRun!==configKey){
+  const configKey=useRun?'run:'+run:'setup';
+  const allIds=Object.keys(models),msig=JSON.stringify(allIds.map(id=>[id,models[id]?.efforts||[]]));
+  if(configuredRun!==configKey||modelsSig!==msig){
+   const sameContext=configuredRun===configKey;
   cards.forEach((card,i)=>{
-   const model=card.querySelector('.model'), lane=lanes[i], ids=Object.keys(models);
+    const model=card.querySelector('.model'), lane=lanes[i]||{}, ids=allIds;
+    const prevModel=model.value,prevEffort=card.querySelector('.effort').value;
    model.replaceChildren(...ids.map(id=>new Option(id,id)));
-   if(useRun||!run){
+    if(!ids.length){
+     model.value='';setEfforts(card,null);
+    }else if(sameContext){
+     if(Object.hasOwn(models,prevModel)){model.value=prevModel;setEfforts(card,prevEffort);}
+     else{
+      if(prevModel)model.append(new Option(prevModel+'（已不在当前目录）',prevModel));
+      model.value=prevModel||ids[0];setEfforts(card,prevEffort);
+     }
+    }else if(useRun||!run){
     if(Object.hasOwn(models,lane.model))model.value=lane.model;
     setEfforts(card,model.value===lane.model?lane.effort:null);
    }else{
@@ -666,7 +748,7 @@ function render(){
    laneUi[i].z=1;laneUi[i].px=0;laneUi[i].py=0;laneUi[i].issueKey='';
    card.querySelector('.settings-fold').open=!useRun;
   });
-  configuredRun=configKey;
+   configuredRun=configKey;modelsSig=msig;
  }
  if(useRun)$('#files').setAttribute('href','/files/'+run+'/');
  else $('#files').removeAttribute('href');
@@ -691,9 +773,9 @@ function render(){
   q('.effort-label').textContent=useRun?'下轮档位':'思考强度';
   q('.settings-summary-label').textContent=useRun?'下轮模型与档位':'本轮模型与档位';
   const model=useRun?s.model:q('.model').value, effort=useRun?s.effort:q('.effort').value;
-  q('h2').textContent=models[model]?.name||model;
+  q('h2').textContent=models[model]?.name||model||'无可用模型';
   q('h2').title=models[model]?.name||model;
-  q('code').textContent=model;
+  q('code').textContent=model||'—';
   q('code').title=model+' · '+effort;
   q('.effort-tag').textContent=effort;
   q('.status').textContent=s.status;q('.status').title=s.status;
@@ -736,6 +818,7 @@ function render(){
   updateIssueUI(i);
   syncIssues(i);
  });
+ renderPreflight();
 }
 
 async function poll(){
@@ -749,7 +832,8 @@ async function poll(){
    if(!selectedTaskId&&tasksReady){selectedTaskId=taskById(state.default_task)?state.default_task:tasksList[0].id;ensureModeForTask();}
    syncErrors();render();$('#link').textContent='本机已连接';
    if(window.Platform?.syncState)window.Platform.syncState(state,true,'');
-   if(state.run&&!state.busy&&!forceSetup&&(reviewMetaRun!==state.run||(prevBusy&&!state.busy)))loadReviewMeta();
+  if(state.run&&!state.busy&&!forceSetup&&(reviewMetaRun!==state.run||(prevBusy&&!state.busy)))loadReviewMeta();
+  if(prevBusy&&!state.busy)schedulePreflight();
  }catch{
   connected=false;connErr='连接服务端失败，无法获取比赛状态，已暂停开赛（网络恢复后自动重连）。';
    syncErrors();$('#link').textContent='服务未连接';if(window.Platform?.syncState)window.Platform.syncState(null,false,connErr);if(state)render();else $('#go').disabled=true;
@@ -772,12 +856,12 @@ function syncCleanSetupState(){
 }
 
 async function action(path){
- if(path==='start'&&!canStart()){taskErr='题库未就绪或连接已断开，已阻止开赛（不会回退为默认题）。';syncErrors();return;}
+ if(path==='start'&&!canStart()){taskErr='题库未就绪、模型为空或连接已断开，已阻止开赛（不会回退为默认题）。';syncErrors();return;}
  pending=true;$('#go').disabled=true;
  try{
   const body=path==='start'?{task_id:selectedTaskId,mode:selectedMode,rounds:selectedRounds,lanes:choices()}:undefined;
   const r=await post('/'+path,body);
-  if(!r.ok){const msg=await r.text();taskErr=(path==='start'?'开赛被拒绝：':'操作失败：')+(msg||('HTTP '+r.status));syncErrors();return;}
+  if(!r.ok){const msg=await r.text();taskErr=(path==='start'?'开赛被拒绝：':'操作失败：')+(msg||('HTTP '+r.status));syncErrors();if(path==='start')loadPreflight();return;}
   taskErr='';syncErrors();
    if(path==='start'){forceSetup=false;clearCleanSetupParam();}
   if(path==='close'){closed=true;$('#link').textContent='服务已关闭';$('#note').textContent='服务已关闭，可关闭此页。';$('#close').disabled=true}
@@ -935,14 +1019,14 @@ $('#taskList').addEventListener('keydown',e=>{
 });
 $('#taskDiffFilter').onchange=renderModalList;
 $('#taskSearch').oninput=renderModalList;
-$('#taskConfirm').onclick=()=>{
+ $('#taskConfirm').onclick=()=>{
  const list=modalFiltered(),chosen=taskById(modalTaskId);
  if(state?.busy||!tasksReady||!chosen||!list.some(t=>t.id===modalTaskId)){
   syncModalConfirmUI();
   briefErr=!list.length?'当前筛选没有可确认的题目，请先调整筛选或搜索条件。':'所选题目不在当前筛选结果中，请点击当前可见题目的「选用」后再确认。';
   updateModalError();return;
  }
- selectedTaskId=modalTaskId;ensureModeForTask();taskErr='';syncErrors();syncCleanSetupState();$('#taskModal').close();render();
+ selectedTaskId=modalTaskId;ensureModeForTask();taskErr='';syncErrors();syncCleanSetupState();$('#taskModal').close();render();loadPreflight();
 };
 $('#taskCancel').onclick=$('#taskClose').onclick=()=>$('#taskModal').close();
 $('#taskModal').addEventListener('close',()=>{const readonly=modalReadonly;modalReadonly=false;const back=readonly?document.querySelector('.platform-nav a[data-nav="tasks"]'):$('#taskPickBtn');if(back)back.focus();});
@@ -953,8 +1037,13 @@ $('#taskModal').addEventListener('click',e=>{
 });
 $('#taskPickBtn').onclick=()=>openTaskModal();
 $('#taskRetry').onclick=()=>loadTasks();
+ $('#preflightRetry').onclick=()=>loadPreflight(true);
+ $('#preflightDetails').addEventListener('toggle',()=>{
+  const d=$('#preflightDetails'),l=$('#preflightToggleLabel');
+  if(l)l.textContent=d.open?'收起明细':'展开明细';
+ });
 $('#go').onclick=()=>{if(state?.busy){if(confirm(state.series?.total>1?'停止本次重复对测？已完成的轮次与当前进度会保留，后续轮次不再启动。':'停止本轮所有任务并保留已保存的工程？'))action('stop')}else action('start')};
-$('#runModeSelect').onchange=e=>{selectedMode=e.target.value;render();};
+ $('#runModeSelect').onchange=e=>{selectedMode=e.target.value;render();schedulePreflight();};
 $('#repeatSelect').onchange=e=>{const n=Number(e.target.value);selectedRounds=[1,3,5].includes(n)?n:1;render();};
 $('#maxEffortBtn').onclick=()=>setMaxEfforts();
 document.addEventListener('keydown',e=>{
@@ -1112,5 +1201,6 @@ if(!window.__platformRedirect){
   else if(storedCleanTask&&forceSetup&&!state?.busy)applyTaskParam(storedCleanTask);
   if(pickerParam==='1')openTaskModal(true);
   syncCleanSetupState();
+  if(!state?.busy)loadPreflight(false);
  });
 }

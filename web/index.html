@@ -47,6 +47,19 @@
     </section>
   </section>
 
+  <section class="preflight-panel" id="preflightPanel" data-ready="unknown" aria-label="开赛前环境预检">
+    <div class="preflight-bar">
+      <details class="preflight-details" id="preflightDetails">
+        <summary class="preflight-summary"><span class="pill mut" id="preflightBadge">检查中…</span><b id="preflightTitle">开赛前环境预检</b><span class="preflight-note" id="preflightNote">仅做本机可用性检查，不发送模型请求。</span><span class="preflight-toggle-label" id="preflightToggleLabel">展开明细</span></summary>
+        <div class="preflight-drop">
+          <ul class="preflight-list" id="preflightList"></ul>
+          <div class="preflight-foot"><a id="preflightHistory" class="tool-link" href="/history-records">查看历史战绩</a><span class="preflight-foot-note">修复阻断项后点「重新检查」；旧轮与历史只读保留。</span></div>
+        </div>
+      </details>
+      <button type="button" id="preflightRetry" class="mini" disabled>重新检查</button>
+    </div>
+  </section>
+
   <section class="setup-panel" id="setupPanel" aria-label="赛前赛制与赛题配置">
     <div class="setup-head"><div><h2>创建比赛</h2><p>选择赛题与赛制，再在下方 A / B 卡片确定模型和思考强度；点「同时开赛」才会调用模型额度。</p></div><div class="setup-head-actions"><div id="setupBriefSlot"><button id="brief" class="tool-btn" type="button"><svg class="ico"><use href="#i-brief"/></svg><span id="briefLabel">赛题</span></button></div><span class="setup-tag">未开赛 · 可自由调整</span></div></div>
     <p class="setup-summary" id="setupSummary"></p>
