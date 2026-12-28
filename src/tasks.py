@@ -1,7 +1,7 @@
 """Local task registry, definition validation and public metadata."""
 import json, re, sys
 from pathlib import Path
-import judge, judge_circuit, judge_v2
+import judge, judge_circuit, judge_usbc, judge_v2
 
 ROOT = Path(__file__).resolve().parent.parent
 TASK_ROOT = ROOT/'task'
@@ -15,7 +15,8 @@ JUDGES = {DEFAULT_JUDGE_KEY: judge,
           V2_CHASER_JUDGE_KEY: judge_v2.JUDGE,
           'led_indicator_v1': judge_circuit.INDICATOR,
           'timer_led_v1': judge_circuit.TIMER,
-          'open_led_v1': judge_circuit.OPEN_LED}
+          'open_led_v1': judge_circuit.OPEN_LED,
+          'usb_c_sink_v1': judge_usbc.JUDGE}
 CHASER_JUDGE_KEYS = {1: DEFAULT_JUDGE_KEY, 2: V2_CHASER_JUDGE_KEY}
 PUBLIC_FIELDS = ('id','title','summary','difficulty','level','limit','parts','nets','version','task_version','score_version','project')
 TRIO_EXTS = ('pro','sch','pcb')
@@ -37,6 +38,9 @@ DEFINITIONS = (
     dict(id='open-led', difficulty='简单', level='L2', limit=1200, parts=3, nets=3,
          version=1, score_version=1, project='Indicator', judge='open_led_v1',
          meta='open-led/task.json', brief='open-led/brief.txt', starter='led-indicator/Starter'),
+    dict(id='usb-c-sink', difficulty='困难', level='L4', limit=4500, parts=11, nets=9,
+         version=1, score_version=1, project='UsbSink', judge='usb_c_sink_v1',
+         meta='usb-c-sink/task.json', brief='usb-c-sink/brief.txt', starter='usb-c-sink/Starter'),
 )
 
 

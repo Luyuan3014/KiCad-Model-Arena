@@ -202,7 +202,7 @@ def wait_idle(req, timeout=30):
 
 
 # Single code-internal judge registry and strict lane resolution (no fallback for unknown tasks/versions).
-assert set(tasks.JUDGES) == {'led_chaser_v1', 'led_chaser_v2', 'led_indicator_v1', 'timer_led_v1', 'open_led_v1'} and not hasattr(arena, 'JUDGE_IMPL')
+assert set(tasks.JUDGES) == {'led_chaser_v1', 'led_chaser_v2', 'led_indicator_v1', 'timer_led_v1', 'open_led_v1', 'usb_c_sink_v1'} and not hasattr(arena, 'JUDGE_IMPL')
 assert arena.lane_judge({'task_id': 'led-chaser'}) is judge and arena.lane_judge({}) is judge  # missing score_version -> V1
 assert arena.lane_judge({'task_id': 'led-chaser', 'score_version': 1}) is judge
 assert arena.lane_judge({'task_id': 'led-chaser', 'score_version': 2}) is judge_v2.JUDGE
