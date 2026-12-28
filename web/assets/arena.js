@@ -67,7 +67,9 @@ function renderModeControls(){
 const taskDiffText=t=>t?t.difficulty+(t.level?' '+t.level:''):'—';
 const taskTimeText=t=>t?minsec(t.limit):'—';
 function budgetSelection(){
- const el=$('#budgetInput'),raw=el?el.value.trim():'';
+ const el=$('#budgetInput');
+ if(el&&(el.badInput||(el.validity&&el.validity.badInput)))return {valid:false,value:null,badInput:true};
+ const raw=el?el.value.trim():'';
  if(raw==='')return {valid:true,value:null};
  const n=Number(raw),ok=Number.isFinite(n)&&n>=0&&n<=1e9;
  return {valid:ok,value:ok?n:null};
@@ -75,12 +77,13 @@ function budgetSelection(){
 function renderBudgetStatus(){
  const out=$('#budgetStatus');if(!out)return;
  const bs=budgetSelection(),b=state&&state.budget,cur=(state?.pricing&&state.pricing.currency)||'¥';
+ const bIn=$('#budgetInput');if(bIn)bIn.setAttribute('aria-invalid',String(!bs.valid));
  let txt='';
  if(b&&b.limit!==undefined&&b.limit!==null){
   const bc=b.currency||cur;
   txt=b.paused?('预算暂停：'+(b.reason||b.reason_code||'预算条件触发')):('预算 '+bc+b.limit+' · 已计 '+bc+Number(b.spent||0).toFixed(4)+'（当前轮仍可能超支）');
  }else if(bs.value!==null||!bs.valid){
-  txt=bs.valid?('预算 '+cur+bs.value+' · 只限下一轮启动，当前轮仍可能超支'):'预算无效：请输入不小于 0 的数字或留空';
+  txt=bs.valid?('预算 '+cur+bs.value+' · 只限下一轮启动，当前轮仍可能超支'):(bs.badInput?'预算无效：输入的不是有效数字，请重输或清空留空':'预算无效：请输入不小于 0 的数字或留空');
  }
  out.textContent=txt;
 }
@@ -880,7 +883,7 @@ function syncCleanSetupState(){
 }
 
 async function action(path){
- if(path==='start'&&!budgetSelection().valid){taskErr='金额预算无效：请输入 0 ~ 1e9 的数字或留空不设预算。';syncErrors();return;}
+ if(path==='start'&&!budgetSelection().valid){taskErr='金额预算无效：请输入 0 ~ 1e9 的有效数字或清空留空（无法识别的输入不会当作未设预算）。';syncErrors();return;}
  if(path==='start'&&!canStart()){taskErr='题库未就绪、模型为空或连接已断开，已阻止开赛（不会回退为默认题）。';syncErrors();return;}
  pending=true;$('#go').disabled=true;
  try{

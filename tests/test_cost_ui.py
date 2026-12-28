@@ -244,6 +244,44 @@ def main():
                             expect(page.locator('#statsTable')).to_contain_text('无合格工程')
                             expect(page.locator('#statsTable')).to_contain_text('用量')
 
+                            # E) Final frontend rework checks: badInput blocking, partial totals flags, costAtStartHtml no-price mislabel.
+                            # 1) Sequential '1e' yields value='' and badInput=true: must block start button and POST sending.
+                            bad_posts = []
+                            page.route('**/start', lambda route: (bad_posts.append(route.request.post_data_json), route.fulfill(status=200, body='OK')))
+                            page.goto(base_url + '/arena', wait_until='domcontentloaded')
+                            expect(page.locator('#go')).to_be_enabled()
+                            page.locator('#budgetInput').press_sequentially('1e')
+                            bi_state = page.locator('#budgetInput').evaluate('el => ({v: el.value, bad: el.validity.badInput})')
+                            assert bi_state['bad'] is True and bi_state['v'] == '', bi_state
+                            expect(page.locator('#go')).to_be_disabled()
+                            expect(page.locator('#budgetStatus')).to_contain_text('预算无效')
+                            page.evaluate("document.getElementById('go').click()")
+                            page.wait_for_timeout(150)
+                            assert bad_posts == [], bad_posts
+                            page.locator('#budgetInput').fill('')
+                            expect(page.locator('#go')).to_be_enabled()
+                            page.unroute('**/start')
+
+                            # 2) Partial usage lane A + complete lane B on history summary: neither now nor at_start claims full coverage.
+                            page.goto(base_url + '/history-records', wait_until='domcontentloaded')
+                            expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                            body_text = page.locator('body').inner_text()
+                            assert '已覆盖全部' not in body_text, body_text
+                            expect(page.locator('#histTotals .cost-now-note')).to_contain_text('现价汇总不完整')
+                            expect(page.locator('#histTotals .cost-start-note')).to_contain_text('当时汇总不完整')
+                            expect(page.locator('#histTotals .cost-summary-card')).to_have_attribute('data-now-complete', 'false')
+                            expect(page.locator('#histTotals .cost-summary-card')).to_have_attribute('data-start-complete', 'false')
+
+                            # 3) costAtStartHtml with rates present and missing usage shows '—', never '未设单价', with usage title.
+                            html_bare = page.evaluate('Platform.costAtStartHtml({pricing_snapshot:{rates:{input:10,output:30}},usage_state:"missing",cost_at_start:null})')
+                            assert '未设单价' not in html_bare and '—' in html_bare, html_bare
+                            title_bare = page.evaluate("""() => {
+                              const d = document.createElement('div');
+                              d.innerHTML = Platform.costAtStartHtml({pricing_snapshot:{rates:{input:10,output:30}},usage_state:'missing',cost_at_start:null});
+                              return d.firstElementChild.getAttribute('title') || '';
+                            }""")
+                            assert '用量' in title_bare, title_bare
+
                             page.close()
                         finally:
                             browser.close()

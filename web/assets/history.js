@@ -46,16 +46,19 @@ function syncHistoryFilters(){
  mSel.value=MODE_ORDER.includes(mv)?mv:'';
 }
 function filteredTotals(rounds){
- const T={input:0,cached:0,output:0,cost:null,cost_lanes:0,unpriced_lanes:0,unmetered_lanes:0,cache_hit:null,cost_start_by_cur:{},cost_start_missing:0};
+ const T={input:0,cached:0,output:0,cost:null,cost_lanes:0,unpriced_lanes:0,unmetered_lanes:0,cache_hit:null,cost_start_by_cur:{},cost_start_missing:0,total_lanes:0,cost_partial_lanes:0,cost_start_partial_lanes:0};
  let costSum=0;
  for(const r of rounds)for(const v of r.lanes){
+  T.total_lanes++;
   const t=v.tokens;
-  if(t){T.input+=t.input;T.cached+=t.cached;T.output+=t.output;if(v.cost!==null&&v.cost!==undefined){costSum+=v.cost;T.cost_lanes++}else T.unpriced_lanes++}
+  if(t){T.input+=t.input;T.cached+=t.cached;T.output+=t.output;if(v.cost!==null&&v.cost!==undefined){costSum+=v.cost;T.cost_lanes++;if(v.cost_complete===false||v.usage_state==='partial')T.cost_partial_lanes++;}else T.unpriced_lanes++}
   else T.unmetered_lanes++;
-  if(v.cost_at_start!==null&&v.cost_at_start!==undefined&&v.cost_at_start_currency){const k=v.cost_at_start_currency;T.cost_start_by_cur[k]=(T.cost_start_by_cur[k]||0)+v.cost_at_start;}else T.cost_start_missing++;
+  if(v.cost_at_start!==null&&v.cost_at_start!==undefined&&v.cost_at_start_currency){const k=v.cost_at_start_currency;T.cost_start_by_cur[k]=(T.cost_start_by_cur[k]||0)+v.cost_at_start;if(v.cost_at_start_complete===false||v.usage_state==='partial')T.cost_start_partial_lanes++;}else T.cost_start_missing++;
  }
  if(T.cost_lanes)T.cost=Math.round(costSum*10000)/10000;
  T.cache_hit=T.input?Math.round(T.cached/T.input*10000)/10000:null;T.rounds=rounds.length;
+ T.now_complete=T.total_lanes>0&&T.cost!==null&&T.cost_lanes===T.total_lanes&&T.cost_partial_lanes===0;
+ T.start_complete=T.total_lanes>0&&T.cost_start_missing===0&&T.cost_start_partial_lanes===0;
  return T;
 }
 function miniBar(ratio,color){return '<span class="mini-bar"><i style="width:'+Math.max(0,Math.min(100,ratio*100)).toFixed(1)+'%;'+(color?'background:'+color:'')+'"></i></span>';}
@@ -70,6 +73,25 @@ function costPerPassCell(s){
  const miss=cpp.missing_snapshot?'<br><small class="muted">'+cpp.missing_snapshot+' 席无快照未计当时口径</small>':'';
  return '<td style="font-size:11.5px;min-width:170px"><div>现价 '+costPerPassEntry(cpp.now)+'</div><div style="margin-top:4px">当时 '+start+'</div>'+miss+'</td>';
 }
+function costTotalsCardHtml(T,cur){
+ const nowReasons=[],startReasons=[];
+ if(T.unpriced_lanes)nowReasons.push(T.unpriced_lanes+' 席未设单价');
+ if(T.unmetered_lanes)nowReasons.push(T.unmetered_lanes+' 席无用量');
+ if(T.cost_partial_lanes)nowReasons.push(T.cost_partial_lanes+' 席部分计量');
+ if(T.cost_start_partial_lanes)startReasons.push(T.cost_start_partial_lanes+' 席部分计量');
+ if(T.cost_start_missing)startReasons.push(T.cost_start_missing+' 席缺完整当时值');
+ const bothComplete=T.now_complete&&T.start_complete;
+ const nowTxt=!T.total_lanes?'暂无轮次记录':(bothComplete?('已覆盖全部 '+T.rounds+' 轮记录'):('现价汇总不完整'+(nowReasons.length?'：'+nowReasons.join('、'):'')));
+ const startKeys=Object.keys(T.cost_start_by_cur).sort();
+ const startVal=startKeys.length?startKeys.map(k=>esc(k)+T.cost_start_by_cur[k].toFixed(4)).join(' · '):'无完整当时金额';
+ const startTxt=T.start_complete?'（完整）':('（当时汇总不完整'+(startReasons.length?'：'+startReasons.join('、'):'')+'）');
+ return '<div class="cost-summary-card" data-now-complete="'+String(T.now_complete)+'" data-start-complete="'+String(T.start_complete)+'">'
+  +'<span class="muted">累计估算成本（'+esc(cur)+'）</span><strong>'+(T.cost===null?((T.unpriced_lanes>0||T.unmetered_lanes===0)?'未设单价':'无用量数据'):esc(cur)+T.cost.toFixed(4))+'</strong>'
+  +(!T.now_complete&&T.total_lanes?'<span class="pill warn cost-now-badge" style="margin-left:6px">不完整</span>':'')
+  +'<small class="muted cost-now-note">'+esc(nowTxt)+'</small>'
+  +'<small class="muted cost-start-note" style="display:block;margin-top:3px">当时估算：'+startVal+'<span class="cost-start-status">'+esc(startTxt)+'</span></small>'
+  +'<div class="meter"><i style="width:100%;background:rgba(255,255,255,.14)"></i></div></div>';
+}
 function renderHistory(){
  if(!data)return;
  syncHistoryFilters();
@@ -82,7 +104,7 @@ function renderHistory(){
   '<div><span class="muted">累计输入 Token</span><strong title="'+T.input.toLocaleString()+'">'+fmtTok(T.input)+'</strong><small class="muted">其中缓存 '+fmtTok(T.cached)+'</small><div class="meter"><i style="width:'+(inPct*100).toFixed(1)+'%"></i></div></div>'+
   '<div><span class="muted">累计输出 Token</span><strong title="'+T.output.toLocaleString()+'">'+fmtTok(T.output)+'</strong><small class="muted">输入+输出 '+fmtTok(T.input+T.output)+'</small><div class="meter"><i style="width:'+(outPct*100).toFixed(1)+'%;background:var(--b)"></i></div></div>'+
   '<div><span class="muted">整体缓存命中率</span><strong>'+pct(T.cache_hit)+'</strong><small class="muted">缓存输入 / 总输入</small><div class="meter"><i style="width:'+((T.cache_hit||0)*100).toFixed(1)+'%;background:var(--a)"></i></div></div>'+
-  '<div><span class="muted">累计估算成本（'+esc(cur)+'）</span><strong>'+(T.cost===null?((T.unpriced_lanes>0||T.unmetered_lanes===0)?'未设单价':'无用量数据'):esc(cur)+T.cost.toFixed(4))+'</strong><small class="muted">'+(T.unpriced_lanes||T.unmetered_lanes?[T.unpriced_lanes?T.unpriced_lanes+' 条未设单价':'',T.unmetered_lanes?T.unmetered_lanes+' 条无用量':''].filter(Boolean).join(' · '):('已覆盖全部 '+T.rounds+' 轮记录'))+'</small><small class="muted" style="display:block;margin-top:3px">当时估算：'+(Object.keys(T.cost_start_by_cur).length?Object.keys(T.cost_start_by_cur).sort().map(k=>esc(k)+T.cost_start_by_cur[k].toFixed(4)).join(' · '):'无快照')+(T.cost_start_missing?'（'+T.cost_start_missing+' 席缺完整当时值）':'')+'</small><div class="meter"><i style="width:100%;background:rgba(255,255,255,.14)"></i></div></div>';
+  costTotalsCardHtml(T,cur);
  $('#statsTable').innerHTML='<thead><tr><th>赛题</th><th>模型 / 档位</th><th>胜-负-平</th><th>胜率</th><th>通过率</th><th>通过作品中位分</th><th>用时中位数</th><th>超时 / 异常率</th><th>平均 Token</th><th>累计估算成本</th><th title="分子含同组失败尝试花费，分母为合格工程数；当时按币种分列">每个合格工程成本</th><th title="仅统计有上报的记录">工具失败</th><th>截断证据</th></tr></thead><tbody>'+
   (srows.length?srows.map(s=>{
    const winTitle='出场 '+s.rounds+' 次，正式对局 '+(s.wins+s.losses+s.draws)+' 次';
