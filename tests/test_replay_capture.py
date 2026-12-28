@@ -100,7 +100,11 @@ def render_png(text, w=320, h=240):
 class RenderJudge:
     """Deterministic in-process preview renderer; never invokes KiCad."""
 
+    def __init__(self):
+        self.preview_calls = []
+
     def preview(self, cli, folder, review, kind, project='Chase'):
+        self.preview_calls.append(kind)
         folder, review = Path(folder), Path(review)
         board_sha = sha((folder / f'{project}.kicad_pcb').read_bytes())
         src = (folder / f'{project}.kicad_{kind}').read_bytes()
@@ -173,9 +177,10 @@ def bump(path):
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
 
 
-def run_render(folder, review, s, done, project='Chase'):
+def run_render(folder, review, s, done, project='Chase', judge_obj=None):
+    j = judge_obj or RenderJudge()
     with patch.object(arena, 'lane_project', return_value=project), \
-            patch.object(arena, 'lane_judge', return_value=RenderJudge()):
+            patch.object(arena, 'lane_judge', return_value=j):
         arena.render_loop(folder, review, s, done)
 
 
@@ -202,10 +207,13 @@ def test_consecutive_dedupe_per_kind_and_final_frame(base):
 
     done = ScriptedDone([same_bytes, change_pcb_mid, ('FINISH_WITH', change_both_late)])
     t0 = time.monotonic() - 10.0
+    j = RenderJudge()
     with patch.object(arena, 'start_time', t0), \
             patch.object(arena.subprocess, 'Popen', side_effect=AssertionError('replay must not spawn processes')), \
             patch.object(arena.subprocess, 'run', side_effect=AssertionError('replay must not run subprocesses')):
-        run_render(folder, review, dict(seconds=0, events=[]), done)
+        run_render(folder, review, dict(seconds=0, events=[]), done, judge_obj=j)
+    # render_loop alone performs 7 exports (sch x3: initial/touched/final, pcb x4: initial/touched/mid-change/final); replay adds zero.
+    assert j.preview_calls == ['sch', 'pcb', 'sch', 'pcb', 'pcb', 'sch', 'pcb'], j.preview_calls
 
     assert done.timeouts and all(t == 10 for t in done.timeouts), done.timeouts
     records, complete = arena.read_replay_jsonl(review / 'replay' / 'frames.jsonl')
