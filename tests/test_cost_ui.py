@@ -203,6 +203,15 @@ def main():
                             expect(page.locator('.tokenbar').nth(0)).to_contain_text('不完整')
                             expect(page.locator('.tokenbar').nth(1)).to_contain_text('未上报')
 
+                            # Rework UI checks: unknown cost due to missing usage with configured price is '—' (not 0 or '未设单价');
+                            # partial cost has incomplete marker; placeholder statically states budget only limits next round.
+                            assert '下轮' in page.locator('#budgetInput').get_attribute('placeholder')
+                            expect(page.locator('.tokenbar').nth(0).locator('.cost-inc-note').first).to_be_visible()
+                            b_cost_start = page.locator('.tokenbar').nth(1).locator('.cost-at-start')
+                            expect(b_cost_start).to_have_text('—')
+                            expect(b_cost_start).to_have_attribute('title', __import__('re').compile('.*用量.*'))
+                            expect(page.locator('.tokenbar').nth(1)).not_to_contain_text('0.0000')
+
                             # Budget paused state and reason shown in #budgetStatus (kept for V3-03 recovery).
                             with arena.publish_lock:
                                 arena.budget_state = dict(

@@ -56,8 +56,8 @@
    const t=((v.pricing_snapshot&&v.pricing_snapshot.time)||'时间未记录');
    return '<span class="cost-at-start" title="'+esc('按本轮开赛时单价快照估算（'+t+'），非账单'+(reason?'；'+reason:''))+'">'+esc(cur)+Number(v.cost_at_start).toFixed(4)+'</span>'+(inc?'<small class="muted cost-inc-note">（不完整）</small>':'');
   }
-  const label=(v&&v.pricing_snapshot)?'未设单价':'无快照';
-  return '<span class="muted cost-at-start-none" title="'+esc(reason||label)+'">'+esc(label)+'</span>';
+  const label=!v||!v.pricing_snapshot?'无快照':(v.pricing_snapshot.rates==null?'未设单价':'—');
+  return '<span class="cost-at-start muted cost-at-start-none" title="'+esc(reason||'当时成本未知（不按 0 显示）')+'">'+esc(label)+'</span>';
  };
 
  let priceIds=[],priceLoading=false,pricePricing=null;
