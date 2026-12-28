@@ -63,18 +63,43 @@ with tempfile.TemporaryDirectory() as td:
 
                         page.goto(base + '/leaderboard', wait_until='domcontentloaded')
                         expect(page.locator('#emptyHistory')).to_be_visible()
+                        expect(page.locator('#priceBtn')).to_be_visible()
+                        expect(page.locator('#close')).to_be_visible()
                         page.locator('#emptyHistory a[href="/arena?new=1"]').click()
                         expect(page).to_have_url(base + '/arena?new=1')
                         expect(page.locator('#setupPanel')).to_be_visible()
+                        expect(page.locator('#priceBtn')).to_be_visible()
+                        expect(page.locator('#close')).to_be_visible()
 
                         for href in ('/leaderboard', '/history-records', '/task-library', '/', '/leaderboard'):
                             page.locator('.platform-sidebar a.nav-item[href="' + href + '"]').first.click()
                             page.wait_for_url(base + href, wait_until='domcontentloaded')
+                            expect(page.locator('#priceBtn')).to_be_visible()
+                            expect(page.locator('#close')).to_be_visible()
 
                         assert errors == [], f'iteration {i} cross-document pageerrors: {errors}'
                         assert start_posts == [], start_posts
                         ctx.close()
                     print('CROSS-DOC NAVIGATION RUNTIME PASS (10 chains x 6 hops)')
+
+                    # Global close-service control works outside the arena page as well.
+                    closed_posts = []
+                    cctx = browser.new_context(viewport={'width': 1280, 'height': 900})
+                    cp = cctx.new_page()
+                    def stub_close(route):
+                        closed_posts.append(route.request.method)
+                        route.fulfill(status=200, body='OK')
+                    cp.route('**/close', stub_close)
+                    cp.goto(base + '/history-records', wait_until='domcontentloaded')
+                    close_btn = cp.locator('#close')
+                    expect(cp.locator('#priceBtn')).to_be_visible()
+                    expect(close_btn).to_be_visible()
+                    expect(close_btn).to_have_attribute('title', '关闭服务')
+                    close_btn.click()
+                    expect(cp.locator('#link')).to_have_text('服务已关闭')
+                    expect(close_btn).to_be_disabled()
+                    assert closed_posts == ['POST'], closed_posts
+                    cctx.close()
 
                     # 2. Early inline opt-in in <head> before external CSS on every HTML page response.
                     paths = ('/', '/arena?new=1', '/leaderboard', '/history-records', '/task-library',

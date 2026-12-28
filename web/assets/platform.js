@@ -127,6 +127,7 @@
  let activeNav=routeNav();
  let shellState=null,shellStateOk=null,shellStateError='',shellStatePromise=null;
  let shellBusy=document.body.dataset.shellBusy==='1';
+ let serviceClosed=false,stateTimer=null;
  let statusLoading=false;
 
  function updateLink(ok,text,pending=false){
@@ -148,17 +149,20 @@
   link.setAttribute('aria-label',shellBusy?'竞技场，比赛进行中':'竞技场');
  }
  function syncState(state,ok=true,error=''){
+  if(serviceClosed)return {ok:false,state:null,error:'服务已关闭'};
   shellStateOk=!!ok;shellStateError=ok?'':String(error||'');
   if(ok)shellState=state||null;
   shellBusy=!!ok&&!!state?.busy;
   if(snapshotPage&&ok===true&&!state)shellBusy=document.body.dataset.shellBusy==='1';
   updateLink(!!ok,ok?(shellBusy?'本机已连接 · 比赛中':'本机已连接'):'服务未连接');
   updateArenaIndicator();
+  const closeBtn=$('#close');if(closeBtn)closeBtn.disabled=!!shellBusy||serviceClosed;
   const detail={ok:!!ok,state:ok?(state||null):shellState,error:shellStateError};
   window.dispatchEvent(new CustomEvent('platform:state',{detail}));
   return detail;
  }
  async function refreshState(){
+  if(serviceClosed)return {ok:false,state:null,error:'服务已关闭'};
   if(shellStatePromise)return shellStatePromise;
   shellStatePromise=(async()=>{
    try{
@@ -201,6 +205,26 @@
   if(!actions.querySelector('#link'))actions.insertAdjacentHTML('afterbegin','<span id="link" role="status">连接中…</span>');
   mount.insertAdjacentHTML('beforebegin',sidebarHtml);
   mount.replaceWith(header);
+  if(!actions.querySelector('#priceBtn'))actions.insertAdjacentHTML('beforeend','<button id="priceBtn" class="icon-btn" type="button" title="Token 单价设置" aria-label="Token 单价设置">'+icon('sliders')+'</button>');
+  if(!actions.querySelector('#close'))actions.insertAdjacentHTML('beforeend','<button id="close" class="icon-btn danger-hover" type="button" title="关闭服务" aria-label="关闭服务">'+icon('power')+'</button>');
+  const closeBtn=$('#close');
+  async function closeService(){
+   if(!closeBtn||closeBtn.disabled||serviceClosed)return;
+   closeBtn.disabled=true;
+   try{
+    const r=await post('/close');
+    if(!r.ok)throw Error((await r.text())||('HTTP '+r.status));
+    serviceClosed=true;
+    if(stateTimer){clearInterval(stateTimer);stateTimer=null;}
+    updateLink(false,'服务已关闭');
+    closeBtn.title='服务已关闭';closeBtn.setAttribute('aria-label','服务已关闭');
+    window.dispatchEvent(new CustomEvent('platform:closed'));
+   }catch(e){
+    closeBtn.disabled=!!shellBusy;
+    alert('关闭服务失败：'+(e?.message||'网络异常'));
+   }
+  }
+  closeBtn.addEventListener('click',closeService);
   document.body.insertAdjacentHTML('afterbegin','<a class="skip-link" href="#mainContent">跳到主要内容</a>');
   document.body.classList.add('platform-ready');
 
@@ -316,8 +340,8 @@
   else{
    updateLink(false,'连接中…',true);
    refreshState();
-   const timer=setInterval(()=>{if(!document.hidden)refreshState();},2000);
-   window.addEventListener('pagehide',()=>clearInterval(timer));
+   stateTimer=setInterval(()=>{if(!document.hidden)refreshState();},2000);
+   window.addEventListener('pagehide',()=>{if(stateTimer){clearInterval(stateTimer);stateTimer=null;}});
   }
  }
 
