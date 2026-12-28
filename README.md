@@ -34,7 +34,7 @@ python -B src/arena.py
 
 开赛前预检分两层。第一层在创建轮次前：竞技场页面的「开赛前环境预检」面板显示 `GET /preflight` 的本机诊断（Codex 配置与 `codex.exe`、KiCad CLI、KiPy 解释器及 `kipy` 包、`kicad-mcp-pro` MCP 配置、可用模型及思考档位、赛题与初始工程三件套、输出目录临时写入可写性，以及模型单价提醒），返回 `{"ready", "checks": [{"name", "status", "message"}]}`（`status` 为 `ok`/`warn`/`error`），支持「重新检查」。可开赛时面板默认折叠明细并保留提醒摘要，可用键盘聚焦摘要后按 Enter 展开；有阻断项时自动展开并给出修复原因，比赛中隐藏。单价未配置属于提醒（`warn`），不阻止开赛；其余必要条件不满足为阻断（`error`），`ready=false`。`POST /start` 在建轮前会重新读取磁盘配置、模型目录、依赖路径与输出目录，并核对两侧模型与档位：不会沿用页面检查时的过期通过结果（非法模型/档位返回 400，环境阻断返回 409，建目录或写 task.json 失败返回 500）。失败时不创建轮次、不启动模型进程、不扣费，`/state` 仍指向旧轮；目录创建或 `task.json` 写入失败也会先写暂存目录再原子改名，失败只清理自己创建的暂存目录并保留旧 `run_dir`。配置、CLI 或模型目录修复后点「重新检查」即可生效（无需重启；若某赛题在启动时未通过校验而未注册，恢复其文件后按面板提示重启服务）。该检查不发送模型推理，不能证明代理额度或上游模型可用。面板内「查看历史战绩」链接到 `/history-records`，配置损坏时仍可查看旧轮与历史。
 
-第二层仍在原开赛流程、模型计时放行前：双方各自复制独立工程到本轮目录、启动独立 KiCad API 套接字，执行 `verify.py` 工程路径与版本验证，再运行 `src/preflight.py` 核对工具白名单和工程读写。标准、增强和自主模式还在一次性副本上实际执行删除、回滚和保存。任一侧工程预检失败就中止本轮及本次系列，双侧通过原同步屏障后才同时放行模型进程。可用 `python -B tests/test_kicad_local.py` 验证本机 KiCad/MCP 工程预检，测试仅创建临时工程，不调用参赛模型。
+第二层仍在原开赛流程、模型计时放行前：双方各自复制独立工程到本轮目录、启动独立 KiCad API 套接字，执行 `verify.py` 工程路径与版本验证，再运行 `src/preflight.py` 核对工具白名单和工程读写。标准、增强和自主模式还在一次性副本上实际执行删除、回滚和保存。任一侧工程预检失败就中止本轮及本次系列，双侧通过原同步屏障后才同时放行模型进程。可用 `python -B tests/test_kicad_local.py` 验证本机 KiCad/MCP 工程预检，测试仅创建临时工程，不调用参赛模型。双路本地赛程联测可运行 `python -B tests/test_kicad_race_local.py`：在系统临时副本中启动真实 KiCad 双后台与模拟参赛进程（严禁真实模型），覆盖提交、停止、单侧异常、提交时双方 `complete` 与异常/停止不计胜场，全程只写临时副本的 `Runs`。
 
 ## 运行环境
 
@@ -89,6 +89,7 @@ python -B src/arena.py
 | 本机参赛参数、文件、单价、Token 与历史战绩接口测试（不调用模型） | `python -B tests/test_arena.py` |
 | 赛题注册校验与 `/tasks`、`/brief`、`/state.task` 接口测试（不调用模型） | `python -B tests/test_tasks.py` |
 | 多题开赛、赛程/裁判参数化、白名单、历史分组与重启恢复测试（模拟进程，不调用模型） | `python -B tests/test_multi_task.py` |
+| 双路真实 KiCad 后台与模拟参赛进程的提交/停止/单侧异常联测、双方 `complete`、不计正式胜负与临时 `Runs` 隔离 | `python -B tests/test_kicad_race_local.py` |
 | 题库选题弹窗、赛前/赛中/赛后布局、旧锚点兼容、手机/键盘/XSS/断网保护 Chromium 离线测试（不调用模型） | `python -B tests/test_web_v3.py` |
 | 首页数据、路由/旧链接、侧栏折叠与移动抽屉、干净赛前配置、默认阵容、忙闲切换与文件长路径 Chromium 测试 | `python -B tests/test_home_dashboard.py` |
 | 独立战绩页直达/刷新、复盘入口、筛选/模式分榜/汇总一致性、单价持久化、跨页与旧锚点、XSS、空态与 390px Chromium 测试 | `python -B tests/test_history_page.py` |
