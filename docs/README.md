@@ -1,6 +1,6 @@
 # KiCad 模型竞技场 · 开发进度与验收
 
-**当前阶段**　V2 和 V3-01 已验收；R1、R2、V3-02 已独立验收。2026-12-28 用户调整优先级：先执行 V3-T 高难度题库扩充，V3-03、V3-04 顺延到 V3-T 之后，尚未开始。五灯板新轮使用评分 V2，旧轮与其他题沿用原评分。
+**当前阶段**　V2 和 V3-01 已验收；R1、R2、V3-02 已独立验收。2026-12-28 用户调整优先级：先执行 V3-T 高难度题库扩充，V3-03、V3-04 顺延到 V3-T 之后，尚未开始。V3-T 第一批 T1 `usb-c-sink`（L4 困难）已验收，T2 `relay-driver` 待细化派发。五灯板新轮使用评分 V2，旧轮与其他题沿用原评分。
 
 | 入口 | 用途 |
 | --- | --- |
@@ -29,7 +29,7 @@
 | R1 | 保存变化帧和事件 | V2-04 | 已验收 | 双路预览、容量与异常收卷通过，DRC 误报已修正 |
 | R2 | 双侧同步回放 | R1 | 已验收 | 双侧选帧、迟到请求和旧轮通过，已修正提前展示终帧问题 |
 | V3-02 | 成本快照和预算 | V2-01 | 已验收 | 价格快照、分币种、计量完整性与下一轮预算拦截通过 |
-| [V3-T](V3题库扩充方案.md) | 高难度题库扩充（第一批 T1 `usb-c-sink` L4） | V3-01 | 开发中 | T1 已派发，待开发者提交后审查与独立验收 |
+| [V3-T](V3题库扩充方案.md) | 高难度题库扩充（T1 `usb-c-sink` L4 等） | V3-01 | 开发中 | T1 已验收（`11a2a40`..`3b904a2`，含返工）；下一批 T2 `relay-driver` 待细化派发 |
 | V3-03 | 批量队列 | V3-01、V3-02、V2-05 | 待开始 | 排在 V3-T 之后；三轮模拟、暂停、故障与重启恢复 |
 | V3-04 | 历史比较 | V3-03 | 待开始 | 排在 V3-03 之后；分母、覆盖率、筛选和原始证据对照 |
 | [UI-P0/P1](UI视觉化改造方案.md) | 工程台视觉重构、板框聚焦、图上错误标点、视觉化选题与评分弹窗 | 无（不改判定与赛程） | 待验收 | 实现与 8 项离线测试已完成，详见下方检查记录与本地截图证据 |
@@ -234,3 +234,15 @@ Orca 的 Codex 窗口在 `12bbb0c` 基础上分批实现了题库、赛程、裁
 - 问题：全屏「图纸放大预览」只显示「滚轮缩放」提示文字但未绑定滚轮事件，弹窗内容恰好不超高时滚轮穿透滚动底层页面。
 - 修复（仅 `web/index.html`）：`#zoom` 增加以光标为中心的非被动滚轮缩放（50%–1200%，`e.preventDefault()`）、拖拽平移、双击/按钮「适应」复位、`+/−` 按钮与百分比显示；用纯 CSS `:root:has(#zoom[open])` 同步锁定根节点与 body 的 `overflow`（避免 `<dialog>` 异步 `close` 事件导致解锁延迟），关闭后自动恢复；打开时焦点落在对话框容器本身，不设默认按钮焦点圈。
 - 证据：`tests/test_ui_visual.py` 新增断言——打开时 `getComputedStyle(document.documentElement).overflow === 'hidden'`，连续滚轮放大后矩阵缩放增大且 `window.scrollY` 不变、拖拽不改变背景滚动、双击恢复 100%、按钮缩放有效、Esc 关闭后 `overflow` 解锁且滚动位置不变。`tests/test_ui_visual.py` 与未改动的 `tests/test_web_v3.py` 均 `PASS`；`work/screenshots/08_zoom_modal_wheel.png` 为 201% 缩放实测截图。纯前端修改，刷新页面即可生效。
+
+### 2026-12-28 · V3-T T1 `usb-c-sink` 高难题库扩充 · 已验收
+
+| 记录项 | 填写内容 |
+| --- | --- |
+| 日期、任务、开发者 | 2026-12-28 · V3-T T1 `usb-c-sink`（USB-C 5 V 受电与 3.3 V 稳压板，L4 困难，75 分钟，11 件 9 网）· Orca Codex 新窗口开发，监督窗口派发、代码审查、返工管理与独立验收 |
+| 版本与范围 | 基线 `633c0af`（题库扩充方案将 V3-T 排在 V3-03/04 之前）。5 个提交：`11a2a40` 题面与 UsbSink Starter；`ba9ba6a` 独立裁判 `src/judge_usbc.py` 与题库注册；`78acef4` 离线正反例回归；`0e9715a` 题图与使用说明；`3b904a2` 返工：实时器件计数支持 F 等位号前缀。未改 `judge_circuit.py` 旧题判定、`Runs/`、本地价格文件与既有评分版本。 |
+| 独立复核 | 裁判按物理引脚分组核对 9 个功能网络与 43 个已接引脚（J1 的 SBU A8/B8 仅允许未连接），支持 R1/R2/R3/C1/C2/F1 无极性两脚对调与 USBLC6 I/O1(1,6)/I/O2(3,4) 两通道整体互换；F1 前后不得短接，U2.5 必须接熔断前 VBUS_RAW，U1.2/U1.3 不得反接，LED 极性严格。Value 与封装逐件核对：R1/R2 解析阻值 5049～5151 Ω、R3 990～1010 Ω，其余精确；五组分值合计 100 与 `GROUP_MAX` 一致，接口提供 preview/netlist/audit/score。 |
+| 独立验收证据 | 监督窗口自写 `work/orca/accept_t1.py`（未入库）通过：正例 100 分；重命名电源网后细线仍被抓出；非极性全对调、ESD 对称通道、SBU 单独未连接均满分；5.1k/1k 容差边界（5.05k、5.15k 通过，5.04k、5.16k 失败）；ESD 拆分/交叉、U2.5 改接 +5V、F1 短接、CC 共用、LED 反接、J2 数据脚互换、SBU 接 GND 或互连、少 SH/A12 均判失败；J1 原点 x/y 边界、U2 距 J1 12 mm 边界、板宽 56 mm 容差边界、5 mm 间距边界、信号 0.24 mm、电源 0.49 mm、17 段、丝印 11 项等判定正确；缺 ERC/DRC 报告与伪造 state 不给验证分，空白 Starter 0 分。 |
+| 返工记录 | 首轮验收发现 `src/arena.py` 实时计数正则只匹配 `[UCJDR]` 开头位号，漏掉 F1，导致 usb-c-sink 满图只显示 10/11（仅实时进度显示，不影响评分）。已发回原开发窗口，`3b904a2` 抽出 `SCH_REF_RE` 与 `schematic_part_count()` 改为通用字母前缀+数字并排除 `#` 符号，`tests/test_usb_c_sink.py` 补 `render_loop` 回归；复验通过。 |
+| 回归结果 | 监督窗口复跑退出码均为 0：`tests/test_usb_c_sink.py`（含真实 kicad-cli Starter 净表/ERC/DRC 与裁判不崩溃）、`test_judge_v3.py`、`test_tasks.py`、`test_multi_task.py`、`test_arena.py`、`test_replay_capture.py`、`test_preview_binding.py`、`test_task_library.py`（浏览器题图与卡片）、`test_history_page.py`、`test_home_dashboard.py`、`test_judge_v2_judge_adapter.py`；`node --check web/assets/task-topology.js` 退出 0。开发者报告全套 35 个脚本通过。 |
+| 已知边界 | 与既有 V1 题一致，`passed` 硬门槛覆盖网表/BOM/ERC/DRC/板框与布局，走线段数、线宽、丝印不足计入 PCB 评分项扣分而不翻转 `passed`；未运行真实模型比赛；未用完整 11 件成品实测真实 KiCad DRC（合成夹具 + 真实 Starter 导出验证）。T2 `relay-driver` 待按方案细化后派发。 |
