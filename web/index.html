@@ -61,11 +61,10 @@
   </section>
 
   <section class="setup-panel" id="setupPanel" aria-label="赛前赛制与赛题配置">
-    <div class="setup-head"><div><h2>创建比赛</h2><p>选择赛题与赛制，再在下方 A / B 卡片确定模型和思考强度；点「同时开赛」才会调用模型额度。</p></div><div class="setup-head-actions"><div id="setupBriefSlot"><button id="brief" class="tool-btn" type="button"><svg class="ico"><use href="#i-brief"/></svg><span id="briefLabel">赛题</span></button></div><span class="setup-tag">未开赛 · 可自由调整</span></div></div>
+    <div class="setup-head"><div><h2>创建比赛</h2><p>选择赛题、轮数与预算，再在下方 A / B 卡片确定模型和思考强度；点「同时开赛」才会调用模型额度。</p></div><div class="setup-head-actions"><div id="setupBriefSlot"><button id="brief" class="tool-btn" type="button"><svg class="ico"><use href="#i-brief"/></svg><span id="briefLabel">赛题</span></button></div><span class="setup-tag">未开赛 · 可自由调整</span></div></div>
     <p class="setup-summary" id="setupSummary"></p>
     <div id="setupRunConfigSlot" class="run-config-slot">
       <div class="run-config-bar" id="runConfigBar">
-        <label><span id="modeScope">本轮模式</span> <select id="runModeSelect" aria-label="运行模式"></select></label>
         <label><span class="rounds-label">轮数</span> <select id="repeatSelect" aria-label="重复对测轮数"><option value="1">1 轮</option><option value="3">3 轮</option><option value="5">5 轮</option></select></label>
         <div class="rounds-side">
           <span id="roundsPlan" class="rounds-plan">将启动 1 轮</span>
@@ -76,7 +75,7 @@
           <span id="budgetStatus" class="rounds-plan" role="status"></span>
         </div>
         <button id="maxEffortBtn" type="button" class="mini" title="将 A/B 设为各自模型最高思考档（快捷键 Shift+H）">最高档 <kbd>Shift+H</kbd></button>
-        <span id="modeDepBadges" class="dep-badges" hidden></span>
+        <span id="toolDepBadges" class="dep-badges" hidden></span>
       </div>
     </div>
   </section>

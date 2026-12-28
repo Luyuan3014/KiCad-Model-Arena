@@ -197,21 +197,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert '筛选后显示 0 / 6 轮' in page.locator('#histFoot').text_content()
                     page.locator('#histResetFilter').click()
                     expect(page.locator('#historyTable tbody tr')).to_have_count(6)
-                    assert page.locator('#histModeFilter').input_value() == ''
-
-                    # Mode leaderboards and totals stay separated.
-                    assert set(hist['boards']) == {'legacy', 'standard', 'full', 'engineer'}
-                    for mode, label in [('standard', '标准模式'), ('legacy', '传统模式')]:
-                        page.locator('#histModeFilter').select_option(mode)
-                        sub_m = [r for r in hist['rounds'] if r['mode'] == mode]
-                        assert page.locator('#historyTable tbody tr').count() == len(sub_m)
-                        assert page.locator('#statsTable tbody tr').count() == sum(1 for s in hist['stats'] if s['mode'] == mode)
-                        assert f'当前模式榜：{label}。' in page.locator('#histFoot').text_content()
-                        _, _, cost_m = expected_totals_text(sub_m)
-                        assert f'¥{cost_m:.4f}' in page.locator('#histTotals').text_content()
-                    page.locator('#histModeFilter').select_option('full')
-                    assert '当前筛选条件下暂无榜单记录。' in page.locator('#statsTable').text_content()
-                    page.locator('#histResetFilter').click()
+                    expect(page.locator('#histModeFilter')).to_have_count(0)
+                    assert 'boards' not in hist and 'modes' not in hist and all('mode' not in s for s in hist['stats'])
 
                     # Price modal persists to pricing.json, refreshes costs and works from keyboard.
                     page.locator('#priceOpenBtn').click()
@@ -267,7 +254,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.set_viewport_size({'width': 390, 'height': 844})
                     page.wait_for_timeout(150)
                     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
-                    for sel in ('#histTaskFilter', '#histDiffFilter', '#histModeFilter'):
+                    for sel in ('#histTaskFilter', '#histDiffFilter'):
                         b = page.locator(sel).bounding_box()
                         assert b['x'] >= 0 and b['x'] + b['width'] <= 391, (sel, b)
                     wrap = page.locator('#historyTable').evaluate('el => { const w=el.parentElement, s=getComputedStyle(w); return {sw:w.scrollWidth,cw:w.clientWidth,ox:s.overflowX}; }')
@@ -318,7 +305,6 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                         data = copy.deepcopy(api_json('/history'))
                         data['rounds'] = []
                         data['stats'] = []
-                        data['boards'] = {k: [] for k in data['boards']}
                         route.fulfill(status=200, content_type='application/json; charset=utf-8', body=json.dumps(data, ensure_ascii=False))
                     ep.route('**/history', empty_history)
                     ep.goto(base_url+'/leaderboard', wait_until='domcontentloaded')

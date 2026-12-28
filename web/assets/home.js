@@ -2,7 +2,6 @@
  if(window.__platformRedirect)return;
  const {$,esc,icon,minsec,fmtTok,pct}=window.Platform;
  const taskTopology=window.TaskTopology;
- const MODE_LABELS={legacy:'传统模式',standard:'标准模式',full:'增强模式',engineer:'自主模式'};
  let homeState=null,homeStateOk=false,stateLoading=true;
  let historyData=null,historyOk=false,historyLoading=true;
  let tasksList=[],tasksOk=false,tasksLoading=true;
@@ -10,7 +9,6 @@
  let stateSignature='',lastStateOk=false,knownBusy=false,knownRun='';
  let historyRefreshPromise=null,pendingHistoryRefresh=false;
 
- const modeLabel=m=>MODE_LABELS[m]||(m?String(m):'未知模式');
  const archiveOnly=s=>!!(s&&(s.archive_only===true||s.audit_status==='archive'));
  const hasScore=s=>!archiveOnly(s)&&s&&s.score!==null&&s.score!==undefined;
  const fetchJson=async path=>{
@@ -20,7 +18,7 @@
  };
  const normalizeHistory=d=>{
   if(!d||typeof d!=='object'||(!Array.isArray(d.rounds)&&!Array.isArray(d.stats)))throw Error('历史数据格式无效');
-  return {...d,rounds:Array.isArray(d.rounds)?d.rounds:[],stats:Array.isArray(d.stats)?d.stats:[],boards:d.boards&&typeof d.boards==='object'?d.boards:{},modes:d.modes&&typeof d.modes==='object'?d.modes:{},pricing:d.pricing&&typeof d.pricing==='object'?d.pricing:{},totals:d.totals&&typeof d.totals==='object'?d.totals:{}};
+  return {...d,rounds:Array.isArray(d.rounds)?d.rounds:[],stats:Array.isArray(d.stats)?d.stats:[],pricing:d.pricing&&typeof d.pricing==='object'?d.pricing:{},totals:d.totals&&typeof d.totals==='object'?d.totals:{}};
  };
  const shellState=async()=>{
   if(window.Platform?.refreshState)return window.Platform.refreshState();
@@ -135,7 +133,7 @@
    const a=r.lanes?.[0]||{},b=r.lanes?.[1]||{},v=verdictInfo(r);
    const note=r.note||(r.reason==='both_failed'&&r.leader?'双方未通过，'+r.leader+' 组分项领先，不计正式胜负':v.title);
    const taskTitle=r.task_title||r.task_id||'未知赛题';
-   const meta=[r.task_difficulty,r.task_level,modeLabel(r.mode===undefined?'legacy':r.mode),r.archive_only?'历史档案（不计分）':''].filter(Boolean).join(' · ');
+   const meta=[r.task_difficulty,r.task_level,r.archive_only?'历史档案（不计分）':''].filter(Boolean).join(' · ');
    return '<article class="home-recent-row" role="listitem" data-run="'+esc(r.run)+'" data-counted="'+String(!!r.counted)+'" data-reason="'+esc(r.reason||'')+'" data-winner="'+esc(r.winner??'')+'">'
     +'<div class="home-match-title"><b title="'+esc(taskTitle)+'">'+esc(taskTitle)+'</b><small>'+esc(meta)+(r.task_version!==undefined?' · v'+esc(r.task_version):'')+'</small></div>'
     +'<div class="home-matchup" aria-label="双方阵容"><span class="home-side side-a"><b>A</b><span title="'+esc(modelName(a)+' · '+(a.effort||'—'))+'">'+esc(modelName(a))+'</span></span><span class="home-vs">VS</span><span class="home-side side-b"><b>B</b><span title="'+esc(modelName(b)+' · '+(b.effort||'—'))+'">'+esc(modelName(b))+'</span></span></div>'
@@ -145,9 +143,9 @@
   }).join('');
  }
 
- function scopeKey(s){return [s.mode===undefined?'legacy':s.mode,s.task_id??'',s.task_version??'',s.score_version??'',s.limit??''].join('|');}
+ function scopeKey(s){return [s.task_id??'',s.task_version??'',s.score_version??'',s.limit??''].join('|');}
  function scopeLabel(s){
-  return modeLabel(s.mode===undefined?'legacy':s.mode)+' · '+(s.task_title||s.task_id||'未知赛题')+' v'+(s.task_version??'—')+' · 评分 v'+(s.score_version??'—')+' · 限时 '+minsec(s.limit);
+  return (s.task_title||s.task_id||'未知赛题')+' v'+(s.task_version??'—')+' · 评分 v'+(s.score_version??'—')+' · 限时 '+minsec(s.limit);
  }
  function groupedBoards(stats){
   const map=new Map();
@@ -165,7 +163,7 @@
   }
   const groups=groupedBoards(historyData.stats);
   if(!groups.length){
-   $('#homeBoardPicker').hidden=true;scope.textContent='暂无排行榜记录';list.innerHTML='<div class="home-empty"><strong>排行榜暂无记录</strong><span>完成一轮正式对局后，会按模式、题目与评分版本分别展示。</span></div>';return;
+   $('#homeBoardPicker').hidden=true;scope.textContent='暂无排行榜记录';list.innerHTML='<div class="home-empty"><strong>排行榜暂无记录</strong><span>完成一轮正式对局后，会按题目与评分版本分别展示。</span></div>';return;
   }
   if(!groups.some(g=>g.key===selectedGroupKey))selectedGroupKey=groups[0].key;
   const active=groups.find(g=>g.key===selectedGroupKey)||groups[0];
@@ -178,7 +176,7 @@
   list.innerHTML=active.items.slice(0,5).map((s,i)=>{
    const name=s.name||homeState?.models?.[s.model]?.name||s.model||'未知模型';
    const games=s.games??((s.wins||0)+(s.losses||0)+(s.draws||0));
-   return '<div class="home-board-row'+(i===0?' is-top':'')+'" role="listitem" data-group-key="'+esc(active.key)+'" data-model="'+esc(s.model)+'" data-mode="'+esc(s.mode===undefined?'legacy':s.mode)+'" data-task-id="'+esc(s.task_id??'')+'" data-task-version="'+esc(s.task_version??'')+'" data-score-version="'+esc(s.score_version??'')+'" data-limit="'+esc(s.limit??'')+'">'
+   return '<div class="home-board-row'+(i===0?' is-top':'')+'" role="listitem" data-group-key="'+esc(active.key)+'" data-model="'+esc(s.model)+'" data-task-id="'+esc(s.task_id??'')+'" data-task-version="'+esc(s.task_version??'')+'" data-score-version="'+esc(s.score_version??'')+'" data-limit="'+esc(s.limit??'')+'">'
     +'<span class="board-rank">'+(i+1)+'</span>'
     +'<div class="board-model"><b title="'+esc(name)+'">'+esc(name)+'</b><small>'+esc(s.effort||'—')+' · '+esc(s.model||'')+'</small></div>'
     +'<div class="board-rate"><b>'+pct(s.pass_rate)+'</b><small>'+esc(s.passes??'—')+' / '+esc(s.valid_lanes??'—')+' 通过</small></div>'

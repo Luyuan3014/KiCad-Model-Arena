@@ -8,7 +8,6 @@
  const task=data.task&&typeof data.task==='object'?data.task:{};
  const lanes=Array.isArray(data.lanes)?data.lanes:[{},{}];
  const models=data.models&&typeof data.models==='object'?data.models:{};
- const mode=data.mode&&typeof data.mode==='object'?data.mode:{};
  const outcome=data.outcome&&typeof data.outcome==='object'?data.outcome:null;
  const views=[null,null];
  let currentKind='sch',previewSeq=0;
@@ -22,7 +21,6 @@
   const id=typeof l?.model==='string'?l.model:'';
   return (id&&models[id]?.name)?String(models[id].name):(id||'—');
  };
- const modeLabel=()=>mode.label||({legacy:'传统模式',standard:'标准模式',full:'增强模式',engineer:'自主模式'}[mode.id])||'未知模式';
  const gateInfo=l=>{
   if(l?.archive_only===true||l?.audit_status==='archive')return {cls:'mut',txt:'历史档案（不计分）'};
   if(l?.audit_status==='complete'){
@@ -76,7 +74,7 @@
   document.title='历史复盘 · '+(task.title||task.id||'历史轮次')+' · '+run;
   $('#roundTitle').textContent=task.title||task.id||'历史轮次';
   $('#roundSubtitle').textContent=task.summary||'只读历史轮次复盘；不读取当前比赛状态，也不会修改任何比赛文件。';
-  const chips=['<span class="round-chip mono">'+esc(run)+'</span>','<span class="round-chip">'+esc(modeLabel())+'</span>'];
+  const chips=['<span class="round-chip mono">'+esc(run)+'</span>'];
   if(data.series&&Number.isInteger(data.series.index)&&Number.isInteger(data.series.total)&&data.series.total>1)
    chips.push('<span class="round-chip">第 '+esc(data.series.index)+' / '+esc(data.series.total)+' 轮</span>');
   if(task.difficulty)chips.push('<span class="round-chip">'+esc(task.difficulty)+(task.level?' · '+esc(task.level):'')+'</span>');

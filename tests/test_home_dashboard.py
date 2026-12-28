@@ -260,7 +260,6 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#clock')).to_have_text('13:40')
                     expect(page).to_have_url(base + '/arena')
                     assert page.locator('#files').get_attribute('href') == '/files/20261226-100000-000007/'
-                    assert '标准模式' in page.locator('#taskMeta').text_content()
                     assert '本轮 20261226-100000-000007' in page.locator('#roundScope').text_content()
                     expect(page.locator('#taskErrRow')).to_be_hidden()
                     arena.busy = False
@@ -334,8 +333,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     gp = gctx.new_page()
                     def single_group(route):
                         data = copy.deepcopy(hist_api)
-                        key = (hist_api['stats'][0]['task_id'], hist_api['stats'][0]['task_version'], hist_api['stats'][0]['score_version'], hist_api['stats'][0]['limit'], hist_api['stats'][0]['mode'])
-                        data['stats'] = [s for s in data['stats'] if (s['task_id'], s['task_version'], s['score_version'], s['limit'], s['mode']) == key]
+                        key = (hist_api['stats'][0]['task_id'], hist_api['stats'][0]['task_version'], hist_api['stats'][0]['score_version'], hist_api['stats'][0]['limit'])
+                        data['stats'] = [s for s in data['stats'] if (s['task_id'], s['task_version'], s['score_version'], s['limit']) == key]
                         route.fulfill(status=200, content_type='application/json; charset=utf-8', body=json.dumps(data, ensure_ascii=False))
                     gp.route('**/history', single_group)
                     gp.goto(base + '/', wait_until='domcontentloaded')

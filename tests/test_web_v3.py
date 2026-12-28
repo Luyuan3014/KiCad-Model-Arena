@@ -348,8 +348,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert page.locator('#pickRole').text_content() == '下轮设置' and '锁定' not in page.locator('#taskBar').text_content()
                     assert len(start_posts) == 1
                     body0 = json.loads(start_posts[0])
-                    assert set(body0) == {'task_id', 'mode', 'rounds', 'lanes'} and body0['task_id'] == 'led-indicator', body0
-                    assert body0['mode'] == 'standard' and body0['rounds'] == 1, body0
+                    assert set(body0) == {'task_id', 'rounds', 'lanes'} and body0['task_id'] == 'led-indicator', body0
+                    assert body0['rounds'] == 1, body0
                     assert body0['lanes'] == user_choices, (body0['lanes'], user_choices)
 
                     finish_ev.set()
@@ -633,11 +633,10 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     mp.route('**/stop', lambda r: r.fulfill(status=200, body='OK'))
                     mc.on('dialog', lambda d: d.accept())
                     mp.goto(base_url + '/arena', wait_until='domcontentloaded')
-                    expect(mp.locator('#runModeSelect')).to_have_value('standard', timeout=8000)
+                    expect(mp.locator('#runModeSelect')).to_have_count(0)
+                    expect(mp.locator('#toolDepBadges')).to_be_visible(timeout=8000)
                     expect(mp.locator('#roundsPlan')).to_have_text('将启动 1 轮')
-                    mp.locator('#runModeSelect').select_option('full')
-                    expect(mp.locator('#modeDepBadges')).to_be_visible()
-                    dep_txt = mp.locator('#modeDepBadges').text_content()
+                    dep_txt = mp.locator('#toolDepBadges').text_content()
                     assert 'FreeRouting' in dep_txt and 'ngspice' in dep_txt, dep_txt
                     mp.locator('#repeatSelect').select_option('3')
                     expect(mp.locator('#roundsPlan')).to_have_text('将启动 3 轮')
@@ -646,19 +645,16 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     deadline_m = time.monotonic() + 5
                     while len(mc_posts) < 1 and time.monotonic() < deadline_m:
                         mp.wait_for_timeout(50)
-                    assert len(mc_posts) == 1 and mc_posts[0]['mode'] == 'full' and mc_posts[0]['rounds'] == 3, mc_posts
-                    assert mc_posts[0]['task_id'] == 'led-chaser'
+                    assert len(mc_posts) == 1 and mc_posts[0]['rounds'] == 3, mc_posts
+                    assert mc_posts[0]['task_id'] == 'led-chaser' and 'mode' not in mc_posts[0]
                     mp.wait_for_function('!pending && !document.querySelector("#go").disabled')
                     mp.locator('#taskPickBtn').click()
                     mp.locator('.task-opt[data-task-id="open-led"] .task-use-btn').click()
                     mp.locator('#taskConfirm').click()
-                    expect(mp.locator('#runModeSelect')).to_have_value('engineer')
-                    enabled_modes = mp.evaluate("[...document.querySelectorAll('#runModeSelect option')].filter(o=>!o.disabled).map(o=>o.value)")
-                    assert enabled_modes == ['engineer'], enabled_modes
+                    expect(mp.locator('#runModeSelect')).to_have_count(0)
                     mp.locator('#taskPickBtn').click()
                     mp.locator('.task-opt[data-task-id="repair-led"] .task-use-btn').click()
                     mp.locator('#taskConfirm').click()
-                    expect(mp.locator('#runModeSelect')).to_have_value('standard')
                     assert len(mc_posts) == 1  # task selection never started a match
                     mp.evaluate("""() => { for (const c of document.querySelectorAll('#cards article')) { c.querySelector('.effort').selectedIndex = 0; } }""")
                     mp.evaluate("document.activeElement && document.activeElement.blur()")

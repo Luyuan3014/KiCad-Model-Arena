@@ -181,7 +181,6 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.locator('#taskPickBtn').click()
                     page.locator('.task-opt[data-task-id="timer-led"] .task-use-btn').click()
                     page.locator('#taskConfirm').click()
-                    page.locator('#runModeSelect').select_option('full')
                     page.locator('#repeatSelect').select_option('3')
                     fold0 = page.locator('#cards article .settings-fold').nth(0)
                     fold0.locator('summary').click()

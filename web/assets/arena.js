@@ -1,10 +1,8 @@
 const {$,esc,icon,minsec,fmtTok,pct,post,costHtml,costAtStartHtml}=window.Platform,cards=[],taskTopology=window.TaskTopology;
 let mode='sch',state,closed=false,pending=false,focusMode=true,showIssues=true,lastPhase=null,modalReadonly=false,historyData=null,reviewMetaRun=null,forceSetup=false,cleanSetupView=false;
 let configuredRun, modelsSig='', tasksList=[], tasksReady=false, connected=false, selectedTaskId=null, modalTaskId=null, taskErr='', connErr='', briefErr='', briefSeq=0, briefForId=null;
-let selectedMode='standard', selectedRounds=1;
+let selectedRounds=1;
 let preflightData=null, preflightLoading=false, preflightSeq=0, preflightTimer=null, preflightLastReady=null;
-const MODE_ORDER=['legacy','standard','full','engineer'];
-const MODE_LABELS={legacy:'传统模式',standard:'标准模式',full:'增强模式',engineer:'自主模式'};
 const GSHORT={'电路功能':'功能','元件与封装':'元件','原理图可读性':'原理图','PCB 布局':'布局','PCB 布线':'布线','工程验证':'验证'};
 const archiveOnly=s=>!!(s&&(s.archive_only===true||s.audit_status==='archive'));
 const hasScore=s=>!archiveOnly(s)&&s.score!==null&&s.score!==undefined;
@@ -14,17 +12,6 @@ const gateText=s=>archiveOnly(s)?'历史档案（不计分）':(!auditDone(s)?'�
 const levelNum=t=>{const m=/^L(\d+)/.exec(t.level||'');return m?Number(m[1]):999;};
 const sortedTasks=()=>[...tasksList].sort((a,b)=>levelNum(a)-levelNum(b)||String(a.id).localeCompare(String(b.id)));
 const taskById=id=>tasksList.find(t=>t.id===id)||null;
-const modeLabel=m=>m==null?'未知模式':(state?.modes?.[m]?.label||MODE_LABELS[m]||String(m));
-function taskModesFor(tid){
- if(Array.isArray(state?.task_modes?.[tid]))return state.task_modes[tid];
- return tid==='open-led'?['engineer']:['legacy','standard','full'];
-}
-function modeAllowed(m,tid){return !!tid&&MODE_ORDER.includes(m)&&taskModesFor(tid).includes(m);}
-function ensureModeForTask(){
- if(!selectedTaskId)return;
- const allowed=taskModesFor(selectedTaskId);
- if(!allowed.includes(selectedMode))selectedMode=allowed.includes('standard')?'standard':(allowed[0]||'standard');
-}
 function setMaxEfforts(){
  if(state?.busy||pending||!state?.models)return false;
  for(const card of cards){
@@ -35,29 +22,17 @@ function setMaxEfforts(){
  render();
  return true;
 }
-function renderModeControls(){
- const ms=$('#runModeSelect'),rs=$('#repeatSelect');
- const activeMode=state?.busy?state.mode:selectedMode;
- const activeTask=state?.busy?state.task?.id:selectedTaskId;
- $('#modeScope').textContent=state?.run&&!state.busy&&!forceSetup?'下轮模式':'本轮模式';
- $('#runConfigBar').hidden=!!state&&!state.modes;
- if(ms.options.length!==MODE_ORDER.length){
-  ms.replaceChildren(...MODE_ORDER.map(m=>new Option(modeLabel(m),m)));
-  rs.innerHTML='<option value="1">1 轮</option><option value="3">3 轮</option><option value="5">5 轮</option>';
- }
- for(const o of ms.options){o.textContent=modeLabel(o.value);o.disabled=activeTask?!modeAllowed(o.value,activeTask):o.value==='engineer';}
- ms.value=activeMode;rs.value=String(state?.busy?(state.series?.total||1):selectedRounds);
- ms.disabled=!!state?.busy||pending;rs.disabled=!!state?.busy||pending;
+function renderRunControls(){
+ const rs=$('#repeatSelect');
+ rs.value=String(state?.busy?(state.series?.total||1):selectedRounds);
+ rs.disabled=!!state?.busy||pending;
  const bi=$('#budgetInput');if(bi)bi.disabled=!!state?.busy||pending;
  const bc=$('#budgetCurrency');if(bc)bc.textContent=(state?.pricing&&state.pricing.currency)||'¥';
  renderBudgetStatus();
  $('#maxEffortBtn').disabled=!!state?.busy||pending||!state?.models;
- const mi=state?.modes?.[activeMode];
- ms.title=mi?(mi.description+(mi.sim_hint?'\n'+mi.sim_hint:'')):'运行模式';
- const depBox=$('#modeDepBadges'),deps=state?.dependencies;
- const showDeps=(activeMode==='full'||activeMode==='engineer')&&!!deps;
- depBox.hidden=!showDeps;
- if(showDeps){
+ const depBox=$('#toolDepBadges'),deps=state?.dependencies;
+ depBox.hidden=!deps;
+ if(deps){
   depBox.innerHTML=['freerouting','ngspice'].filter(k=>deps[k]).map(k=>'<span class="pill '+(deps[k].available?'ok':'mut')+'" title="'+esc(deps[k].detail)+'">'+(k==='ngspice'?'ngspice CLI':'FreeRouting')+'：'+(deps[k].available?'已检测':'未检测')+'</span>').join('');
  }
  const ser=state?.series;
@@ -87,7 +62,7 @@ function renderBudgetStatus(){
  }
  out.textContent=txt;
 }
-function canStart(){const bs=budgetSelection();return bs.valid&&connected&&!!state?.modes&&tasksReady&&!pending&&!!selectedTaskId&&!!taskById(selectedTaskId)&&modeAllowed(selectedMode,selectedTaskId)&&[1,3,5].includes(selectedRounds)&&Object.keys(state?.models||{}).length>0;}
+function canStart(){const bs=budgetSelection();return bs.valid&&connected&&tasksReady&&!pending&&!!selectedTaskId&&!!taskById(selectedTaskId)&&[1,3,5].includes(selectedRounds)&&Object.keys(state?.models||{}).length>0;}
 function hasRunContext(){return !!state?.run&&!(forceSetup&&!state?.busy);}
 function syncErrors(){
  const parts=[connErr,taskErr].filter(Boolean);
@@ -99,8 +74,6 @@ function syncErrors(){
 function preflightUrl(){
  const q=new URLSearchParams();
  if(selectedTaskId)q.set('task_id',selectedTaskId);
- const md=state?.busy?state.mode:selectedMode;
- if(md)q.set('mode',md);
  if(cards.length===2){
   const ls=choices();
   if(ls.every(c=>c.model))q.set('lanes',JSON.stringify(ls));
@@ -698,7 +671,7 @@ function applyPhaseLayout(phase,run){
  const summary=setup?'配置本轮赛题、双方模型与赛制；确认「同时开赛」后才会调用模型。':phase==='live'?'模型正在独立工程中设计与验证 · 关闭标签页不会停止比赛。':(complete?'本轮已完成并生成结果 · 查看判定、硬门槛、最终图纸与评分明细。':'本轮已结束或中止 · 已有结果与工程证据保留在下方供复盘。');
  if($('#phaseSummary').textContent!==summary)$('#phaseSummary').textContent=summary;
  const ser=state?.series;
- $('#roundScope').textContent=run?('本轮 '+run+' · '+modeLabel(state.mode===undefined?'standard':state.mode)+(ser&&ser.total>1?' · 第 '+ser.index+' / '+ser.total+' 轮':'')):'待开赛配置 · 尚未产生本轮成绩';
+ $('#roundScope').textContent=run?('本轮 '+run+(ser&&ser.total>1?' · 第 '+ser.index+' / '+ser.total+' 轮':'')):'待开赛配置 · 尚未产生本轮成绩';
  if(changed){
   const place=(id,parent)=>{const el=document.getElementById(id),target=document.getElementById(parent);if(el.parentElement!==target)target.appendChild(el);};
   place('taskPickBtn',review?'nextTaskPickSlot':'taskPickSlot');
@@ -737,7 +710,7 @@ function renderToolLog(log,s,run){
 
 function render(){
  if(closed)return;
- if(!state){applyPhaseLayout('setup','');renderModeControls();$('#go').disabled=!canStart();renderPickerBar(taskById(selectedTaskId),null,false,false);$('#taskBar').hidden=true;return;}
+ if(!state){applyPhaseLayout('setup','');renderRunControls();$('#go').disabled=!canStart();renderPickerBar(taskById(selectedTaskId),null,false,false);$('#taskBar').hidden=true;return;}
  const {busy,lanes,run}=state,models=state.models||{};
  const cleanSetup=!!forceSetup&&!busy;
  const useRun=!!run&&!cleanSetup;
@@ -750,7 +723,7 @@ function render(){
  const limit=useRun?state.limit:(viewTask?.limit??(run?2700:state.limit));
  applyPhaseLayout(phase,useRun?run:'');
  renderPickerBar(selTask,curTask,useRun?run:'',busy);
- renderModeControls();
+ renderRunControls();
  $('#taskBar').hidden=phase!=='review'||!selTask;
  $('#taskLabel').hidden=!viewTask?.title;
  $('#taskLabel').textContent=useRun?'本轮赛题':'本轮拟用题';
@@ -758,7 +731,7 @@ function render(){
  $('#taskSummary').textContent=viewTask?.summary||'点击「换题」选择赛题并查看完整题面';
  $('#setupSummary').textContent=viewTask?.summary||'';
   $('#taskMeta').innerHTML=viewTask
-   ?('<span class="sr-only">难度 </span><b>'+esc(viewTask.difficulty)+(viewTask.level?' '+esc(viewTask.level):'')+'</b><span class="meta-sep">·</span><span class="mi">'+icon('clock')+'</span><span class="sr-only">限时 </span><span class="mi">'+minsec(viewTask.limit)+'</span><span class="meta-sep">·</span><span class="mi" title="器件数">'+icon('cpu')+esc(viewTask.parts)+'</span><span class="meta-sep">·</span><span class="mi" title="网络数">'+icon('net')+esc(viewTask.nets)+'</span>'+(useRun?'<span class="meta-sep">·</span><span class="pill mut" title="本轮运行模式">'+esc(modeLabel(state.mode===undefined?'standard':state.mode))+'</span>':'')):'';
+   ?('<span class="sr-only">难度 </span><b>'+esc(viewTask.difficulty)+(viewTask.level?' '+esc(viewTask.level):'')+'</b><span class="meta-sep">·</span><span class="mi">'+icon('clock')+'</span><span class="sr-only">限时 </span><span class="mi">'+minsec(viewTask.limit)+'</span><span class="meta-sep">·</span><span class="mi" title="器件数">'+icon('cpu')+esc(viewTask.parts)+'</span><span class="meta-sep">·</span><span class="mi" title="网络数">'+icon('net')+esc(viewTask.nets)+'</span>'):'';
  $('#clockLabel').textContent=useRun?'剩余时间':'本轮时限';
  $('#modal h2').textContent=(useRun?curTask:viewTask)?.title||'赛题详情';
  const elapsed=useRun?Math.max(...lanes.map(s=>s.seconds||0)):0;
@@ -877,9 +850,9 @@ async function poll(){
  try{
   const r=await fetch('/state',{cache:'no-store'});
   if(!r.ok)throw Error('HTTP '+r.status);
-  state=await r.json();connected=true;connErr=state.modes?'':'服务仍在运行旧版。请在空闲时点右上角「关闭服务」，再双击 Start.cmd 启用新赛制。';
+  state=await r.json();connected=true;connErr=!('modes' in state)?'':'服务仍在运行旧版。请在空闲时点右上角「关闭服务」，再双击 Start.cmd 启用新赛制。';
    if(state.busy&&forceSetup){forceSetup=false;clearCleanSetupParam();}
-   if(!selectedTaskId&&tasksReady){selectedTaskId=taskById(state.default_task)?state.default_task:tasksList[0].id;ensureModeForTask();}
+   if(!selectedTaskId&&tasksReady){selectedTaskId=taskById(state.default_task)?state.default_task:tasksList[0].id;}
    syncErrors();render();$('#link').textContent='本机已连接';
    if(window.Platform?.syncState)window.Platform.syncState(state,true,'');
   if(state.run&&!state.busy&&!forceSetup&&(reviewMetaRun!==state.run||(prevBusy&&!state.busy)))loadReviewMeta();
@@ -911,7 +884,7 @@ async function action(path){
  pending=true;$('#go').disabled=true;
  try{
   const bs=budgetSelection();
-  const body=path==='start'?{task_id:selectedTaskId,mode:selectedMode,rounds:selectedRounds,lanes:choices(),...(bs.value!==null?{budget:bs.value}:{})}:undefined;
+  const body=path==='start'?{task_id:selectedTaskId,rounds:selectedRounds,lanes:choices(),...(bs.value!==null?{budget:bs.value}:{})}:undefined;
   const r=await post('/'+path,body);
   if(!r.ok){const msg=await r.text();taskErr=(path==='start'?'开赛被拒绝：':'操作失败：')+(msg||('HTTP '+r.status));syncErrors();if(path==='start')loadPreflight();return;}
   taskErr='';syncErrors();
@@ -930,7 +903,7 @@ async function loadTasks(){
   tasksList=data;tasksReady=true;
   if(!selectedTaskId){const defId=state?.default_task;selectedTaskId=taskById(defId)?defId:tasksList[0].id;}
   else if(!taskById(selectedTaskId))selectedTaskId=tasksList[0].id;
-  ensureModeForTask();taskErr='';syncErrors();render();if($('#taskModal').open)renderModalList();return true;
+  taskErr='';syncErrors();render();if($('#taskModal').open)renderModalList();return true;
  }catch(e){
   tasksReady=false;taskErr='题库加载失败（'+(e?.message||'网络异常')+'），已禁止开赛且不会改用默认题。';
   syncErrors();render();$('#go').disabled=true;if($('#taskModal').open)renderModalList();return false;
@@ -1002,7 +975,7 @@ function renderTaskDetail(t){
   +'<div title="网络数量">'+icon('net')+esc(t.nets)+'</div>'
   +'<div title="难度等级">'+icon('board')+esc(t.level||t.difficulty)+'</div></div>'
    +'<p class="detail-summary">'+esc(t.summary||'')+'</p>'
-   +'<div class="muted" style="font-size:11px;margin-top:5px">适用模式：'+esc(taskModesFor(t.id).map(modeLabel).join(' / '))+'</div>';
+   +'';
 }
 function renderModalList(){
  const list=modalFiltered();
@@ -1016,7 +989,7 @@ function renderModalList(){
    +'<span class="sel-mark">'+icon('check')+'</span>'
    +'<div class="task-thumb">'+taskTopology(t.id)+'</div>'
    +'<div class="task-copy"><div class="task-headline"><b>'+esc(t.title)+'</b><span class="pill ok">'+esc(taskDiffText(t))+'</span></div>'
-    +'<div class="task-meta"><span title="限时">'+icon('clock')+esc(taskTimeText(t))+'</span><span title="器件">'+icon('cpu')+esc(t.parts)+'</span><span title="网络">'+icon('net')+esc(t.nets)+'</span>'+(t.id==='open-led'?'<span class="pill mut" title="仅限 engineer 自主模式">engineer</span>':'')+'</div></div>'
+    +'<div class="task-meta"><span title="限时">'+icon('clock')+esc(taskTimeText(t))+'</span><span title="器件">'+icon('cpu')+esc(t.parts)+'</span><span title="网络">'+icon('net')+esc(t.nets)+'</span></div></div>'
    +'<div class="acts"><button type="button" class="task-brief-btn" aria-label="查看完整题面：'+esc(t.title)+'">题面</button><button type="button" class="task-use-btn"'+(state?.busy?' disabled':'')+'>选用</button></div></div>';
  }).join('');
 }
@@ -1078,7 +1051,7 @@ $('#taskSearch').oninput=renderModalList;
   briefErr=!list.length?'当前筛选没有可确认的题目，请先调整筛选或搜索条件。':'所选题目不在当前筛选结果中，请点击当前可见题目的「选用」后再确认。';
   updateModalError();return;
  }
- selectedTaskId=modalTaskId;ensureModeForTask();taskErr='';syncErrors();syncCleanSetupState();$('#taskModal').close();render();loadPreflight();
+ selectedTaskId=modalTaskId;taskErr='';syncErrors();syncCleanSetupState();$('#taskModal').close();render();loadPreflight();
 };
 $('#taskCancel').onclick=$('#taskClose').onclick=()=>$('#taskModal').close();
 $('#taskModal').addEventListener('close',()=>{const readonly=modalReadonly;modalReadonly=false;const back=readonly?document.querySelector('.platform-nav a[data-nav="tasks"]'):$('#taskPickBtn');if(back)back.focus();});
@@ -1095,7 +1068,6 @@ $('#taskRetry').onclick=()=>loadTasks();
   if(l)l.textContent=d.open?'收起明细':'展开明细';
  });
 $('#go').onclick=()=>{if(state?.busy){if(confirm(state.series?.total>1?'停止本次重复对测？已完成的轮次与当前进度会保留，后续轮次不再启动。':'停止本轮所有任务并保留已保存的工程？'))action('stop')}else action('start')};
- $('#runModeSelect').onchange=e=>{selectedMode=e.target.value;render();schedulePreflight();};
 $('#repeatSelect').onchange=e=>{const n=Number(e.target.value);selectedRounds=[1,3,5].includes(n)?n:1;render();};
 $('#budgetInput').oninput=()=>{render();};
 $('#maxEffortBtn').onclick=()=>setMaxEfforts();
@@ -1209,7 +1181,7 @@ function showScore(i){
 function applyTaskParam(id){
  if(state?.busy){taskErr='比赛进行中，链接未更改下轮选题；赛题仅可只读浏览。';syncErrors();return false;}
  if(!state||!connected||!tasksReady||!id||!taskById(id)){taskErr='链接指定的赛题无效或题库未就绪，已保持原选题且不会自动开赛。';syncErrors();return false;}
- selectedTaskId=id;ensureModeForTask();taskErr='';syncErrors();syncCleanSetupState();render();return true;
+ selectedTaskId=id;taskErr='';syncErrors();syncCleanSetupState();render();return true;
 }
 
 drcCtl=window.DrcDiagnosis.create({

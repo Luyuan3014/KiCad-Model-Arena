@@ -132,7 +132,7 @@ def main():
                                 page.wait_for_timeout(50)
                             assert len(posted) == 1 and posted[0].get('budget') == 0.5 and posted[0]['rounds'] == 3, posted
                             expect(page.locator('#go')).to_be_enabled()
-                            assert set(posted[0]) <= {'task_id', 'lanes', 'mode', 'rounds', 'budget'}
+                            assert set(posted[0]) <= {'task_id', 'lanes', 'rounds', 'budget'}
 
                             # Clearing budget restores exact old protocol (no budget key).
                             page.locator('#budgetInput').fill('')

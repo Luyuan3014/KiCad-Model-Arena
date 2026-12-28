@@ -58,7 +58,6 @@ with tempfile.TemporaryDirectory() as td:
                             data = copy.deepcopy(api_json(base, '/history'))
                             data['rounds'] = []
                             data['stats'] = []
-                            data['boards'] = {k: [] for k in data['boards']}
                             route.fulfill(status=200, content_type='application/json; charset=utf-8', body=json.dumps(data, ensure_ascii=False))
                         page.route('**/history', empty_history)
 
