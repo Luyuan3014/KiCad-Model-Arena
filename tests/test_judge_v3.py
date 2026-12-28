@@ -12,7 +12,7 @@ GROUP_MAX = judge.GROUP_MAX
 JUDGES = [('led-indicator', 'Indicator', judge_circuit.INDICATOR), ('timer-led', 'Timer', judge_circuit.TIMER)]
 
 # 1. Registry: exact params, single judge registry.
-assert tasks.DEFAULT_TASK_ID == 'led-chaser' and len(tasks.REGISTRY) == 6
+assert tasks.DEFAULT_TASK_ID == 'led-chaser' and len(tasks.REGISTRY) == 7
 expect_meta = {
     'led-chaser': ('Chase', '中等', 'L3', 2700, 20, 17, 'led_chaser_v2', 2),
     'led-indicator': ('Indicator', '入门', 'L1', 900, 3, 3, 'led_indicator_v1', 1),
@@ -20,6 +20,7 @@ expect_meta = {
     'repair-led': ('Indicator', '简单', 'L2', 900, 3, 3, 'led_indicator_v1', 1),
     'open-led': ('Indicator', '简单', 'L2', 1200, 3, 3, 'open_led_v1', 1),
     'usb-c-sink': ('UsbSink', '困难', 'L4', 4500, 11, 9, 'usb_c_sink_v1', 1),
+    'relay-driver': ('RelayDriver', '困难', 'L4', 4500, 11, 9, 'relay_driver_v1', 1),
 }
 for tid, (proj, diff, lv, lim, parts, nets, jkey, sv) in expect_meta.items():
     t = tasks.get_task(tid)

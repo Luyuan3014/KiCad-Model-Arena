@@ -11,7 +11,7 @@ ET = judge.ET
 GROUP_MAX = judge.GROUP_MAX
 
 # 1. Registry: exact params and dedicated judge object.
-assert tasks.DEFAULT_TASK_ID == 'led-chaser' and len(tasks.REGISTRY) == 6, len(tasks.REGISTRY)
+assert tasks.DEFAULT_TASK_ID == 'led-chaser' and len(tasks.REGISTRY) == 7, len(tasks.REGISTRY)
 t = tasks.get_task('usb-c-sink')
 assert t is not None, 'usb-c-sink not registered'
 assert (t['project'], t['difficulty'], t['level'], t['limit'], t['parts'], t['nets']) == ('UsbSink', '困难', 'L4', 4500, 11, 9)
