@@ -1585,6 +1585,60 @@ def _replay_lane_end(review,s,status):
     except Exception:pass
 
 SCH_REF_RE = re.compile(r'\(property "Reference" "([A-Za-z][A-Za-z0-9_]*\d[A-Za-z0-9_]*)"')
+_TITLE_BLOCK_RE = re.compile(r'\(title_block(?=[\s)])')
+_TITLE_COMMENT4_RE = re.compile(r'\(comment\s+4\s+("(?:\\.|[^"\\])*")\)')
+_PAPER_LINE_RE = re.compile(r'^[ \t]*\(paper\b[^\r\n]*\)[ \t]*(\r?\n)', re.M)
+
+def _sexpr_quote(value):
+    return '"'+value.replace('\\','\\\\').replace('"','\\"')+'"'
+
+def _sexpr_block(text,start):
+    depth=0; quoted=False; escaped=False
+    for index in range(start,len(text)):
+        ch=text[index]
+        if quoted:
+            if escaped:escaped=False
+            elif ch=='\\':escaped=True
+            elif ch=='"':quoted=False
+        elif ch=='"':quoted=True
+        elif ch=='(':depth+=1
+        elif ch==')':
+            depth-=1
+            if depth==0:return text[start:index+1],index+1
+    return None
+
+def stamp_title_block(path,model,effort):
+    """Write model and reasoning effort into title-block comment 4."""
+    if not isinstance(model,str) or not model or not isinstance(effort,str) or not effort:return False
+    try:
+        text=Path(path).read_bytes().decode('utf-8')
+    except (OSError,UnicodeDecodeError):return False
+    nl='\r\n' if '\r\n' in text[:4096] else '\n'
+    line=f'(comment 4 {_sexpr_quote(f"Model: {model} | Effort: {effort}")})'
+    found=_TITLE_BLOCK_RE.search(text)
+    if found:
+        block=_sexpr_block(text,found.start())
+        if not block:return False
+        body,end=block
+        if _TITLE_COMMENT4_RE.search(body):
+            updated=_TITLE_COMMENT4_RE.sub(lambda _:line,body,count=1)
+        else:
+            at=body.rfind('\n')
+            updated=body[:at]+nl+'\t\t'+line+body[at:] if at!=-1 else body[:-1]+' '+line+')'
+        new_text=text[:found.start()]+updated+text[end:]
+    else:
+        block=f'(title_block{nl}\t\t{line}{nl}\t)'
+        paper=_PAPER_LINE_RE.search(text)
+        if paper:
+            new_text=text[:paper.end()]+block+nl+text[paper.end():]
+        else:
+            root=re.search(r'\(kicad_sch\b[^\r\n]*(\r?\n)',text)
+            if not root:return False
+            new_text=text[:root.end()]+block+nl+text[root.end():]
+    if new_text==text:return False
+    try:Path(path).write_bytes(new_text.encode('utf-8'))
+    except OSError:return False
+    return True
 
 def schematic_part_count(raw):
     return len(set(SCH_REF_RE.findall(raw)))
@@ -1750,6 +1804,7 @@ def lane(index,barrier):
         folder.mkdir(parents=True,exist_ok=True)
         for ext,data in trio.items():
             (folder/f'{project}.kicad_{ext}').write_bytes(data)
+        stamp_title_block(folder/f'{project}.kicad_sch',s['model'],s['effort'])
         args=command(folder,s['model'],s['effort'],mode)
         api=subprocess.Popen([CLI,'api-server','--socket',folder/'api.sock',folder/f'{project}.kicad_pcb'],
                              cwd=folder,creationflags=HIDE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -1793,6 +1848,7 @@ def lane(index,barrier):
             barrier.abort()
             return
         prompt=brief+'\n本轮唯一工程目录为 '+str(folder)
+        prompt+=f'\n原理图标题栏（title_block）的 Comment 4 已写入本侧模型与思考强度（Model: {s["model"]} | Effort: {s["effort"]}），请保留，不要覆盖。'
         if mode in ('full','engineer'):
             if not dependency_status()['ngspice']['available']:
                 prompt+='\n仿真环境：本机未检测到 ngspice CLI，sim_run_* 与 sim_check_stability 不可用；仅可配置仿真模型/指令并用 export_spice_netlist 导出网表。'
@@ -1830,6 +1886,13 @@ def lane(index,barrier):
             event(s,'检查本轮 codex.log 与 events.txt')
         _replay_lane_end(review,s,status)
         s['status']='独立复核中'
+        sch_path=folder/f'{project}.kicad_sch'
+        try:
+            before=sch_path.stat()
+            if stamp_title_block(sch_path,s['model'],s['effort']):
+                os.utime(sch_path,ns=(before.st_atime_ns,before.st_mtime_ns))
+        except OSError:
+            pass
         done.set()
         renderer.join()
         board_before=_pcb_sha256(run_dir,folder.name,project)

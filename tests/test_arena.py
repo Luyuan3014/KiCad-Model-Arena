@@ -29,6 +29,26 @@ with tempfile.TemporaryDirectory() as tmp:
     for n in range(arena.EVENT_LIMIT):arena.event(lane,str(n))
     assert len(lane['events'])==arena.EVENT_LIMIT and lane['events'][-1]=='00:00  0'
 
+with tempfile.TemporaryDirectory() as tmp:
+    sch=Path(tmp)/'Demo.kicad_sch'
+    sch.write_text('(kicad_sch\n\t(version 20261130)\n\t(paper "A4")\n\t(lib_symbols)\n)\n',encoding='utf-8')
+    assert arena.stamp_title_block(sch,'global:model-a','high')
+    text=sch.read_text('utf-8')
+    assert '(title_block\n\t\t(comment 4 "Model: global:model-a | Effort: high")\n\t)' in text
+    assert text.index('(paper "A4")') < text.index('(title_block') < text.index('(lib_symbols)')
+    assert not arena.stamp_title_block(sch,'global:model-a','high') and sch.read_text('utf-8')==text
+
+    original='(kicad_sch\n\t(version 20261130)\n\t(generator "eeschema")\n\t(paper "A4")\n\t(title_block\n\t\t(title "USB-C (5V)")\n\t\t(comment 1 "keep me")\n\t\t(comment 2 "also (keep)")\n\t\t(comment 4 "old note")\n\t)\n\t(lib_symbols)\n)\n'
+    sch.write_bytes(original.replace('\n','\r\n').encode('utf-8'))
+    assert arena.stamp_title_block(sch,'global:model-a','max')
+    raw=sch.read_bytes()
+    text=raw.decode('utf-8')
+    assert '\r\n' in text and '\n' not in text.replace('\r\n','')
+    assert '(title "USB-C (5V)")' in text and '(comment 1 "keep me")' in text and '(comment 2 "also (keep)")' in text
+    assert '(comment 4 "Model: global:model-a | Effort: max")' in text and 'old note' not in text
+    assert arena.stamp_title_block(sch,'global:model-b','low')
+    assert '(comment 4 "Model: global:model-b | Effort: low")' in sch.read_text('utf-8')
+
 for unit, limit, window, expected in [('bytes',10000,128000,32768),('tokens',10000,128000,10000),
                                        ('bytes',64000,200000,64000),('bytes',10000,32000,10000)]:
     config=dict(context_window=window,truncation_policy=dict(mode=unit,limit=limit))
