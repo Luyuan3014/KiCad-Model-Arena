@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / 'src'))
 sys.path.insert(0, str(ROOT / 'tests'))
 
 import arena
+import engineering
 import judge
 import judge_v2
 import tasks
@@ -178,4 +179,29 @@ with tempfile.TemporaryDirectory() as td:
         assert sc <= 59 and st['applied_cap'] == 59 and 49 not in [c['limit'] for c in st['score_caps']], (tid, sc, st['score_caps'])
         assert not st['passed'] and st['audit_status'] == 'complete'
 
+# No task or reference names in the physical checks. Rotating the same footprint changes the verdict.
+def receptacle(angle, name='Side_Receptacle'):
+    pads = [f'(pad "{i}" smd rect (at {i} -4))' for i in (-2,-1,1,2)]
+    pads += [f'(pad "S" thru_hole oval (at {x} {y}))' for x in (-4,4) for y in (-3,1)]
+    return (f'(footprint "Connector:{name}" (layer "F.Cu") (transform (translate 5 15) (rotate {angle})) '
+            f'(property "Reference" "X7") {" ".join(pads)})')
+
+
+for angle, name, bad in [(0, 'Side_Receptacle', True), (-90, 'Side_Receptacle', False),
+                         (90, 'Side_Receptacle', True), (0, 'Receptacle_Vertical', False)]:
+    tree = judge.sexp('(kicad_pcb (gr_rect (start 0 0) (end 45 30) (layer "Edge.Cuts")) '
+                      + receptacle(angle, name) + ')')
+    pcb = judge._pcb_info(tree)
+    assert bool(engineering.connector_conflicts(tree, pcb['fps'], pcb['edge'])) == bad
+
+fps = {'X7': dict(library='Connector:PinHeader', pads=[
+    ('1', 3, 1, 'VIN'), ('2', 3, 4, 'REF'), ('3', 3, 7, 'CLK')])}
+board = dict(fps=fps, edge=(0,0,20,20), marks=[('+VIN',(1,1)), ('REF',(1,4)), ('CLK',(1,7))])
+assert engineering.silk(board, 'VIN')[0] == 3
+board['marks'] = [('+VIN',(17,17))]*30
+assert engineering.silk(board, 'VIN')[0] == 0
+fps.update(U7=dict(pads=[('9',0,1,'VIN')]), C8=dict(pads=[('1',4,1,'VIN'),('2',4,2,'REF')]))
+root = judge.ET.fromstring('<export><nets><net><node ref="U7" pin="9" pintype="power_in"/></net></nets></export>')
+assert engineering.power_distances(fps, root, 'REF') == [('U7.9', 4)]
+assert not engineering.power_distances(fps, root, 'OTHER')
 print('PASS')

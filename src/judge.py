@@ -249,7 +249,7 @@ def _sch_info(sch):
     return dict(syms=syms,overlaps=overlaps,wires=len(wires),wlen=wlen,labels=labels,nc=len(_kids(sch,'no_connect')))
 
 def _pcb_info(pcb):
-    fps={};widths=[];silk_items=0;silk_texts=[];epts=[]
+    fps={};widths=[];silk_items=0;silk_texts=[];marks=[];epts=[]
     def on_silk(n):
         ly=_kid(n,'layer')
         return bool(ly and len(ly)>1 and ly[1] in ('F.SilkS','F.Silkscreen'))
@@ -266,7 +266,10 @@ def _pcb_info(pcb):
                 epts.extend(p for p in [_xy(_kid(item,k)) for k in ('start','end','mid')]+[_xy(x) for x in _kids(item,'xy')] if p)
         if on_silk(item):
             silk_items+=1
-            if tag=='gr_text' and len(item)>1:silk_texts.append(str(item[1]))
+            if tag=='gr_text' and len(item)>1 and not _kid(item,'hide'):
+                silk_texts.append(str(item[1]))
+                at=_xy(_kid(item,'at'))
+                if at:marks.append((str(item[1]),at))
     for f in _kids(pcb,'footprint'):
         rp=_prop(f,'Reference')
         ref=rp[2] if rp and len(rp)>2 else next((t[2] for t in _kids(f,'fp_text') if len(t)>2 and t[1]=='reference'),'')
@@ -278,22 +281,30 @@ def _pcb_info(pcb):
             at=_kid(f,'at');fx,fy=_xy(at) or (0.0,0.0)
             ang=_num(at[3]) if at and len(at)>3 else 0.0
         rad=math.radians(ang);pads=[];ly=_kid(f,'layer')
+        def absolute(px,py):
+            return fx+px*math.cos(rad)+py*math.sin(rad),fy-px*math.sin(rad)+py*math.cos(rad)
         for p in _kids(f,'pad'):
             pxy=_xy(_kid(p,'at'))
             if not pxy:continue
             px,py=pxy;net=_kid(p,'net')
             nn=(net[1] if len(net)==2 else net[2] if len(net)>2 else '') if net else ''
-            pads.append((str(p[1]),fx+px*math.cos(rad)+py*math.sin(rad),fy-px*math.sin(rad)+py*math.cos(rad),str(nn)))
-        if ref:fps[ref]=dict(pos=(fx,fy),layer=ly[1] if ly and len(ly)>1 else '',pads=pads)
+            pads.append((str(p[1]),*absolute(px,py),str(nn)))
+        if ref:fps[ref]=dict(pos=(fx,fy),layer=ly[1] if ly and len(ly)>1 else '',pads=pads,library=str(f[1]))
         silk_items+=sum(1 for n in f if isinstance(n,list) and n[0] in ('fp_line','fp_arc','fp_rect','fp_circle','fp_poly') and on_silk(n))
         for t in _kids(f,'fp_text'):
-            if on_silk(t) and not _kid(t,'hide') and len(t)>2:silk_items+=1;silk_texts.append(str(t[2]))
+            if on_silk(t) and not _kid(t,'hide') and len(t)>2:
+                silk_items+=1;silk_texts.append(str(t[2]))
+                at=_xy(_kid(t,'at'))
+                if at:marks.append((str(t[2]),absolute(*at)))
         for pr in _kids(f,'property'):
-            if on_silk(pr) and not _kid(pr,'hide') and len(pr)>2 and pr[2]:silk_items+=1;silk_texts.append(str(pr[2]))
+            if on_silk(pr) and not _kid(pr,'hide') and len(pr)>2 and pr[2]:
+                silk_items+=1;silk_texts.append(str(pr[2]))
+                at=_xy(_kid(pr,'at'))
+                if at and pr[1]!='Reference':marks.append((str(pr[2]),absolute(*at)))
     for s in _kids(pcb,'segment'):
         w=_kid(s,'width');widths.append(_num(w[1]) if w and len(w)>1 else 0.0)
     edge=(min(x for x,y in epts),min(y for x,y in epts),max(x for x,y in epts),max(y for x,y in epts)) if epts else None
-    return dict(fps=fps,widths=widths,edge=edge,silk_items=silk_items,silk_texts=silk_texts)
+    return dict(fps=fps,widths=widths,edge=edge,silk_items=silk_items,silk_texts=silk_texts,marks=marks)
 
 def _num_clean(v):
     v=round(float(v),2)
