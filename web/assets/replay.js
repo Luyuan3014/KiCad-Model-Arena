@@ -23,15 +23,12 @@
 
  function cmpFrame(a,b){return a.t_ms-b.t_ms||a.frame-b.frame;}
 
- // Pure frame selection for one kind's frames: latest (t_ms, frame) not after cursor;
- // at/after recorded submit time, hold terminal frame (including close-pass frames after submit_ms).
- function selectFrame(list,tMs,submitMs){
+ // Pure frame selection: latest (t_ms, frame) with t_ms <= cursor; never pull future frames.
+ function selectFrame(list,tMs){
   if(!Array.isArray(list)||!list.length||!Number.isFinite(tMs))return null;
-  const afterSubmit=Number.isFinite(submitMs)&&tMs>=submitMs;
   let best=null;
   for(const f of list){
-   if(!f||!Number.isInteger(f.frame)||!Number.isFinite(f.t_ms))continue;
-   if(!afterSubmit&&f.t_ms>tMs)continue;
+   if(!f||!Number.isInteger(f.frame)||!Number.isFinite(f.t_ms)||f.t_ms>tMs)continue;
    if(!best||f.t_ms>best.t_ms||(f.t_ms===best.t_ms&&f.frame>best.frame))best=f;
   }
   return best;
@@ -53,7 +50,7 @@
    el.className='round-viewer replay-viewer';
    el.id='replayCard'+side;
    el.dataset.side=side;el.dataset.mode='replay';el.dataset.state='loading';
-   el.dataset.frame='';el.dataset.tMs='';el.dataset.kind='sch';el.dataset.loading='false';
+   el.dataset.frame='';el.dataset.tMs='';el.dataset.kind='sch';el.dataset.loading='false';el.dataset.terminal='false';
    el.innerHTML='<div class="round-viewer-head"><div class="round-viewer-title"><span class="lane-tag '+side.toLowerCase()+'">'+side+'</span><b class="replay-model"></b><span class="round-effort replay-effort"></span></div>'+
     '<span class="pill mut replay-side-status">加载中</span></div>'+
     '<div class="replay-card-sub"><span class="replay-frame-label">加载中…</span><span class="replay-card-kind"></span></div>'+
@@ -65,7 +62,7 @@
     el,model:el.querySelector('.replay-model'),effort:el.querySelector('.replay-effort'),
     status:el.querySelector('.replay-side-status'),caption:el.querySelector('.replay-frame-label'),
     kindText:el.querySelector('.replay-card-kind'),img:el.querySelector('.replay-frame-img'),
-    ph:el.querySelector('.replay-placeholder'),committedKey:'',
+    ph:el.querySelector('.replay-placeholder'),committedKey:'',pendingKey:'',failedKey:''
    });
   }
  }
@@ -74,6 +71,7 @@
 
  function cancelSidePre(i){
   sideGen[i]++;
+  if(cards[i])cards[i].pendingKey='';
   const pre=sidePre[i];
   if(pre){
    pre.onload=null;pre.onerror=null;
@@ -93,8 +91,8 @@
   cancelSidePre(i);
   const c=cards[i],kind=state.kind;
   c.el.dataset.mode=mode;c.el.dataset.state=stateName;c.el.dataset.frame='';c.el.dataset.tMs='';
-  c.el.dataset.kind=kind;c.el.dataset.loading='false';
-  c.committedKey='';
+  c.el.dataset.kind=kind;c.el.dataset.loading='false';c.el.dataset.terminal='false';
+  c.committedKey='';c.failedKey='';
   c.img.hidden=true;c.ph.hidden=false;c.ph.textContent=placeholderText;
   setText(c.caption,captionText);setText(c.kindText,KIND_LABEL[kind]||kind);
   if(stateName==='waiting')setText(c.status,'等待出图');
@@ -105,23 +103,47 @@
   if(state.legacyMode){setText(c.status,'本轮未采集回放');c.status.className='pill mut replay-side-status';return;}
   let txt='时间轴定位';
   if(sm&&!sm.captured)txt='该席未采集回放';
-  else if(sm&&sm.submitMs!==null&&state.cursorMs>=sm.submitMs)txt='已交卷 · 定格末帧';
-  else if(state.playing)txt='回放中';
-  else if(c.el.dataset.state==='waiting')txt='等待出图';
-  else txt='已暂停';
+  else{
+   const list=sm.byKind[state.kind]||[];
+   const cur=selectFrame(list,state.cursorMs);
+   const isLast=list.length>0&&list[list.length-1]===cur;
+   const after=sm.submitMs!==null&&state.cursorMs>=sm.submitMs;
+   if(after&&isLast)txt='已交卷 · 定格末帧';
+   else if(after)txt='已交卷 · 最近帧';
+   else if(state.playing)txt='回放中';
+   else if(c.el.dataset.state==='waiting')txt='等待出图';
+   else txt='已暂停';
+  }
   setText(c.status,txt);
   c.status.className='pill '+(state.playing?'ok':'mut')+' replay-side-status';
+ }
+
+ function commitReplayFrame(i,sm,cur,key,url){
+  const c=cards[i],list=sm.byKind[state.kind]||[];
+  const isLast=list.length>0&&list[list.length-1]===cur;
+  const after=sm.submitMs!==null&&state.cursorMs>=sm.submitMs;
+  const terminal=after&&isLast;
+  if(url)c.img.src=url;
+  c.img.hidden=false;c.ph.hidden=true;c.committedKey=key;
+  c.el.dataset.mode='replay';c.el.dataset.frame=String(cur.frame);c.el.dataset.tMs=String(cur.t_ms);
+  c.el.dataset.kind=state.kind;c.el.dataset.state=after?'submitted':'ready';
+  c.el.dataset.terminal=terminal?'true':'false';c.el.dataset.loading='false';
+  setText(c.caption,'第 '+cur.frame+' 帧 · '+(cur.t_ms/1000).toFixed(3)+' s'+(terminal?' · 定格末帧':''));
+  setText(c.kindText,KIND_LABEL[state.kind]||state.kind);
+  updateSideStatusLabel(i);
  }
 
  function startImagePre(i,key,url,mode,expectedFrame){
   const c=cards[i];
   cancelSidePre(i);
+  c.pendingKey=key;c.failedKey='';
   const myGen=sideGen[i],mySeq=state.loadSeq,myRun=state.run,myKind=state.kind;
   const pre=new Image();
   sidePre[i]=pre;activePreloaders.add(pre);
   c.el.dataset.loading='true';
   const cleanup=()=>{
    activePreloaders.delete(pre);pre.onload=null;pre.onerror=null;
+   if(c.pendingKey===key)c.pendingKey='';
    if(sidePre[i]===pre)sidePre[i]=null;
   };
   pre.onload=()=>{
@@ -133,14 +155,7 @@
     // Re-evaluate desired frame at commit time: stale cursor responses never overwrite newer state.
     const cur=selectFrame(sm.byKind[state.kind],state.cursorMs,sm.submitMs);
     if(!cur||cur.frame!==expectedFrame)return;
-    const after=sm.submitMs!==null&&state.cursorMs>=sm.submitMs;
-    c.img.src=url;c.img.hidden=false;c.ph.hidden=true;
-    c.committedKey=key;
-    c.el.dataset.mode='replay';c.el.dataset.frame=String(cur.frame);c.el.dataset.tMs=String(cur.t_ms);
-    c.el.dataset.kind=state.kind;c.el.dataset.state=after?'submitted':'ready';c.el.dataset.loading='false';
-    setText(c.caption,'第 '+cur.frame+' 帧 · '+(cur.t_ms/1000).toFixed(3)+' s'+(after?' · 定格末帧':''));
-    setText(c.kindText,KIND_LABEL[state.kind]||state.kind);
-    updateSideStatusLabel(i);
+    commitReplayFrame(i,sm,cur,key,url);
    }else{
     c.img.src=url;c.img.hidden=false;c.ph.hidden=true;
     c.committedKey=key;
@@ -153,7 +168,7 @@
   pre.onerror=()=>{
    cleanup();
    if(mySeq!==state.loadSeq||myGen!==sideGen[i])return;
-   c.el.dataset.loading='false';c.el.dataset.state='error';c.el.dataset.kind=state.kind;
+   c.failedKey=key;c.el.dataset.loading='false';c.el.dataset.state='error';c.el.dataset.kind=state.kind;
    c.ph.hidden=false;c.img.hidden=true;c.ph.textContent='图像加载失败（可能缺失、损坏或链接无效）';
    setText(c.caption,'图像加载失败');
   };
@@ -179,6 +194,7 @@
    const url='/rounds/'+encodeURIComponent(state.run)+'/previews/'+side+'/'+kind+'.png'+(pv.sha256?'?pv='+encodeURIComponent(pv.sha256):'');
    const key='legacy|'+state.run+'|'+side+'|'+kind+'|'+url;
    if(c.committedKey===key&&!c.img.hidden){c.el.dataset.state='legacy';updateSideStatusLabel(i);return;}
+   if(c.pendingKey===key)return;
    startImagePre(i,key,url,'legacy',null);
    return;
   }
@@ -192,14 +208,10 @@
    setPlaceholder(i,'replay','waiting','等待出图（该图种首帧尚未产出）','等待出图');
    updateSideStatusLabel(i);return;
   }
-  const after=sm.submitMs!==null&&state.cursorMs>=sm.submitMs;
   const key='replay|'+kind+'|'+entry.frame+'|'+entry.sha256;
-  if(c.committedKey===key&&!c.img.hidden){
-   c.el.dataset.state=after?'submitted':'ready';c.el.dataset.kind=kind;c.el.dataset.loading='false';
-   setText(c.caption,'第 '+entry.frame+' 帧 · '+(entry.t_ms/1000).toFixed(3)+' s'+(after?' · 定格末帧':''));
-   setText(c.kindText,KIND_LABEL[kind]||kind);
-   updateSideStatusLabel(i);return;
-  }
+  if(c.committedKey===key&&!c.img.hidden){commitReplayFrame(i,sm,entry,key,null);return;}
+  if(c.pendingKey===key){updateSideStatusLabel(i);return;}
+  if(c.failedKey===key&&c.el.dataset.state==='error'){updateSideStatusLabel(i);return;}
   startImagePre(i,key,frameUrl(state.run,side,entry.frame),'replay',entry.frame);
  }
 
@@ -273,16 +285,18 @@
   rafId=requestAnimationFrame(step);
  }
 
- function seekTo(ms){
+ function seekTo(ms,manual){
+  if(manual)cards.forEach(c=>{c.failedKey='';});
   const v=Number(ms);
   if(!Number.isFinite(v))return;
   state.cursorMs=Math.max(0,Math.min(state.durationMs,v));
   updateTimeUI();refreshSides();
  }
 
- function jumpToMs(ms){pause();seekTo(ms);}
+ function jumpToMs(ms){pause();seekTo(ms,true);}
 
  function setKind(kind){
+  cards.forEach(c=>{c.failedKey='';});
   kind=kind==='pcb'?'pcb':'sch';
   state.kind=kind;
   document.querySelectorAll('#replayKindSwitch button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.kind===kind)));
@@ -519,8 +533,8 @@
    const v=Number(e.target.value);if(v>0&&Number.isFinite(v))state.speed=v;
   });
   const slider=$('#replaySeek');
-  slider.addEventListener('input',()=>{pause();seekTo(Number(slider.value));});
-  slider.addEventListener('change',()=>{pause();seekTo(Number(slider.value));});
+  slider.addEventListener('input',()=>{pause();seekTo(Number(slider.value),true);});
+  slider.addEventListener('change',()=>{pause();seekTo(Number(slider.value),true);});
   $('#replayKindSwitch').addEventListener('click',e=>{
    const b=e.target.closest('button[data-kind]');if(b)setKind(b.dataset.kind);
   });

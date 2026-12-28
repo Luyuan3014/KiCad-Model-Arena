@@ -56,7 +56,9 @@ def write_previews(folder, side):
 
 
 def make_round(runs, rid, frames=None, events=None, seconds=(60, 60), title=None, lane_events=None):
+    assert Path(arena.RUNS).resolve() != (ROOT / 'Runs').resolve(), 'tests must never write official repo Runs'
     folder = runs / rid
+    assert folder.resolve().is_relative_to(Path(arena.RUNS).resolve())
     folder.mkdir(parents=True)
     t = tasks.public_task(tasks.get_task('led-chaser'))
     if title is not None:
@@ -294,15 +296,31 @@ def main():
                         seek_slider(page, 24999)
                         expect_card(page, 'A', state='waiting')
 
-                        # 5) Submit earlier than final close frame -> terminal frame still visible.
+                        # 5) Hard rule t_ms <= cursor even after submit; terminal frame only from its own timestamp.
                         page.goto(f'{base_url}/rounds/{R_SUBMIT}/replay', wait_until='domcontentloaded')
                         expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
                         page.locator('#replayKindSwitch button[data-kind="pcb"]').click()
                         seek_slider(page, 15000)
-                        expect_card(page, 'A', frame='1', t_ms='8000')
+                        expect_card(page, 'A', frame='1', t_ms='8000', state='ready')
+                        expect(page.locator(card('A'))).to_have_attribute('data-terminal', 'false')
                         seek_slider(page, 20000)
+                        expect_card(page, 'A', frame='1', t_ms='8000', state='submitted')
+                        expect(page.locator(card('A'))).to_have_attribute('data-terminal', 'false')
+                        assert '定格末帧' not in page.locator(card('A') + ' .replay-frame-label').text_content()
+                        seek_slider(page, 20500)
                         expect_card(page, 'A', frame='2', t_ms='20500', state='submitted')
+                        expect(page.locator(card('A'))).to_have_attribute('data-terminal', 'true')
                         assert page.locator(card('A') + ' img.replay-frame-img').is_visible()
+                        seek_slider(page, 25000)
+                        expect_card(page, 'A', frame='2', t_ms='20500', state='submitted')
+                        # Pure selector never returns future frames regardless of submitMs.
+                        pure_ok = page.evaluate('''() => {
+                          const list = [{frame:1,t_ms:8000},{frame:2,t_ms:20500}];
+                          return ReplayCore.selectFrame(list,20000,20000).frame === 1 &&
+                                 ReplayCore.selectFrame(list,20500,20000).frame === 2 &&
+                                 ReplayCore.selectFrame(list,25000,20000).frame === 2;
+                        }''')
+                        assert pure_ok, 'pure selectFrame must enforce t_ms <= cursor'
 
                         # 6) R1 capture failure/degradation notice while preserving captured frames.
                         page.goto(f'{base_url}/rounds/{R_DEGRADE}/replay', wait_until='domcontentloaded')
@@ -454,6 +472,73 @@ def main():
                             expect(page).to_have_url(base_url + target_href)
                             expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
                         page.unroute('**/replay/*/frames/*')
+
+                        # 9d) Pending same-frame loads are not restarted on repeated refreshes during playback/scrub.
+                        page.goto(f'{base_url}/rounds/{R_MAIN}/replay', wait_until='domcontentloaded')
+                        expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                        page.locator('#replayKindSwitch button[data-kind="pcb"]').click()
+                        seek_slider(page, 10000)
+                        expect_card(page, 'A', frame='1', t_ms='10000')
+                        held_slow, a3_hits = [], []
+                        target_a3 = f'{base_url}/rounds/{R_MAIN}/replay/A/frames/3.png'
+
+                        def slow_handler(route):
+                            resp = route.fetch()
+                            clean_url = route.request.url.split('?')[0]
+                            if clean_url == target_a3:
+                                a3_hits.append(clean_url)
+                                held_slow.append((route, resp))
+                            else:
+                                route.fulfill(response=resp)
+
+                        page.route('**/replay/*/frames/*', slow_handler)
+                        seek_slider(page, 30000)
+                        for _ in range(80):
+                            if a3_hits:
+                                break
+                            page.wait_for_timeout(25)
+                        assert len(a3_hits) == 1, a3_hits
+                        # Many refreshes while same frame response is still pending must not rebuild preloader.
+                        page.evaluate("""() => {
+                          for (let ms = 30000; ms < 32000; ms += 61) ReplayView.seek(ms);
+                        }""")
+                        page.evaluate('ReplayView.play()')
+                        page.wait_for_timeout(350)
+                        page.evaluate('ReplayView.pause()')
+                        page.wait_for_timeout(200)
+                        for route, resp in held_slow:
+                            try:
+                                route.fulfill(response=resp)
+                            except Exception:
+                                pass
+                        held_slow.clear()
+                        assert len(a3_hits) == 1, ('pending frame re-requested on refreshes', len(a3_hits))
+                        expect_card(page, 'A', frame='3', t_ms='30000')
+                        assert '/A/frames/3.png' in page.locator(card('A') + ' img.replay-frame-img').get_attribute('src')
+                        page.unroute('**/replay/*/frames/*')
+
+                        # 9e) 390px mobile viewport never overflows horizontally (boot, seek, kind, round switch).
+                        mobile = browser.new_page(viewport={'width': 390, 'height': 844})
+                        mobile.set_default_timeout(10000)
+                        mobile.goto(f'{base_url}/rounds/{R_SUBMIT}/replay', wait_until='domcontentloaded')
+                        expect(mobile.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                        mobile.evaluate("ReplayView.setKind('pcb')")
+                        seek_slider(mobile, 20000)
+                        expect_card(mobile, 'A', frame='1', t_ms='8000', state='submitted')
+                        seek_slider(mobile, 20500)
+                        expect_card(mobile, 'A', frame='2', t_ms='20500', state='submitted')
+                        mobile.evaluate(f"ReplayView.switchRound('{R_MAIN}')")
+                        expect(mobile.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                        seek_slider(mobile, 25000)
+                        expect_card(mobile, 'A', state='ready')
+                        for url_suffix in (f'/rounds/{R_OLD}/replay',):
+                            assert mobile.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), (
+                                'mobile overflow on', 'main', mobile.evaluate('document.documentElement.scrollWidth'))
+                        mobile.goto(f'{base_url}/rounds/{R_OLD}/replay', wait_until='domcontentloaded')
+                        expect(mobile.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                        assert mobile.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), (
+                            'mobile overflow on legacy', mobile.evaluate('document.documentElement.scrollWidth'))
+                        mobile.close()
 
                         # 10) Playback pause/play and speed changes using deterministic fake clock.
                         ctx = browser.new_context(viewport={'width': 1440, 'height': 950})

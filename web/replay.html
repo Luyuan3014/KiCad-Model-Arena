@@ -35,7 +35,7 @@
 
   <section class="round-section replay-timeline-section" id="replayTimelineSection" aria-labelledby="replayTimelineTitle">
     <div class="round-section-head">
-      <div><h2 id="replayTimelineTitle">同步时间轴</h2><p id="replayTimelineNote">共享游标按图种取各侧时间不晚于游标的最后一帧；首帧前显示等待，交卷后停在末帧。拖动进度条暂停并定位，点击事件或里程碑跳转。</p></div>
+      <div><h2 id="replayTimelineTitle">同步时间轴</h2><p id="replayTimelineNote">共享游标按图种只取时间不晚于游标的帧（同毫秒取大帧号）；首帧前等待；交卷时刻起标为已交卷，到达末帧时间点后才定格终帧。拖动进度条暂停并定位，点击事件或里程碑跳转。</p></div>
       <div id="replayKindSwitch" class="round-seg" role="group" aria-label="回放图纸类型">
         <button type="button" data-kind="sch" aria-pressed="true">原理图</button>
         <button type="button" data-kind="pcb" aria-pressed="false">PCB</button>
