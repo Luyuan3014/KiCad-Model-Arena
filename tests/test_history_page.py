@@ -99,6 +99,15 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             def api_json(path):
                 return json.loads(urllib.request.urlopen(base_url+path, timeout=10).read().decode('utf-8'))
 
+            def api_post(path, body, auth=True):
+                conn = HTTPConnection(server.address, timeout=10)
+                headers = {'Origin': 'http://'+server.address, 'Content-Type': 'application/json; charset=utf-8'}
+                if auth: headers['X-Arena'] = '1'
+                conn.request('POST', path, json.dumps(body, ensure_ascii=False).encode('utf-8'), headers)
+                res = conn.getresponse(); raw = res.read(); status = res.status
+                conn.close()
+                return status, raw
+
             with sync_playwright() as pw:
                 browser = pw.chromium.launch(headless=True)
                 try:
@@ -200,6 +209,19 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#histModeFilter')).to_have_count(0)
                     assert 'boards' not in hist and 'modes' not in hist and all('mode' not in s for s in hist['stats'])
 
+                    # Keyword query narrows rounds, leaderboard and totals, with a clean reset.
+                    page.locator('#histSearch').fill('单灯')
+                    expect(page.locator('#historyTable tbody tr')).to_have_count(2)
+                    assert page.locator('#statsTable tbody tr').count() == sum(1 for s in hist['stats'] if '单灯' in s['task_title'])
+                    assert '筛选后显示 2 / 6 轮' in page.locator('#histFoot').text_content()
+                    page.locator('#histSearch').fill('不存在的关键词')
+                    expect(page.locator('#historyTable tbody tr')).to_have_count(1)
+                    assert '当前筛选条件下暂无历史轮次。' in page.locator('#historyTable').text_content()
+                    assert '当前筛选条件下暂无榜单记录。' in page.locator('#statsTable').text_content()
+                    page.locator('#histResetFilter').click()
+                    expect(page.locator('#historyTable tbody tr')).to_have_count(6)
+                    assert page.locator('#histSearch').input_value() == ''
+
                     # Price modal persists to pricing.json, refreshes costs and works from keyboard.
                     page.locator('#priceOpenBtn').click()
                     expect(page.locator('#priceModal')).to_be_visible()
@@ -250,11 +272,48 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page).to_have_url(base_url+'/history-records')
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
 
+                    # Deletion is confirmed, removes the full round directory and clears its history row.
+                    extra_id = '20261226-235959-999999'
+                    extra_dir = runs/extra_id
+                    extra_dir.mkdir()
+                    (extra_dir/'results.json').write_bytes((runs/specs[0][0]/'results.json').read_bytes())
+                    (extra_dir/'自动评审.md').write_text('待删除轮次\n', encoding='utf-8')
+                    page.locator('#histRefresh').click()
+                    expect(page.locator('#historyTable tbody tr')).to_have_count(7)
+                    assert api_post('/history/delete', {'run': extra_id}, auth=False)[0] == 403
+                    assert api_post('/history/delete', {'run': '../' + extra_id})[0] == 400
+                    assert api_post('/history/delete', {'run': '20261226-000000-000000'})[0] == 404
+                    with patch.object(arena, 'busy', True), patch.object(arena, 'run_dir', extra_dir):
+                        assert api_post('/history/delete', {'run': extra_id})[0] == 409
+                    assert extra_dir.is_dir()
+                    page.locator('#histSearch').fill(extra_id)
+                    delete_btn = page.locator(f'button[data-delete-run="{extra_id}"]')
+                    expect(delete_btn).to_have_count(1)
+                    page.once('dialog', lambda d: d.dismiss())
+                    delete_btn.click()
+                    page.wait_for_timeout(120)
+                    assert extra_dir.is_dir() and delete_btn.count() == 1
+                    page.once('dialog', lambda d: d.accept())
+                    delete_btn.click()
+                    expect(delete_btn).to_have_count(0, timeout=6000)
+                    expect(page.locator('#historyError')).to_be_hidden()
+                    assert not extra_dir.exists()
+                    page.locator('#histResetFilter').click()
+                    expect(page.locator('#historyTable tbody tr')).to_have_count(6)
+                    assert all(r['run'] != extra_id for r in api_json('/history')['rounds'])
+                    idle_id = '20261226-235958-999998'
+                    idle_dir = runs/idle_id
+                    idle_dir.mkdir()
+                    (idle_dir/'results.json').write_bytes((runs/specs[0][0]/'results.json').read_bytes())
+                    with patch.object(arena, 'run_dir', idle_dir), patch.object(arena, 'lanes', [{'model': mA}]):
+                        assert api_post('/history/delete', {'run': idle_id})[0] == 200
+                        assert not idle_dir.exists() and arena.run_dir is None and arena.lanes == []
+
                     # Narrow screen: document never overflows; tables scroll internally; modal fits.
                     page.set_viewport_size({'width': 390, 'height': 844})
                     page.wait_for_timeout(150)
                     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
-                    for sel in ('#histTaskFilter', '#histDiffFilter'):
+                    for sel in ('#histSearch', '#histTaskFilter', '#histDiffFilter'):
                         b = page.locator(sel).bounding_box()
                         assert b['x'] >= 0 and b['x'] + b['width'] <= 391, (sel, b)
                     wrap = page.locator('#historyTable').evaluate('el => { const w=el.parentElement, s=getComputedStyle(w); return {sw:w.scrollWidth,cw:w.clientWidth,ox:s.overflowX}; }')

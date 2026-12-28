@@ -19,6 +19,7 @@
   <section class="panel history-controls" aria-label="战绩筛选与汇总">
     <details class="rules"><summary>胜负判定与统计口径说明</summary><p class="hist-note">胜负统一由后端判定（outcome_version=2）：双方正常交卷且复核完整后，依次排除未交卷、复核不完整/版本不一致、同模型同档位镜像；双方均未通过只显示分项领先者，不计胜负；仅一方通过则通过方胜，双方均通过再比总分（同分平局）。胜率分母为正常交卷且复核完整的正-负-平之和，通过率分母为正常交卷且复核完整的席位（含双失败与镜像）；榜单按赛题版本、评分版本、模型和档位独立分榜分组，按通过率、通过作品中位分、用时中位数排序。成本按当前单价实时折算，非代理账单。</p></details>
     <div class="hist-filters" role="group" aria-label="战绩筛选">
+      <label>查询 <input id="histSearch" type="search" placeholder="轮次、赛题、模型或状态" aria-label="搜索历史战绩" autocomplete="off"></label>
       <label>赛题 <select id="histTaskFilter" aria-label="按题筛选"></select></label>
       <label>难度 <select id="histDiffFilter" aria-label="按难度筛选"></select></label>
       <button id="histResetFilter" class="mini" type="button">重置筛选</button>
@@ -38,7 +39,7 @@
   </section>
 
   <section class="panel" id="recordsPanel" aria-labelledby="roundsHeading" hidden>
-    <div class="panel-head"><div><h2 id="roundsHeading">历史轮次</h2><span class="board-head-note">每轮可打开只读复盘、工程文件或自动/人工评审记录。</span></div></div>
+    <div class="panel-head"><div><h2 id="roundsHeading">历史轮次</h2><span class="board-head-note">可搜索轮次、赛题、模型或状态；删除会移除该轮全部工程、回放与评审文件且不可恢复。</span></div></div>
     <div class="table-wrap history-table-wrap"><table class="data" id="historyTable"></table></div>
     <p class="hist-note" id="histFoot" role="status">正在加载战绩…</p>
   </section>

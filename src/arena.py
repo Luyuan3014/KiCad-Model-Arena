@@ -2669,6 +2669,27 @@ def build_history():
         return data
 
 
+def delete_history_round(name):
+    if not isinstance(name,str) or not re.fullmatch(RUN_ID,name):
+        raise RoundReviewError('轮次编号无效',400)
+    folder=round_folder(name)
+    if not folder or folder.is_symlink():
+        raise RoundReviewError('历史轮次不存在',404)
+    target=str(folder.resolve())
+    try:
+        shutil.rmtree(folder)
+    except OSError:
+        raise RoundReviewError('删除失败：文件可能正被占用，请稍后重试',500) from None
+    with history_cache_lock:
+        history_cache['key']=None
+        history_cache['data']=None
+    score_cache.clear()
+    with _REPLAY_LOCK:
+        _REPLAY_ROUNDS.pop(target,None)
+        _REPLAY_ROUNDS.pop(str(folder),None)
+    return target
+
+
 def summarize_attempt_cost(items,passes,currency):
     items=list(items or [])
     attempts=len(items)
@@ -3286,6 +3307,34 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError,TypeError) as e:return self.reply('单价设置无效：'+str(e),code=400)
                 except OSError:return self.reply('保存单价文件失败',code=500)
                 return self.reply(json.dumps(saved_pricing,ensure_ascii=False),'application/json')
+            elif self.path=='/history/delete':
+                try:
+                    size=int(self.headers.get('Content-Length','0'))
+                    if not 0<size<=256:raise ValueError
+                    body=json.loads(self.rfile.read(size))
+                    if not isinstance(body,dict) or set(body)!={'run'} or not isinstance(body.get('run'),str):raise ValueError
+                except (ValueError,TypeError):return self.reply('删除参数无效',code=400)
+                name=body['run']
+                try:
+                    if not re.fullmatch(RUN_ID,name):return self.reply('轮次编号无效',code=400)
+                    folder=round_folder(name)
+                    if not folder or folder.is_symlink():return self.reply('历史轮次不存在',code=404)
+                    target=str(folder.resolve())
+                    with publish_lock:
+                        if busy and run_dir is not None:
+                            try:same=run_dir.resolve()==Path(target)
+                            except OSError:same=False
+                            if same:return self.reply('比赛进行中，不能删除当前轮次',code=409)
+                        delete_history_round(name)
+                        if run_dir is not None:
+                            try:same=run_dir.resolve()==Path(target)
+                            except OSError:same=False
+                            if same:
+                                run_dir=None;lanes=[];round_ctx=None;series_plan=None;series_state=None
+                                series_stop_reason=None;start_time=None;budget_state=None
+                except RoundReviewError as e:return self.reply(e.message,code=e.code)
+                except OSError:return self.reply('删除失败，请稍后重试',code=500)
+                return self.reply('OK')
             elif self.path=='/stop' and busy:stop.set()
             elif self.path=='/open' or self.path.startswith('/open/'):
                 folder=run_dir if self.path=='/open' else round_folder(self.path[6:])

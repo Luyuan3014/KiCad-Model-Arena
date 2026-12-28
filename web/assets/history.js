@@ -1,4 +1,4 @@
-const {$,esc,minsec,fmtTok,pct,costHtml,costAtStartHtml}=window.Platform;
+const {$,esc,minsec,fmtTok,pct,costHtml,costAtStartHtml,post}=window.Platform;
 let data=null,state=null,tasksList=[];
 const IS_RECORDS=location.pathname.replace(/\/+$/,'')==='/history-records';
 const levelNum=t=>{const m=/^L(\d+)/.exec(t.level||'');return m?Number(m[1]):999;};
@@ -14,6 +14,14 @@ const gatePill=(s,passText='硬门槛过')=>{
  const txt=!auditDone(s)?gateLabel(s):(s.passed?passText:'未过硬门槛');
  return '<span class="pill '+cls+'">'+txt+'</span>';
 };
+const runLabel=id=>typeof id==='string'&&id.length>=15?id.slice(0,4)+'-'+id.slice(4,6)+'-'+id.slice(6,8)+' '+id.slice(9,11)+':'+id.slice(11,13)+':'+id.slice(13,15):String(id??'');
+function historySearchText(r){
+ const models=state?.models||{},parts=[r.run,runLabel(r.run),r.task_title,r.task_id,r.note];
+ const addLane=v=>{if(!v||typeof v!=='object')return;parts.push(v.model,models[v.model]?.name,v.effort,v.status);};
+ if(Array.isArray(r.lanes))r.lanes.forEach(addLane);
+ if(typeof r.model==='string')parts.push(r.model,models[r.model]?.name,r.effort,r.name);
+ return parts.filter(v=>typeof v==='string'&&v).join(' ').toLowerCase();
+}
 
 function syncHistoryView(){
  document.body.dataset.page=IS_RECORDS?'history-records':'leaderboard';
@@ -91,9 +99,11 @@ function costTotalsCardHtml(T,cur){
 function renderHistory(){
  if(!data)return;
  syncHistoryFilters();
- const tf=$('#histTaskFilter').value,df=$('#histDiffFilter').value;
- const srows=data.stats.filter(s=>(!tf||String(s.task_id)===tf)&&(!df||String(s.task_difficulty||'')===df));
- const rrows=data.rounds.filter(r=>(!tf||String(r.task_id)===tf)&&(!df||String(r.task_difficulty||'')===df));
+ const tf=$('#histTaskFilter').value,df=$('#histDiffFilter').value,sq=$('#histSearch').value.trim().toLowerCase();
+ const needles=sq?sq.split(/\s+/):[];
+ const matches=x=>needles.every(n=>historySearchText(x).includes(n));
+ const srows=data.stats.filter(s=>(!tf||String(s.task_id)===tf)&&(!df||String(s.task_difficulty||'')===df)&&matches(s));
+ const rrows=data.rounds.filter(r=>(!tf||String(r.task_id)===tf)&&(!df||String(r.task_difficulty||'')===df)&&matches(r));
  const cur=data.pricing?.currency||'¥',T=filteredTotals(rrows);
  const inPct=T.input?T.cached/T.input:0,outPct=(T.input+T.output)?T.output/(T.input+T.output):0;
  $('#histTotals').innerHTML=
@@ -117,17 +127,17 @@ function renderHistory(){
     '<td>'+(s.avg_total===null?'—':fmtTok(s.avg_total))+'</td>'+
      '<td>'+(s.total_cost===null?(s.unpriced_lanes?'<button type="button" class="linkbtn price-open">未设单价</button>':'—'):esc(cur)+s.total_cost.toFixed(4))+'</td>'+costPerPassCell(s)+
      '<td class="mono">'+(s.tool_failures??'—')+'</td><td class="mono">'+(s.truncated_evidence??'—')+'</td></tr>';
-  }).join(''):'<tr><td colspan="13" class="muted" style="padding:16px">'+(tf||df?'当前筛选条件下暂无榜单记录。':'暂无已保存的比赛记录，开赛交卷后自动生成战绩。')+'</td></tr>')+'</tbody>';
+  }).join(''):'<tr><td colspan="13" class="muted" style="padding:16px">'+(tf||df||needles.length?'当前筛选条件下暂无榜单记录。':'暂无已保存的比赛记录，开赛交卷后自动生成战绩。')+'</td></tr>')+'</tbody>';
  const lcell=(v,side)=>{
   const nm=state?.models?.[v.model]?.name||v.model,g=v.groups||{};
   const archive=archiveOnly(v);
   const bars=archive?'':Object.entries(g).map(([k,p])=>'<span class="'+(p[0]>=p[1]?'f':(p[0]>0?'p':'z'))+'" style="flex:'+p[1]+'" title="'+esc(k)+' '+(p[0]===null?'—':p[0])+'/'+p[1]+'"></span>').join('');
   return '<td class="wrap" style="min-width:170px" title="'+esc(archive?(v.archive_reason||'历史档案（不计分）'):groupText(g))+'"><div class="score-mini"><b>'+(hasScore(v)?v.score:'—')+'</b><span class="muted" style="font-size:11px">/100</span> '+gatePill(v,'硬门槛过')+(v.status!=='已交卷'?' <span class="pill mut">'+esc(v.status)+'</span>':'')+'</div><div class="score-mini-bar">'+bars+'</div><div class="muted" style="font-size:11px;margin-top:3px">'+esc(nm)+' · '+esc(v.effort)+'</div></td>';
  };
- $('#historyTable').innerHTML='<thead><tr><th>轮次</th><th>赛题</th><th>A 组</th><th>B 组</th><th>结果</th><th>总 Token</th><th title="按当前单价重算">估算成本</th><th title="按本轮开赛单价快照估算，缺快照旧轮只给现价">当时估算</th><th>用时</th><th>文件</th></tr></thead><tbody>'+
+ $('#historyTable').innerHTML='<thead><tr><th>轮次</th><th>赛题</th><th>A 组</th><th>B 组</th><th>结果</th><th>总 Token</th><th title="按当前单价重算">估算成本</th><th title="按本轮开赛单价快照估算，缺快照旧轮只给现价">当时估算</th><th>用时</th><th>操作</th></tr></thead><tbody>'+
   (rrows.length?rrows.map(r=>{
    const id=r.run,a=r.lanes[0],b=r.lanes[1];
-   const label=id.length>=15?id.slice(0,4)+'-'+id.slice(4,6)+'-'+id.slice(6,8)+' '+id.slice(9,11)+':'+id.slice(11,13)+':'+id.slice(13,15):id;
+   const label=runLabel(id);
    const wtxt=r.winner==='A'?'A 胜':r.winner==='B'?'B 胜':r.winner==='tie'?'平局':'—';
    const ttip=t=>t?('输入 '+t.input.toLocaleString()+' / 输出 '+t.output.toLocaleString()):'无 Token 上报';
     return '<tr data-score-version="'+esc(a.score_version??'')+'"><td title="'+esc(id)+'" class="mono" style="font-size:11.5px">'+esc(label)+'<br><small class="muted">'+esc(r.series&&r.series.total>1?'第'+r.series.index+'/'+r.series.total+'轮':'单轮')+'</small></td>'+taskCell(r.task_title,r.task_id,r.task_version,r.task_difficulty,r.task_level,a.score_version)+lcell(a,'A')+lcell(b,'B')+
@@ -136,9 +146,9 @@ function renderHistory(){
     '<td><div>A '+costHtml(a.cost,a.tokens,cur)+(a.cost!==null&&a.cost!==undefined&&!a.cost_complete?'<small class="muted" title="'+esc(a.cost_reason||'')+'">(不全)</small>':'')+'</div><div>B '+costHtml(b.cost,b.tokens,cur)+(b.cost!==null&&b.cost!==undefined&&!b.cost_complete?'<small class="muted" title="'+esc(b.cost_reason||'')+'">(不全)</small>':'')+'</div></td>'+
     '<td><div>A '+costAtStartHtml(a)+'</div><div>B '+costAtStartHtml(b)+'</div></td>'+
     '<td class="mono" style="font-size:11.5px">'+minsec(a.seconds)+' / '+minsec(b.seconds)+'</td>'+
-    '<td style="white-space:nowrap"><a class="tbl-link" title="只读复盘本轮" href="/rounds/'+esc(id)+'">复盘</a><a class="tbl-link" title="双侧同步回放" href="/rounds/'+esc(id)+'/replay">回放</a><a class="tbl-link" href="/files/'+esc(id)+'/" target="_blank" rel="noopener">文件</a><a class="tbl-link" title="自动规则评分报告" href="/files/'+esc(id)+'/'+encodeURIComponent('自动评审.md')+'" target="_blank" rel="noopener">自动</a>'+(r.manual?'<a class="tbl-link" title="人工评审记录" href="/files/'+esc(id)+'/'+encodeURIComponent('赛后评审.md')+'" target="_blank" rel="noopener">人工</a>':'')+'</td></tr>';
-  }).join(''):'<tr><td colspan="10" class="muted" style="padding:16px">'+(tf||df?'当前筛选条件下暂无历史轮次。':'暂无历史轮次。运行一轮后 results.json 与赛后评审.md 会保存在 Runs 下。')+'</td></tr>')+'</tbody>';
- const filtered=!!(tf||df);
+    '<td><div class="hist-actions"><a class="tbl-link" title="只读复盘本轮" href="/rounds/'+esc(id)+'">复盘</a><a class="tbl-link" title="双侧同步回放" href="/rounds/'+esc(id)+'/replay">回放</a><a class="tbl-link" href="/files/'+esc(id)+'/" target="_blank" rel="noopener">文件</a><a class="tbl-link" title="自动规则评分报告" href="/files/'+esc(id)+'/'+encodeURIComponent('自动评审.md')+'" target="_blank" rel="noopener">自动</a>'+(r.manual?'<a class="tbl-link" title="人工评审记录" href="/files/'+esc(id)+'/'+encodeURIComponent('赛后评审.md')+'" target="_blank" rel="noopener">人工</a>':'')+'<button type="button" class="tbl-link tbl-danger" data-delete-run="'+esc(id)+'" title="删除该轮全部历史文件，不可恢复">删除</button></div></td></tr>';
+  }).join(''):'<tr><td colspan="10" class="muted" style="padding:16px">'+(tf||df||needles.length?'当前筛选条件下暂无历史轮次。':'暂无历史轮次。运行一轮后 results.json 与赛后评审.md 会保存在 Runs 下。')+'</td></tr>')+'</tbody>';
+ const filtered=!!(tf||df||needles.length);
  $('#histFoot').textContent=(filtered?('筛选后显示 '+rrows.length+' / '+data.rounds.length+' 轮、榜单 '+srows.length+' / '+data.stats.length+' 组，上方汇总已按同一筛选范围重算。'):('共收录 '+rrows.length+' 轮结果（新→旧）。'))+'「复盘」打开只读历史详情；「自动」查看逐项自动评分，「人工」（如有）查看人工评审记录。';
  $('#histFootLeaderboard').textContent=filtered?('筛选后显示 '+srows.length+' / '+data.stats.length+' 个同口径榜单分组；汇总已按同一筛选范围重算。'):('共收录 '+srows.length+' 个同口径榜单分组；按通过率、通过作品中位分与用时中位数排序，不以总分替代硬门槛。');
 }
@@ -168,10 +178,26 @@ async function refresh(){
   if(seq===refreshSeq){btn.disabled=false;main.setAttribute('aria-busy','false');}
  }
 }
+async function deleteRound(id,btn){
+ if(!confirm('确认删除历史轮次 '+runLabel(id)+'？\n将同时删除该轮工程、回放、评审报告等全部文件，且不可恢复。'))return;
+ if(btn)btn.disabled=true;
+ try{
+  const r=await post('/history/delete',{run:id});
+  if(!r.ok)throw Error((await r.text())||('HTTP '+r.status));
+  $('#historyError').hidden=true;
+  await refresh();
+ }catch(e){
+  $('#historyError').hidden=false;
+  $('#historyError').textContent='删除失败：'+(e?.message||'网络异常');
+  if(btn&&btn.isConnected)btn.disabled=false;
+ }
+}
 $('#histRefresh').onclick=refresh;
 $('#histTaskFilter').onchange=renderHistory;
 $('#histDiffFilter').onchange=renderHistory;
-$('#histResetFilter').onclick=()=>{$('#histTaskFilter').value='';$('#histDiffFilter').value='';renderHistory();};
+$('#histSearch').addEventListener('input',renderHistory);
+$('#histResetFilter').onclick=()=>{$('#histSearch').value='';$('#histTaskFilter').value='';$('#histDiffFilter').value='';renderHistory();};
+$('#historyTable').addEventListener('click',e=>{const btn=e.target.closest('button[data-delete-run]');if(btn)deleteRound(btn.dataset.deleteRun,btn);});
 window.addEventListener('platform:pricing-saved',refresh);
 syncHistoryView();
 refresh();

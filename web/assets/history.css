@@ -4,6 +4,8 @@
 .hist-filters{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:10px 0 12px}
 .hist-filters label{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:7px}
 .hist-filters select{flex:none;width:auto;min-width:150px}
+.hist-filters input[type="search"]{background:#151C26;color:var(--ink);border:1px solid var(--line2);border-radius:6px;padding:5px 9px;height:34px;font-size:12.5px;min-width:260px;outline:none}
+.hist-filters input[type="search"]:focus{border-color:rgba(52,211,153,.65);box-shadow:0 0 0 2px rgba(52,211,153,.12)}
 .totals{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:8px 0 14px;min-height:88px}
 .totals>div{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:11px 13px;position:relative;overflow:hidden}
 .totals span{font-size:11px}
@@ -25,6 +27,9 @@
 .note-ellipsis{display:block;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--muted);margin-top:2px}
 .tbl-link{display:inline-flex;padding:3px 7px;font-size:11.5px;border:1px solid var(--line);border-radius:5px;margin:1px 4px 1px 0;color:#B8C6D8;text-decoration:none;background:var(--panel2)}
 .tbl-link:hover{border-color:var(--line2);background:var(--raise)}
+.tbl-danger{color:var(--bad);border-color:rgba(248,113,113,.25);cursor:pointer}
+.tbl-danger:hover{background:rgba(248,113,113,.1);border-color:rgba(248,113,113,.55);color:#FCA5A5}
+.hist-actions{display:flex;flex-wrap:wrap;align-items:center;max-width:250px}
 #histFoot{font-size:11.5px;margin:10px 0 0}
 .mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
 
@@ -58,6 +63,7 @@
  .hist-filters{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
  .hist-filters label{justify-content:space-between;min-width:0}
  .hist-filters select{min-width:0;flex:1;max-width:230px}
+ .hist-filters input[type="search"]{min-width:0;flex:1;max-width:230px}
  #histResetFilter{justify-self:start}
  .totals{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
  .totals{min-height:160px}
