@@ -2790,13 +2790,39 @@ def _build_history_uncached():
                 if outcome['winner']==('A' if i==0 else 'B'):st['wins']+=1
                 elif outcome['winner']=='tie':st['draws']+=1
                 else:st['losses']+=1
+    def clean_attempt_num(v):
+        if isinstance(v,bool) or not isinstance(v,(int,float)):return None
+        try:return v if math.isfinite(v) else None
+        except OverflowError:return None
+    attempts=[]
+    for r in rounds:
+        for side,v in zip('AB',r['lanes']):
+            if r.get('archive_only') or v.get('archive_only'):continue
+            if v.get('score_version')!=SCORE_VERSION or v.get('score_counted') is not True:continue
+            model=v.get('model')
+            attempts.append(dict(run=r['run'],side=side,model=model,effort=v.get('effort'),
+                name=OPTIONS.get(model,{}).get('name') or model,
+                task_id=v.get('task_id'),task_version=v.get('task_version'),score_version=v.get('score_version'),limit=v.get('limit'),
+                task_title=r.get('task_title'),task_difficulty=r.get('task_difficulty'),task_level=r.get('task_level'),
+                score=clean_attempt_num(v.get('score')),passed=v.get('passed') if isinstance(v.get('passed'),bool) else None,
+                seconds=clean_attempt_num(v.get('seconds')),cost=clean_attempt_num(v.get('cost'))))
+    def group_part(v):
+        if v is None:return (True,0,'')
+        if isinstance(v,(int,float)) and not isinstance(v,bool):return (False,0,v)
+        return (False,1,str(v))
+    attempts.sort(key=lambda a:a['side'])
+    attempts.sort(key=lambda a:a['run'],reverse=True)
+    attempts.sort(key=lambda a:a['seconds'] if a['seconds'] is not None and a['seconds']>0 else float('inf'))
+    attempts.sort(key=lambda a:a['score'] if a['score'] is not None else -float('inf'),reverse=True)
+    attempts.sort(key=lambda a:a['passed'] is not True)
+    attempts.sort(key=lambda a:tuple(group_part(a[k]) for k in ('task_id','task_version','score_version','limit')))
     stats=[]
     for st in agg.values():
         games=st['wins']+st['losses']+st['draws'];m=st['metered'];vl=st['valid_lanes']
         stats.append(dict(model=st['model'],effort=st['effort'],name=OPTIONS.get(st['model'],{}).get('name') or st['model'],
             task_id=st['task_id'],task_version=st['task_version'],score_version=st['score_version'],limit=st['limit'],
             task_title=st['task_title'],task_difficulty=st['task_difficulty'],task_level=st['task_level'],
-            rounds=st['rounds'],valid_lanes=vl,passes=st['passes'],wins=st['wins'],losses=st['losses'],draws=st['draws'],games=games,
+            rounds=st['rounds'],valid_lanes=vl,sufficient_sample=vl>=3,passes=st['passes'],wins=st['wins'],losses=st['losses'],draws=st['draws'],games=games,
             timeouts=st['timeouts'],timeout_rate=round(st['timeouts']/st['rounds'],4) if st['rounds'] else None,
             errors=st['errors'],error_rate=round(st['errors']/st['rounds'],4) if st['rounds'] else None,
             win_rate=round(st['wins']/games,4) if games else None,pass_rate=round(st['passes']/vl,4) if vl else None,
@@ -2819,7 +2845,7 @@ def _build_history_uncached():
         pr=s['pass_rate'] if s['pass_rate'] is not None else -1
         ms=s['median_score'] if s['median_score'] is not None else -1
         mt=-s['median_seconds'] if s['median_seconds'] is not None else -float('inf')
-        return (pr,ms,mt)
+        return (s['sufficient_sample'],pr,ms,mt)
     stats.sort(key=sort_key,reverse=True)
     totals=dict(rounds=len(rounds),archive_rounds=sum(1 for r in rounds if r.get('archive_only')),
                 input=0,cached=0,output=0,cost=None,cost_lanes=0,unpriced_lanes=0,unmetered_lanes=0)
@@ -2841,7 +2867,7 @@ def _build_history_uncached():
                 sc_cur_sums[cur]=sc_cur_sums.get(cur,0.0)+v['cost_at_start']
     totals['cost_at_start_by_currency']={k:round(v,6) for k,v in sorted(sc_cur_sums.items())}
     totals['cache_hit']=round(totals['cached']/totals['input'],4) if totals['input'] else None
-    return dict(rounds=rounds,stats=stats,totals=totals,pricing=pricing)
+    return dict(rounds=rounds,stats=stats,attempts=attempts,totals=totals,pricing=pricing)
 
 def write_report(folder,lanes):
     pricing=load_pricing();cur=pricing['currency']
