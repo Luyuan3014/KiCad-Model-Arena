@@ -17,21 +17,24 @@ eB = arena.OPTIONS[mB]['default']
 
 
 def lane(idx, score, passed=True, audit='complete', status='已交卷', groups=None, **kw):
-    gvals = [32, 9, 18, 21, 12] if idx == 0 else [26, 7, 15, 20, 12]
+    gvals = [26, 8, 14, 13, 16, 15] if idx == 0 else [20, 6, 11, 12, 15, 16]
     gs = {g: [gvals[i], mx] for i, (g, mx) in enumerate(GROUP_MAX)} if groups is None else groups
     tok_in = 120000 if idx == 0 else 150000
     d = dict(
         model=mA if idx == 0 else mB, effort=eA if idx == 0 else eB, status=status,
-        score=score, passed=passed, audit_status=audit, calls=40+idx*5, events=['pcb_save', 'erc_check'],
+        score=score, raw_score=score, passed=passed, audit_status=audit, calls=40+idx*5, events=['pcb_save', 'erc_check'],
         seconds=600 if idx == 0 else 750, sch=1700000000000, pcb=1700000000000,
         parts=20, nets=17, footprints=20, erc=idx, drc=idx*3+1, open=idx, parity=idx, warns=idx,
         groups=gs, score_detail=[dict(group=g, name='项', got=mx, max=mx, ok=True, note='离线') for g, mx in GROUP_MAX],
         tokens=dict(input=tok_in, cached=tok_in//2, output=tok_in//4, total=tok_in+tok_in//4, reasoning=5000, cache_hit=0.5),
         cost=1.2+idx*0.4, tool_failures=0, truncated_evidence=0, message='离线对比测试', limit=2700, mode='standard',
-        task_id='led-chaser', task_version=1, score_version=1,
+        task_id='led-chaser', task_version=1, score_version=2,
     )
     d.update(kw)
     return d
+
+def g6(vals):
+    return {g: [vals[i], mx] for i, (g, mx) in enumerate(GROUP_MAX)}
 
 
 def state_fixture(base_state, a, b, outcome, busy=False, run='20261226-150000-000001'):
@@ -123,15 +126,15 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#compareDataBadge')).to_have_text('数据完整')
                     expect(page.locator('#compareGateSummary')).to_contain_text('硬门槛通过')
                     assert page.locator('#compareGateSummary .gate-tag.ok').count() == 2
-                    expect(page.locator('#compareMaxGroup')).to_have_text('电路连接（+6 分）')
-                    assert page.locator('#compareGroupsTable tbody tr').count() == 5
+                    expect(page.locator('#compareMaxGroup')).to_have_text('电路功能（+6 分）')
+                    assert page.locator('#compareGroupsTable tbody tr').count() == 6
                     assert page.locator('#compareGroupsTable .max-tag').count() == 1
                     r0 = page.locator('#compareGroupsTable tbody tr').nth(0)
-                    assert r0.locator('td').nth(1).text_content() == '32 / 34'
-                    assert r0.locator('td').nth(2).text_content() == '26 / 34'
+                    assert r0.locator('td').nth(1).text_content() == '26 / 30'
+                    assert r0.locator('td').nth(2).text_content() == '20 / 30'
                     assert r0.locator('td').nth(3).text_content() == '+6'
-                    assert page.locator('#compareGroupsTable .pair-bars').count() == 5
-                    assert 'A 组 32 / 34' in page.locator('#compareGroupsTable .pair-bars').first.get_attribute('aria-label')
+                    assert page.locator('#compareGroupsTable .pair-bars').count() == 6
+                    assert 'A 组 26 / 30' in page.locator('#compareGroupsTable .pair-bars').first.get_attribute('aria-label')
                     assert page.locator('#compareGroupsTable .pair-bars i').first.evaluate('el => Number.isFinite(parseFloat(el.style.width)) && parseFloat(el.style.width) > 0')
                     labels = page.locator('#compareMetricsTable tbody tr td.group-label-cell').all_text_contents()
                     assert labels == ['ERC 错误', 'DRC 错误', '未连接', '图板差异', '交卷用时', '总 Token'], labels
@@ -147,8 +150,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#reviewCompare')).to_be_focused()
 
                     # Both failed: scores/groups still compared, never formal win.
-                    af = lane(0, 96, False, groups={'电路连接': [33, 34], '元件与封装': [10, 10], '原理图可读性': [18, 20], 'PCB': [23, 24], '验证': [12, 12]})
-                    bf = lane(1, 88, False, groups={'电路连接': [28, 34], '元件与封装': [8, 10], '原理图可读性': [16, 20], 'PCB': [24, 24], '验证': [12, 12]})
+                    af = lane(0, 96, False, groups=g6([28, 9, 14, 14, 17, 14]))
+                    bf = lane(1, 88, False, groups=g6([24, 7, 11, 13, 16, 17]))
                     of = dict(outcome_version=2, reason='both_failed', winner=None, leader='A', counted=False, mirror=False, note='双方未通过，A 组分项领先，不计正式胜负')
                     push(state_fixture(base_state, af, bf, of), {'rounds': []})
                     expect(page.locator('#compareFormalVerdict')).to_have_text('正式判定：不计正式胜负')
@@ -158,14 +161,14 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#compareDataBadge')).to_have_text('数据完整')
                     txt_both_fail = page.locator('#reviewCompare').text_content()
                     assert '正式胜方：A' not in txt_both_fail and 'A 组获胜' not in txt_both_fail
-                    assert page.locator('#compareGroupsTable tbody tr').count() == 5
+                    assert page.locator('#compareGroupsTable tbody tr').count() == 6
 
                     # Official tie and mirror non-counted outcomes still follow backend outcome only.
                     ot = dict(outcome_version=2, reason='draw', winner='tie', leader=None, counted=True, mirror=False, note='双方通过且总分相同，正式平局')
                     push(state_fixture(base_state, lane(0, 85, True), lane(1, 85, True), ot), {'rounds': []})
                     expect(page.locator('#compareFormalVerdict')).to_have_text('正式判定：双方平局')
                     expect(page.locator('#compareScoreDiff')).to_have_text('0')
-                    expect(page.locator('#compareScoreLead')).to_have_text('双方总分相同')
+                    expect(page.locator('#compareScoreLead')).to_contain_text('双方总分相同')
                     om = dict(outcome_version=2, reason='mirror', winner=None, leader=None, counted=False, mirror=True, note='镜像对照，不计正式胜负')
                     push(state_fixture(base_state, lane(0, 86, True), lane(1, 81, True), om), {'rounds': []})
                     expect(page.locator('#compareFormalVerdict')).to_have_text('正式判定：不计正式胜负')
@@ -195,8 +198,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert start_posts == [], start_posts
 
                     # Pending -> unverified -> stopped/missing fields -> poll back to complete.
-                    ap = lane(0, None, None, 'pending', '已交卷', groups={'电路连接': [20, 34], '元件与封装': [6, 10], '原理图可读性': [], '验证': [10, 12]})
-                    bp = lane(1, 88, False, 'complete', groups={'电路连接': [26, 34], '元件与封装': [7, 10], '原理图可读性': [15, 20], 'PCB': [20, 24], '验证': [12, 12]}, erc=None, tokens=None)
+                    ap = lane(0, None, None, 'pending', '已交卷', groups=g6([20, 6, 10, 11, 12, 10]))
+                    bp = lane(1, 88, False, 'complete', groups=g6([26, 7, 15, 20, 24, 12]), erc=None, tokens=None)
                     push(state_fixture(base_state, ap, bp, None), {'rounds': []})
                     expect(page.locator('#compareDataBadge')).to_have_text('数据不完整')
                     expect(page.locator('#compareScopeNote')).to_contain_text('数据不完整，仅供定位差异')
@@ -204,7 +207,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#compareFormalVerdict')).to_contain_text('暂不判胜')
                     assert page.locator('#compareGroupsTable tbody tr').nth(0).locator('td').nth(1).text_content() == '—'
                     assert page.locator('#compareGroupsTable tbody tr').nth(0).locator('td').nth(3).text_content() == '—'
-                    assert page.locator('#compareGroupsTable tbody tr').nth(0).locator('td').nth(2).text_content() == '26 / 34'
+                    assert page.locator('#compareGroupsTable tbody tr').nth(0).locator('td').nth(2).text_content() == '26 / 30'
                     expect(page.locator('#compareMaxGroup')).to_have_text('暂无成对分项数据')
                     assert page.locator('#compareGroupsTable tbody tr').nth(2).locator('td').nth(1).text_content() == '—'
                     assert page.locator('#compareGroupsTable tbody tr').nth(3).locator('td').nth(1).text_content() == '—'
@@ -220,7 +223,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#compareScoreDiff')).to_have_text('—')
 
                     # Stopped, missing max lengths, -0 score normalization.
-                    gs_a = {'电路连接': [5], '元件与封装': [4, 10, 99], '原理图可读性': [6, 20]}
+                    gs_a = {'电路功能': [5], '元件与封装': [4, 10, 99], '原理图可读性': [6, 20]}
                     as_stop = lane(0, -0.0, False, 'complete', '已停止', groups=gs_a, drc=None)
                     bs_zero = lane(1, 0.0, False, 'complete', '已交卷')
                     os_inc = dict(outcome_version=2, reason='incomplete', winner=None, leader=None, counted=False, mirror=False, note='A 组已停止，保留已有分项')
@@ -238,7 +241,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                       const st = state; // lexical global from arena.js (current stopped scenario)
                       const one = ReviewCompare.buildModel({...st, lanes: [st.lanes[0]]});
                       const zero = ReviewCompare.buildModel({...st, lanes: []});
-                      const badTuples = ReviewCompare.buildModel({...st, lanes: [{...st.lanes[0], groups: {'电路连接': null, 'PCB': 'bad'}}, st.lanes[1]]});
+                      const badTuples = ReviewCompare.buildModel({...st, lanes: [{...st.lanes[0], groups: {'电路功能': null, 'PCB 布局': 'bad'}}, st.lanes[1]]});
                       return {oneB: one.rows[0].diff, zeroDiff: zero.scoreDiffText, badDiff: badTuples.rows[0].diff, s: JSON.stringify([one, zero, badTuples])};
                     }""")
                     assert pure['oneB'] is None and pure['zeroDiff'] == '—' and pure['badDiff'] is None

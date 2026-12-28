@@ -5,11 +5,12 @@ let selectedMode='standard', selectedRounds=1;
 let preflightData=null, preflightLoading=false, preflightSeq=0, preflightTimer=null, preflightLastReady=null;
 const MODE_ORDER=['legacy','standard','full','engineer'];
 const MODE_LABELS={legacy:'传统模式',standard:'标准模式',full:'增强模式',engineer:'自主模式'};
-const GSHORT={'电路连接':'电路','元件与封装':'元件','原理图可读性':'原理图','PCB':'PCB','验证':'验证','电路功能':'功能','PCB 布局':'布局','PCB 布线':'布线','工程验证':'验证'};
-const hasScore=s=>s.score!==null&&s.score!==undefined;
-const auditDone=s=>s.audit_status==='complete';
-const gateLabel=s=>s.audit_status==='pending'?'复核未结束':'复核不完整';
-const gateText=s=>!auditDone(s)?'未确认（'+gateLabel(s)+'）':s.passed?'通过':'未通过';
+const GSHORT={'电路功能':'功能','元件与封装':'元件','原理图可读性':'原理图','PCB 布局':'布局','PCB 布线':'布线','工程验证':'验证'};
+const archiveOnly=s=>!!(s&&(s.archive_only===true||s.audit_status==='archive'));
+const hasScore=s=>!archiveOnly(s)&&s.score!==null&&s.score!==undefined;
+const auditDone=s=>!archiveOnly(s)&&s.audit_status==='complete';
+const gateLabel=s=>archiveOnly(s)?'历史档案（不计分）':(s.audit_status==='pending'?'复核未结束':'复核不完整');
+const gateText=s=>archiveOnly(s)?'历史档案（不计分）':(!auditDone(s)?'未确认（'+gateLabel(s)+'）':s.passed?'通过':'未通过');
 const levelNum=t=>{const m=/^L(\d+)/.exec(t.level||'');return m?Number(m[1]):999;};
 const sortedTasks=()=>[...tasksList].sort((a,b)=>levelNum(a)-levelNum(b)||String(a.id).localeCompare(String(b.id)));
 const taskById=id=>tasksList.find(t=>t.id===id)||null;
@@ -166,6 +167,7 @@ async function loadPreflight(manual=false){
 }
 
 function gateBadge(s,compact){
+ if(archiveOnly(s))return '<span class="gate-tag mut" title="历史档案（不计分）">'+icon('shield')+'<span>'+(compact?'历史档案':'历史档案（不计分）')+'</span></span>';
  if(!auditDone(s))return '<span class="gate-tag mut" title="'+esc(gateText(s))+'">'+icon('shield')+'<span>'+(compact?'复核中':gateLabel(s))+'</span></span>';
  return s.passed
   ?'<span class="gate-tag ok" title="硬门槛通过"><svg class="ico" style="width:14px;height:14px"><use href="#i-shield-ok"/></svg><span>'+(compact?'硬门槛过':'硬门槛通过')+'</span></span>'
@@ -187,7 +189,7 @@ for(let i=0;i<2;i++){
  card.insertAdjacentHTML('beforeend',
   '<div class="scorebar"><div class="score-num"><svg class="score-ring" viewBox="0 0 46 46" aria-hidden="true"><circle class="track" cx="23" cy="23" r="20"/><circle class="val" cx="23" cy="23" r="20"/></svg><div class="score-val-txt"><strong></strong><small>/ 100</small></div></div><div class="groups"></div><div class="gate-slot"></div><button class="score-btn push" type="button">'+icon('bars')+'明细</button></div>'
   +'<div class="tokenbar"></div>'
-  +'<details class="log"><summary><span class="log-arrow">'+icon('right')+'</span><span>工具动态</span><span class="log-count"></span><small class="push"></small><span class="last-event"></span></summary><div class="log-body"><pre></pre><p class="msg"></p></div></details>');
+  +'<details class="log"><summary><span class="log-arrow">'+icon('right')+'</span><span>工具动态</span><span class="log-count"></span><small class="push"></small><span class="last-event"></span></summary><div class="log-body"><pre tabindex="0" role="region" aria-label="工具动态，最新在上"></pre><p class="msg"></p></div></details>');
  const settingsFold='<details class="settings-fold"><summary>'+icon('sliders')+'<span class="settings-summary-label">本轮模型与档位</span><span class="fold-arrow">'+icon('chevron')+'</span></summary><div class="settings"><label><span class="model-label">参赛模型</span><select class="model"></select></label><label><span class="effort-label">思考强度</span><select class="effort"></select></label></div></details>';
  card.querySelector('.view').insertAdjacentHTML('beforebegin',settingsFold);
  $('#cards').append(card);cards.push(card);
@@ -711,6 +713,28 @@ function applyPhaseLayout(phase,run){
  }
 }
 
+function contextHtml(s,busy){
+ const c=s.context_usage,limit=s.context_window;
+ const hasLimit=Number.isSafeInteger(limit)&&limit>0;
+ const used=Number.isSafeInteger(c?.input)&&c.input>0&&Number.isSafeInteger(c.output)&&c.output>=0?c.input+c.output:null;
+ const detail=used?'最近一次响应，输入 '+c.input.toLocaleString()+'（含缓存）+ 输出 '+c.output.toLocaleString()+' Token':'暂无单次响应数据';
+ const count=used?used.toLocaleString():busy?'待上报':'未记录';
+ const size=hasLimit?' / '+limit.toLocaleString():'';
+ const ratio=used&&hasLimit?' · '+pct(used/limit):'';
+ const responses=Number.isSafeInteger(c?.responses)?'<span title="已上报 Token 的模型响应次数，与 MCP 工具调用分别统计">模型响应 <b>'+c.responses+'</b></span>':'';
+ return '<span class="context-tokens" title="'+detail+'。分母为模型目录标称窗口，非累计用量">上下文 <b>'+count+size+'</b>'+(used||hasLimit?' Token':'')+ratio+'</span>'+responses;
+}
+
+function renderToolLog(log,s,run){
+ const count=s.event_count??s.events.length;
+ const sameRound=log.dataset.run===run;
+ if(sameRound&&Number(log.dataset.count)===count)return;
+ const top=log.scrollTop,added=count-Number(log.dataset.count);
+ log.textContent=s.events.length?s.events.join('\n'):'暂无工具调用';
+ log.scrollTop=sameRound&&top>0&&added>0?top+added*parseFloat(getComputedStyle(log).lineHeight):0;
+ log.dataset.run=run;log.dataset.count=count;
+}
+
 function render(){
  if(closed)return;
  if(!state){applyPhaseLayout('setup','');renderModeControls();$('#go').disabled=!canStart();renderPickerBar(taskById(selectedTaskId),null,false,false);$('#taskBar').hidden=true;return;}
@@ -826,18 +850,18 @@ function render(){
     const r=v[1]>0?Math.max(0,Math.min(1,v[0]/v[1])):0,col=v[0]>=v[1]?'#34D399':(v[0]>0?'#FBBF24':'#F87171');
     return '<span class="seg'+(v[0]===0?' zero':'')+'" style="flex:'+v[1]+' 0 0" title="'+esc(k)+' '+v[0]+'/'+v[1]+'"><i style="width:'+(r*100).toFixed(1)+'%;background:'+col+'"></i></span>';
    }).join('')+'</div><div class="seg-lbl">'+Object.entries(s.groups||{}).map(([k,v])=>'<span style="flex:'+v[1]+' 0 0" title="'+esc(k)+' '+v[0]+'/'+v[1]+'">'+esc(GSHORT[k]||k)+'</span>').join('')+'</div>';
-  }else q('.groups').innerHTML='<span class="muted" style="font-size:11.5px">'+(s.audit_status==='failed'?gateText(s):(useRun&&s.status==='独立复核中'?'正在独立复核与评分…':'赛后自动出分（满分 100）'))+'</span>';
+  }else q('.groups').innerHTML='<span class="muted" style="font-size:11.5px">'+(archiveOnly(s)?'历史档案（不计分）':(s.audit_status==='failed'?gateText(s):(useRun&&s.status==='独立复核中'?'正在独立复核与评分…':'赛后自动出分（满分 100）')))+'</span>';
   q('.gate-slot').innerHTML=useRun?gateBadge(s,true):'';
   q('.score-btn').disabled=!s.score_detail||!s.score_detail.length;
   const t=s.tokens,cur=(state.pricing&&state.pricing.currency)||'¥';
-   const tokMain=t?'<span class="tok-uncached" title="未缓存输入 = 输入总计 '+t.input.toLocaleString()+' - 缓存 '+t.cached.toLocaleString()+'">未缓存输入 <b>'+fmtTok(t.input-t.cached)+'</b></span><span title="输出总计（已含推理，不重复计费）">输出 <b>'+fmtTok(t.output)+'</b></span><span class="tok-reasoning" title="其中推理 Token（已含在输出内，不额外计费）">推理(含) <b>'+fmtTok(t.reasoning)+'</b></span><span title="缓存命中率 = 缓存输入 / 总输入">缓存 <b>'+pct(t.cache_hit)+'</b></span>':'<span>'+(useRun?'Token：回合结束后上报':'Token · 赛后统计')+'</span>';
+   const tokMain=t?'<span class="tok-uncached" title="未缓存输入 = 输入总计 '+t.input.toLocaleString()+' - 缓存 '+t.cached.toLocaleString()+'">未缓存输入 <b>'+fmtTok(t.input-t.cached)+'</b></span><span title="输出总计（已含推理，不重复计费）">输出 <b>'+fmtTok(t.output)+'</b></span><span class="tok-reasoning" title="其中推理 Token（已含在输出内，不额外计费）">推理(含) <b>'+fmtTok(t.reasoning)+'</b></span><span title="缓存命中率 = 缓存输入 / 总输入">缓存 <b>'+pct(t.cache_hit)+'</b></span>':'';
    const uHtml=s.usage_state==='partial'?'<span class="pill warn tok-usage-state" title="'+esc(s.usage_reason||'Token 计量不完整')+'">用量不完整</span>':(s.usage_state==='missing'?'<span class="muted tok-usage-state" title="'+esc(s.usage_reason||'')+'">用量未上报</span>':'');
    const cInc=(s.cost!==null&&s.cost!==undefined&&!s.cost_complete)?'<small class="muted cost-inc-note" title="'+esc(s.cost_reason||'')+'">（不全）</small>':'';
-   q('.tokenbar').innerHTML=tokMain+uHtml+'<span title="工具调用失败次数（仅统计，不存原始报错）">失败 <b>'+(s.tool_failures??'—')+'</b></span><span title="工具返回证据被截断次数">截断 <b>'+(s.truncated_evidence??'—')+'</b></span>'+'<span class="cost-push">现价 '+costHtml(s.cost,t,cur)+cInc+' · 当时 '+costAtStartHtml(s)+'</span>';
+   q('.tokenbar').innerHTML=contextHtml(s,busy)+(busy&&!t?'<span>累计用量待结算</span>':tokMain+uHtml)+'<span title="工具调用失败次数（仅统计，不存原始报错）">失败 <b>'+(s.tool_failures??'—')+'</b></span><span title="工具返回证据被截断次数">截断 <b>'+(s.truncated_evidence??'—')+'</b></span>'+'<span class="cost-push">现价 '+costHtml(s.cost,t,cur)+cInc+' · 当时 '+costAtStartHtml(s)+'</span>';
   q('.log small').textContent='用时 '+minsec(s.seconds);
   q('.log-count').textContent=s.calls?String(s.calls):'';
   q('.last-event').textContent=s.events[0]||'';
-  q('pre').textContent=s.events.length?s.events.join('\n'):'暂无工具调用';
+  renderToolLog(q('.log pre'),s,useRun?run:'');
   const msg=(useRun&&!auditDone(s)?gateLabel(s)+'，硬门槛结论未确认。\n':'')+(s.passed===undefined?'':s.passed?'自动项通过，请复核图纸。\n':'自动项未通过。\n')+(s.message||'');
   q('.log p').innerHTML=esc(msg).replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>')||'<span class="muted">暂无模型总结</span>';
   if(s[mode])layoutStage(i);else renderPins(i);
@@ -1126,9 +1150,14 @@ async function loadReviewMeta(){
 
 function showScore(i){
  const s=state?.lanes?.[i];if(!s)return;
- const isV2=s.score_version===2;
+ if(archiveOnly(s)){
+  $('#scoreTitle').textContent=('AB'[i])+' 组历史档案（不计分）';
+  $('#scoreBody').innerHTML='<div class="score-hero"><span class="big">—</span><div style="flex:1;min-width:200px"><div style="font-weight:600">'+esc(state.models?.[s.model]?.name||s.model)+' <span class="effort-tag">'+esc(s.effort)+'</span></div><div class="muted" style="font-size:12px;margin-top:4px">'+esc(s.archive_reason||'旧版/无版本/非法评分版本，仅作不可计分历史档案')+'</div></div></div>';
+  if(!$('#scoreModal').open)$('#scoreModal').showModal();
+  return;
+ }
  const rawV=s.raw_score;
- $('#scoreTitle').textContent=isV2?('AB'[i]+' 组自动评分明细 · 最终分 '+(s.score??'—')+' / 原始分 '+(rawV??'—')):('AB'[i]+' 组自动评分明细 · 总分 '+(s.score??'—')+' / 100');
+ $('#scoreTitle').textContent=('AB'[i])+' 组自动评分明细 · 最终分 '+(s.score??'—')+' / 原始分 '+(rawV??'—');
  const det=s.score_detail||[];
  const order=Object.keys(s.groups||{}).length?Object.keys(s.groups):[...new Set(det.map(it=>it.group))];
  const groupHtml=order.map(g=>{
@@ -1148,7 +1177,7 @@ function showScore(i){
   return '<div class="score-group"><div class="score-group-head"><b>'+esc(g)+'</b><span>'+gotSum+' / '+maxSum+'</span></div><div class="stacked-bar">'+cells+'</div>'+missHtml+fullHtml+'</div>';
  }).join('');
  let v2Boxes='';
- if(isV2){
+ {
   const ulStyle='margin:6px 0 2px;padding-left:18px',liStyle='margin-bottom:5px;overflow-wrap:anywhere';
   const caps=Array.isArray(s.score_caps)?s.score_caps.filter(c=>c&&typeof c==='object'):[];
   const capsHtml=caps.length?caps.map(c=>{
@@ -1161,16 +1190,15 @@ function showScore(i){
    :'<p class="muted" style="margin:4px 0">'+(s.passed===true&&s.audit_status==='complete'?'硬门槛通过。':'未保存具体原因。')+'</p>';
   const fc=Array.isArray(s.functional_checks)?s.functional_checks.filter(r=>r&&typeof r==='object'):[];
   const cyc=fc.find(r=>r.rule==='five_step_cycle'),stLabel={pass:'通过',fail:'失败',unknown:'无法推断'};
-  const cycHtml=cyc?'<p style="margin:4px 0;overflow-wrap:anywhere"><b>五拍循环结论</b>（'+esc(stLabel[cyc.status]||cyc.status||'—')+'）：'+esc(cyc.actual||'')+'</p>':'<p class="muted">无五拍推演记录。</p>';
+  const cycHtml=cyc?'<p style="margin:4px 0;overflow-wrap:anywhere"><b>五拍循环结论</b>（'+esc(stLabel[cyc.status]||cyc.status||'—')+'）：'+esc(cyc.actual||'')+'</p>':'';
+  const funcTitle=cyc?'五拍循环与引脚功能核对说明':'功能规则核对说明';
   const fcItems=fc.map(r=>'<li style="'+liStyle+'"><b>'+esc(r.name||r.rule||'')+'</b>［'+esc(stLabel[r.status]||r.status||'—')+'］：'+esc(r.expected||'')+'；实际：'+esc(r.actual||'')+'</li>').join('');
   v2Boxes='<div class="rules v2-caps-box"><div style="font-weight:600">封顶原因与限制</div><ul style="'+ulStyle+'">'+capsHtml+'</ul></div>'
    +'<div class="rules v2-reasons-box"><div style="font-weight:600">硬门槛与复核结果</div>'+prHtml+'</div>'
-   +'<div class="rules v2-func-box"><div style="font-weight:600">五拍循环与功能核对说明</div>'+cycHtml+'<details><summary>引脚功能规则明细（'+fc.length+' 条）</summary><ul style="'+ulStyle+'">'+fcItems+'</ul></details><p class="muted" style="font-size:11px">'+esc('仅验证指定电路的网表连接与逻辑推演，未进行 SPICE 仿真或实物验证')+'</p></div>';
+   +'<div class="rules v2-func-box"><div style="font-weight:600">'+funcTitle+'</div>'+cycHtml+'<details><summary>功能规则明细（'+fc.length+' 条）</summary><ul style="'+ulStyle+'">'+fcItems+'</ul></details><p class="muted" style="font-size:11px">'+esc(s.scope_note||'按统一 V2 规则核验当前源文件、网表与报告')+'</p></div>';
  }
- const heroInfo='<div style="flex:1;min-width:200px"><div style="font-weight:600">'+esc(state.models?.[s.model]?.name||s.model)+' <span class="effort-tag">'+esc(s.effort)+'</span></div><div class="muted" style="font-size:12px;margin-top:4px">'+esc(s.status)+' · 自动规则评分'+(isV2?' · 评分 v2':'')+'</div>'+(isV2?'<div class="v2-score-meta" style="margin-top:4px;font-size:12px"><b>最终分</b> '+esc(s.score??'—')+' · <b>原始分（六项合计）</b> '+esc(rawV??'—')+'</div>':'')+'</div>';
- const rulesBox=isV2
-  ?'<details class="rules"><summary>判分口径说明（评分 v2）</summary><p class="hist-note">六项合计为原始分，最终分取原始分与所有适用上限中的最低值。通过判定另有硬门槛（含 V1 硬门槛、核心功能与五拍推演、规格封装、题面几何约束及无规则降级/新增豁免），分数不能替代硬门槛。可读性/布局为源文件几何与标注包围盒估算指标，存在近似局限。</p></details>'
-  :'<details class="rules"><summary>判分口径说明</summary><p class="hist-note">胜负按统一规则：双方通过才比总分；仅一方通过则通过方胜；双方均未通过不计正式胜负。可读性/布局分项是按源文件几何与标注包围盒自动判定的代理指标。</p></details>';
+ const heroInfo='<div style="flex:1;min-width:200px"><div style="font-weight:600">'+esc(state.models?.[s.model]?.name||s.model)+' <span class="effort-tag">'+esc(s.effort)+'</span></div><div class="muted" style="font-size:12px;margin-top:4px">'+esc(s.status)+' · 自动规则评分 · 评分 v2</div><div class="v2-score-meta" style="margin-top:4px;font-size:12px"><b>最终分</b> '+esc(s.score??'—')+' · <b>原始分（六项合计）</b> '+esc(rawV??'—')+'</div></div>';
+ const rulesBox='<details class="rules"><summary>判分口径说明（统一 V2）</summary><p class="hist-note">六项合计为原始分，最终分取原始分与所有适用上限中的最低值。通过判定另有硬门槛（含 BOM/网表、核心功能、规格封装、题面几何约束与规则防降级），分数不能替代硬门槛。可读性/布局为源文件几何与标注包围盒估算指标，存在近似局限。</p></details>';
  $('#scoreBody').innerHTML='<div class="score-hero"><span class="big">'+esc(s.score??'—')+'</span>'+heroInfo+gateBadge(s,false)+'</div>'
   +(groupHtml||'<p class="muted">尚未生成分项明细。</p>')
   +v2Boxes

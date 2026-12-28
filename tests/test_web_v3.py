@@ -303,6 +303,23 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#clockWrap')).to_be_visible()
                     expect(page.locator('#cards article .settings-fold').nth(0)).to_be_hidden()
                     expect(page.locator('#cards article .scorebar').nth(0)).to_be_hidden()
+                    for idx,lane in enumerate(arena.lanes):
+                        lane.update(context_window=1000000,context_usage=dict(input=249900+idx*100000,output=100,responses=12+idx))
+                        for n in range(30):arena.event(lane,f'tool_{n}')
+                    page.evaluate('poll()')
+                    expect(page.locator('.context-tokens').nth(0)).to_contain_text('25.0%')
+                    expect(page.locator('.context-tokens').nth(1)).to_contain_text('35.0%')
+                    expect(page.locator('.tokenbar').nth(0)).to_contain_text('模型响应 12')
+                    page.locator('.log summary').first.click()
+                    log=page.locator('.log pre').first
+                    log.evaluate('el=>el.scrollTop=100')
+                    assert log.evaluate('el=>el.scrollTop')==100
+                    arena.event(arena.lanes[0],'new_call')
+                    page.evaluate('poll()')
+                    assert log.evaluate('el=>el.scrollTop===100+parseFloat(getComputedStyle(el).lineHeight)')
+                    log.press('Control+Home')
+                    expect(log).to_contain_text('new_call')
+                    page.locator('.log summary').first.click()
                     live_view_h = float(page.locator('#cards article .view').nth(0).bounding_box()['height'])
                     assert live_view_h >= 440, live_view_h
                     expect(page.locator('.stage-toolbar')).to_be_visible()

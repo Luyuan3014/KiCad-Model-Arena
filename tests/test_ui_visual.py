@@ -19,22 +19,24 @@ def write_png(path, w, h, bg, rect=None):
 
 def make_lane(idx, t):
     det = [
-        dict(group='电路连接', name='电源网络', got=10, max=10, note='正确'),
-        dict(group='电路连接', name='信号网络', got=4, max=24, note='缺少 3 条连接'),
+        dict(group='电路功能', name='电源网络', got=20, max=20, note='正确'),
+        dict(group='电路功能', name='信号网络', got=4, max=10, note='缺少 3 条连接'),
         dict(group='元件与封装', name='位号与值', got=10, max=10, note='一致'),
-        dict(group='原理图可读性', name='分区布局', got=12, max=20, note='两处标签靠近'),
-        dict(group='PCB', name='布线', got=0, max=24, note='存在交叉'),
-        dict(group='验证', name='ERC', got=12, max=12, note='通过'),
+        dict(group='原理图可读性', name='分区布局', got=12, max=15, note='两处标签靠近'),
+        dict(group='PCB 布局', name='板框定位', got=11, max=15, note='位置偏差'),
+        dict(group='PCB 布线', name='布线', got=15, max=15, note='已布通'),
+        dict(group='工程验证', name='ERC', got=15, max=15, note='通过'),
     ]
-    groups = {'电路连接': [14, 34], '元件与封装': [10, 10], '原理图可读性': [12, 20], 'PCB': [0, 24], '验证': [12, 12]}
+    groups = {'电路功能': [24, 30], '元件与封装': [10, 10], '原理图可读性': [12, 15],
+              'PCB 布局': [11, 15], 'PCB 布线': [15, 15], '工程验证': [15, 15]}
     return dict(model='global:model-' + ('a' if idx == 0 else 'b'), effort='high', status='已交卷', calls=120 + idx,
                 events=['21:03  pcb_save', '21:02  pcb_get_board_summary'], seconds=900 + idx * 60,
                 sch=1700000000000, pcb=1700000000000, parts=20, nets=17, footprints=20,
                 erc=1 if idx == 0 else 0, drc=3 if idx == 0 else 2, open=1 if idx == 0 else 0, parity=0, warns=2,
-                score=56 + idx * 5, score_detail=det, passed=False, audit_status='complete',
+                score=87 + idx * 3, raw_score=87 + idx * 3, score_detail=det, passed=False, audit_status='complete',
                 message='自动项完成。\n\n**完成情况**\n- 已保存 <script>window.__xss=1</script> 文件',
                 usage=dict(input_tokens=2000000, cached_input_tokens=1800000, output_tokens=40000),
-                task_id=t['id'], task_version=1, score_version=1, limit=t['limit'], groups=groups)
+                task_id=t['id'], task_version=1, score_version=2, limit=t['limit'], groups=groups)
 
 
 with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1', 0), arena.Handler) as server:
@@ -124,7 +126,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 assert page.locator('#historyPanel, #statsTable, #historyTable').count() == 0
                 expect(page.locator('#leaderboardLink')).to_be_visible()
                 expect(page.locator('#reviewCompare')).to_be_visible()
-                assert page.locator('#compareGroupsTable tbody tr').count() == 5
+                assert page.locator('#compareGroupsTable tbody tr').count() == 6
                 assert page.locator('#compareMetricsTable tbody tr').count() == 6
                 expect(page.locator('#compareFormalVerdict')).to_contain_text('不计正式胜负')
                 expect(page.locator('#verdictBar')).to_be_visible()
@@ -132,7 +134,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 assert '双方均未过硬门槛' in page.locator('#verdictSub').text_content()
                 c0 = page.locator('#cards article .score-num strong').nth(0)
                 assert c0.evaluate('el => getComputedStyle(el).color') == 'rgb(231, 234, 239)'
-                assert page.locator('#cards article .seg').count() == 10
+                assert page.locator('#cards article .seg').count() == 12
 
                 page.wait_for_function("document.querySelectorAll('#cards article')[0].querySelectorAll('.pins-svg .pin').length === 1")
                 page.locator('#mode button[data-k="pcb"]').click()
@@ -185,7 +187,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
                 page.locator('#cards article .score-btn').nth(0).click()
                 expect(page.locator('#scoreModal')).to_be_visible()
-                assert page.locator('#scoreModal .score-group').count() == 5
+                assert page.locator('#scoreModal .score-group').count() == 6
                 assert page.locator('#scoreModal .miss-row').count() == 3
                 page.keyboard.press('Escape')
                 expect(page.locator('#scoreModal')).to_be_hidden()

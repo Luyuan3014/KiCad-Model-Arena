@@ -1,14 +1,9 @@
 (function(){
  const {esc,icon,minsec,fmtTok}=window.Platform;
- const GROUPS=['电路连接','元件与封装','原理图可读性','PCB','验证'];
- const GROUPS_V2=['电路功能','元件与封装','原理图可读性','PCB 布局','PCB 布线','工程验证'];
- function isV2Lanes(la,lb){
-  return !!(la&&la.score_version===2)||!!(lb&&lb.score_version===2)
-   ||!!(la&&!la.score_version&&la.groups&&'电路功能' in la.groups)
-   ||!!(lb&&!lb.score_version&&lb.groups&&'电路功能' in lb.groups);
- }
+ const GROUPS=['电路功能','元件与封装','原理图可读性','PCB 布局','PCB 布线','工程验证'];
+ const archiveOnly=l=>!!(l&&(l.archive_only===true||l.audit_status==='archive'));
  function groupNamesFor(la,lb){
-  const base=(isV2Lanes(la,lb)?GROUPS_V2:GROUPS).slice(),extra=[];
+  const base=GROUPS.slice(),extra=[];
   for(const l of [la,lb]){
    const g=l&&l.groups&&typeof l.groups==='object'?l.groups:{};
    for(const k of Object.keys(g))if(!base.includes(k)&&!extra.includes(k))extra.push(k);
@@ -40,33 +35,36 @@
   const id=typeof l.model==='string'?l.model:'';
   const modelText=(id&&models[id]?.name)?String(models[id].name):(id||'—');
   let gateCls='mut',gateText='复核未结束',gateIcon='shield';
-  if(l.audit_status==='complete'){
+  if(archiveOnly(l)){gateText='历史档案（不计分）';}
+  else if(l.audit_status==='complete'){
    if(l.passed===true){gateCls='ok';gateText='硬门槛通过';gateIcon='shield-ok';}
    else if(l.passed===false){gateCls='no';gateText='未过硬门槛';gateIcon='shield-no';}
    else gateText='硬门槛未确认';
   }else if(l.audit_status&&l.audit_status!=='pending'){gateText='复核不完整';}
-  const score=scoreNum(l.score);
-  return {side,modelText,effort:typeof l.effort==='string'&&l.effort?l.effort:'—',status:typeof l.status==='string'&&l.status?l.status:'—',gateCls,gateText,gateIcon,score,auditComplete:l.audit_status==='complete'&&gateCls!=='mut'};
+  const score=archiveOnly(l)?null:scoreNum(l.score);
+  return {side,modelText,effort:typeof l.effort==='string'&&l.effort?l.effort:'—',status:typeof l.status==='string'&&l.status?l.status:'—',gateCls,gateText,gateIcon,score,auditComplete:!archiveOnly(l)&&l.audit_status==='complete'&&gateCls!=='mut',archive:archiveOnly(l)};
  }
 
  function buildModel(state){
   const lanes=Array.isArray(state?.lanes)?state.lanes:[],models=state?.models||{};
   const la=lanes[0],lb=lanes[1],ma=laneMeta(la,'A',models),mb=laneMeta(lb,'B',models);
-  const sa=scoreNum(la?.score),sb=scoreNum(lb?.score),scoreDiff=sa!==null&&sb!==null?cleanNum(sa-sb):null;
+  const archive=ma.archive||mb.archive;
+  const sa=archive?null:scoreNum(la?.score),sb=archive?null:scoreNum(lb?.score),scoreDiff=sa!==null&&sb!==null?cleanNum(sa-sb):null;
   const o=state?.outcome&&typeof state.outcome==='object'?state.outcome:null;
   const officialCounted=!!(o&&o.counted===true&&(o.winner==='A'||o.winner==='B'||o.winner==='tie'));
   let formalText='正式判定：暂不判胜（复核未结束或证据未完整）',formalCls='pill mut';
-  if(officialCounted&&o.winner==='A'){formalText='正式判定：A 组胜';formalCls='pill ok';}
+  if(archive){formalText='历史档案（不计分）';formalCls='pill mut';}
+  else if(officialCounted&&o.winner==='A'){formalText='正式判定：A 组胜';formalCls='pill ok';}
   else if(officialCounted&&o.winner==='B'){formalText='正式判定：B 组胜';formalCls='pill ok';}
   else if(officialCounted&&o.winner==='tie'){formalText='正式判定：双方平局';formalCls='pill warn';}
   else if(o&&o.reason==='pending'){formalText='正式判定：暂不判胜';formalCls='pill mut';}
   else if(o){formalText='正式判定：不计正式胜负';formalCls='pill mut';}
   const scoreLead=scoreDiff===null?'总分差：一方或双方分数缺失':scoreDiff===0?'双方总分相同':'分数较高：'+(scoreDiff>0?'A 组':'B 组')+(officialCounted?'':'（非正式胜方）');
 
-  const isV2=isV2Lanes(la,lb),names=groupNamesFor(la,lb);
+  const names=groupNamesFor(la,lb);
   const rows=names.map(name=>{
    const ta=tuple(la?.groups?.[name]),tb=tuple(lb?.groups?.[name]);
-   const a=la?.audit_status==='complete'?ta:{got:null,max:ta.max},b=lb?.audit_status==='complete'?tb:{got:null,max:tb.max};
+   const a=!archive&&la?.audit_status==='complete'?ta:{got:null,max:ta.max},b=!archive&&lb?.audit_status==='complete'?tb:{got:null,max:tb.max};
    const diff=a.got!==null&&b.got!==null?cleanNum(a.got-b.got):null;
    return {name,ag:a.got,am:a.max,bg:b.got,bm:b.max,diff};
   });
@@ -76,14 +74,14 @@
   if(maxIdx>=0&&maxAbs>0){
    highlightIdx=maxIdx;maxLabel=rows[maxIdx].name+'（'+signed(rows[maxIdx].diff)+' 分）';
    maxNote='按已有成对分项的 |A−B| 比较，差值方向见行内数值，不代表根因。';
-  }else if(maxIdx>=0){maxLabel='各项差值均为 0';maxNote=(isV2?'六项':'五类')+'分项的成对差值绝对值均为 0。';}
+  }else if(maxIdx>=0){maxLabel='各项差值均为 0';maxNote='六项分项的成对差值绝对值均为 0。';}
 
   const mrows=METRICS.map(m=>{
    const av=m.get(la),bv=m.get(lb),dv=av!==null&&bv!==null?cleanNum(av-bv):null;
    return {key:m.key,label:m.label,aVal:av,bVal:bv,aText:av===null?'—':m.fmt(av),bText:bv===null?'—':m.fmt(bv),diffText:dv===null?'—':m.dfmt(dv),aTitle:av!==null?plain(av)+(m.key==='tokens'?' Token':''):'',bTitle:bv!==null?plain(bv)+(m.key==='tokens'?' Token':''):''};
   });
 
-  const coreComplete=ma.status==='已交卷'&&mb.status==='已交卷'&&ma.auditComplete&&mb.auditComplete&&sa!==null&&sb!==null&&rows.every(r=>r.ag!==null&&r.am!==null&&r.bg!==null&&r.bm!==null);
+  const coreComplete=!archive&&ma.status==='已交卷'&&mb.status==='已交卷'&&ma.auditComplete&&mb.auditComplete&&sa!==null&&sb!==null&&rows.every(r=>r.ag!==null&&r.am!==null&&r.bg!==null&&r.bm!==null);
   const metricsComplete=mrows.every(r=>r.aVal!==null&&r.bVal!==null);
   const source=typeof state?.compareSource==='string'&&state.compareSource?state.compareSource:'本轮 /state 已返回字段';
   let level='complete',badgeText='数据完整',badgeCls='pill ok',scopeNote='数据来自'+source+'；差值均为 A−B，仅用于解释评分构成，不代表因果。';
@@ -120,14 +118,14 @@
   q('#compareScopeNote').textContent=m.scopeNote;
   q('#compareLaneLegend').innerHTML='<span class="legend-item"><b class="lane-tag a">A</b><span>'+esc(la.modelText)+'</span><small>'+esc(la.effort)+'</small></span><span class="legend-item"><b class="lane-tag b">B</b><span>'+esc(lb.modelText)+'</span><small>'+esc(lb.effort)+'</small></span>';
   q('#compareScoreDiff').textContent=m.scoreDiffText;
-  const isV2=isV2Lanes(state.lanes?.[0],state.lanes?.[1]),ra=scoreNum(state.lanes?.[0]?.raw_score),rb=scoreNum(state.lanes?.[1]?.raw_score);
-  q('#compareScoreLead').textContent=isV2?(m.scoreLead+' · 原始分 A '+plain(ra)+' / B '+plain(rb)):m.scoreLead;
+  const ra=archiveOnly(state.lanes?.[0])?null:scoreNum(state.lanes?.[0]?.raw_score),rb=archiveOnly(state.lanes?.[1])?null:scoreNum(state.lanes?.[1]?.raw_score);
+  q('#compareScoreLead').textContent=m.scoreLead+' · 原始分 A '+plain(ra)+' / B '+plain(rb);
   const gt=q('#compareGroupsTable'),gtCard=gt&&gt.closest('.compare-table-card');
   if(gtCard){
    const h3=gtCard.querySelector('h3'),cap=gt.querySelector('caption');
-   if(h3)h3.textContent=isV2?'六项评分子项':'五类评分子项';
-   if(cap)cap.textContent=(isV2?'六项':'五类')+'评分子项双方得分与差值（A−B）';
-   gt.setAttribute('aria-label',(isV2?'六项':'五类')+'评分对比表，可横向滚动');
+   if(h3)h3.textContent='六项评分子项';
+   if(cap)cap.textContent='六项评分子项双方得分与差值（A−B）';
+   gt.setAttribute('aria-label','六项评分对比表，可横向滚动');
   }
   const fv=q('#compareFormalVerdict');fv.textContent=m.formalText;fv.className=m.formalCls;
   q('#compareGateSummary').innerHTML=[la,lb].map(l=>'<div class="compare-gate-item"><div class="cg-top"><b class="lane-tag '+l.side.toLowerCase()+'">'+l.side+'</b><span class="gate-tag '+l.gateCls+'">'+icon(l.gateIcon,'width:13px;height:13px')+'<span>'+esc(l.gateText)+'</span></span></div><small>'+esc(l.status)+' · '+esc(l.modelText)+'</small></div>').join('');

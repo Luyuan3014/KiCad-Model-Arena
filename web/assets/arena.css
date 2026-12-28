@@ -158,9 +158,10 @@ select{background:#151C26;color:var(--ink);padding:4px 7px;border:1px solid var(
 .seg-lbl{display:flex;gap:3px;margin-top:4px;font-size:10px;color:var(--muted)}
 .seg-lbl span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;min-width:0}
 .score-btn{padding:5px 9px;font-size:12px;flex:none}
-.tokenbar{display:flex;align-items:center;gap:12px;padding:0 14px 9px;font-size:11px;color:var(--muted);flex-wrap:wrap;background:var(--panel)}
+.tokenbar{display:flex;align-items:center;gap:5px 12px;padding:6px 14px 9px;font-size:11px;color:var(--muted);flex-wrap:wrap;background:var(--panel)}
 .tokenbar b{font:500 11px var(--mono);color:#C7D0DC}
 .tokenbar .cost-push{margin-left:auto}
+.tokenbar .context-tokens b{color:var(--brand);font-size:12px}
 .log{border-top:1px solid var(--line);background:#0F141B}
 .log summary{list-style:none;display:flex;align-items:center;gap:8px;padding:7px 14px;cursor:pointer;font-size:11.5px;color:var(--muted);min-width:0}
 .log summary::-webkit-details-marker{display:none}
@@ -168,7 +169,7 @@ select{background:#151C26;color:var(--ink);padding:4px 7px;border:1px solid var(
 .log[open] summary .log-arrow{transform:rotate(90deg)}
 .log .last-event{font:11px var(--mono);color:#9AA6B6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;text-align:right}
 .log-body{padding:0 14px 12px}
-.log pre{white-space:pre-wrap;font:11px/1.6 var(--mono);min-height:24px;margin:2px 0 8px;color:#9AA6B6;max-height:170px;overflow:auto;background:#0B0F14;border:1px solid var(--line);border-radius:6px;padding:8px 10px}
+.log pre{white-space:pre;font:12px/20px var(--mono);min-height:24px;margin:2px 0 8px;color:#B7C0CD;max-height:210px;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-color:#52647A transparent;background:#0B0F14;border:1px solid var(--line);border-radius:6px;padding:8px 10px}
 .log .msg{white-space:pre-line;font-size:12px;line-height:1.6;color:#B7C0CD;max-height:180px;overflow:auto;margin-top:4px}
 .log .msg strong{color:var(--ink)}
 .footbar{margin:10px 0 4px;font-size:11.5px;color:var(--muted)}

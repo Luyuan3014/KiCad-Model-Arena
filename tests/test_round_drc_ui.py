@@ -53,7 +53,7 @@ def make_lane(idx, drc, *, opened=0, parity=0, warns=0, legacy=False):
     d = dict(model=model, effort=effort, status='已交卷', score=80 + idx*5, passed=not drc,
              calls=12 + idx, events=[], seconds=180 + idx*30, sch=1700000000000, pcb=1700000000000,
              parts=20, nets=17, footprints=20, erc=0, drc=drc, open=opened, parity=parity, warns=warns,
-             audit_status='complete', score_version=1, task_version=1, task_id='led-chaser',
+             audit_status='complete', score_version=2, task_version=1, task_id='led-chaser',
              limit=2700, mode='standard', tool_failures=0, truncated_evidence=0,
              usage=dict(input_tokens=20000 + idx*5000, cached_input_tokens=10000,
                         output_tokens=5000, reasoning_output_tokens=1000),
@@ -446,7 +446,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.set_viewport_size({'width': 1440, 'height': 930})
                     page.goto(base_url + f'/rounds/{old_id}', wait_until='domcontentloaded')
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
-                    expect(page.locator('#roundMeta')).to_contain_text('旧版记录')
+                    expect(page.locator('#roundMeta')).to_contain_text('历史档案（不计分）')
                     page.locator('button.round-drc-btn[data-side="A"]').click()
                     expect(page.locator('.drc-item')).to_have_count(1)
                     assert page.locator('.drc-item .drc-locate-btn:disabled').count() == 1

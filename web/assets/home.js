@@ -11,7 +11,8 @@
  let historyRefreshPromise=null,pendingHistoryRefresh=false;
 
  const modeLabel=m=>MODE_LABELS[m]||(m?String(m):'未知模式');
- const hasScore=s=>s&&s.score!==null&&s.score!==undefined;
+ const archiveOnly=s=>!!(s&&(s.archive_only===true||s.audit_status==='archive'));
+ const hasScore=s=>!archiveOnly(s)&&s&&s.score!==null&&s.score!==undefined;
  const fetchJson=async path=>{
   const r=await fetch(path,{cache:'no-store'});
   if(!r.ok)throw Error('HTTP '+r.status);
@@ -62,8 +63,9 @@
   const models=new Set();
   for(const r of rounds)for(const lane of r.lanes||[])if(lane&&typeof lane.model==='string'&&lane.model)models.add(lane.model);
   const sums=tokenSums(rounds);
-  $('#statRounds').textContent=historyOk?String(rounds.length):'—';
-  $('#statRoundsNote').textContent=historyOk?(rounds.length?'已保存的完整对局':'完成首轮后自动累计'):'历史数据不可用';
+  const scoredRounds=rounds.filter(r=>!r.archive_only).length;
+  $('#statRounds').textContent=historyOk?String(scoredRounds):'—';
+  $('#statRoundsNote').textContent=historyOk?(scoredRounds?'已保存的完整对局'+(rounds.length>scoredRounds?' · 另有 '+ (rounds.length-scoredRounds) +' 轮历史档案':''):'完成首轮后自动累计'):'历史数据不可用';
   $('#statModels').textContent=historyOk?String(models.size):'—';
   $('#statModelsNote').textContent=historyOk?(models.size?'不同模型同台竞技':'尚无参赛模型'):'历史数据不可用';
   $('#statTasks').textContent=tasksOk?String(tasksList.length):'—';
@@ -104,6 +106,7 @@
   else if(r?.counted&&r.winner==='tie')title='平局';
   else if(r?.reason==='both_failed')title='未分胜负';
   else if(r?.reason==='mirror')title='镜像对照';
+  else if(r?.reason==='unscored')title='历史档案（不计分）';
   else if(r?.reason==='pending')title='复核未结束';
   else if(r?.reason==='incomplete')title='未完赛';
   else if(r?.reason==='unverified')title='复核不完整';
@@ -132,7 +135,7 @@
    const a=r.lanes?.[0]||{},b=r.lanes?.[1]||{},v=verdictInfo(r);
    const note=r.note||(r.reason==='both_failed'&&r.leader?'双方未通过，'+r.leader+' 组分项领先，不计正式胜负':v.title);
    const taskTitle=r.task_title||r.task_id||'未知赛题';
-   const meta=[r.task_difficulty,r.task_level,modeLabel(r.mode===undefined?'legacy':r.mode)].filter(Boolean).join(' · ');
+   const meta=[r.task_difficulty,r.task_level,modeLabel(r.mode===undefined?'legacy':r.mode),r.archive_only?'历史档案（不计分）':''].filter(Boolean).join(' · ');
    return '<article class="home-recent-row" role="listitem" data-run="'+esc(r.run)+'" data-counted="'+String(!!r.counted)+'" data-reason="'+esc(r.reason||'')+'" data-winner="'+esc(r.winner??'')+'">'
     +'<div class="home-match-title"><b title="'+esc(taskTitle)+'">'+esc(taskTitle)+'</b><small>'+esc(meta)+(r.task_version!==undefined?' · v'+esc(r.task_version):'')+'</small></div>'
     +'<div class="home-matchup" aria-label="双方阵容"><span class="home-side side-a"><b>A</b><span title="'+esc(modelName(a)+' · '+(a.effort||'—'))+'">'+esc(modelName(a))+'</span></span><span class="home-vs">VS</span><span class="home-side side-b"><b>B</b><span title="'+esc(modelName(b)+' · '+(b.effort||'—'))+'">'+esc(modelName(b))+'</span></span></div>'

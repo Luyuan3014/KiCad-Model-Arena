@@ -6,11 +6,13 @@ const MODE_LABELS={legacy:'传统模式',standard:'标准模式',full:'增强模
 const levelNum=t=>{const m=/^L(\d+)/.exec(t.level||'');return m?Number(m[1]):999;};
 const sortedTasks=()=>[...tasksList].sort((a,b)=>levelNum(a)-levelNum(b)||String(a.id).localeCompare(String(b.id)));
 const modeLabel=m=>m==null?'未知模式':(data?.modes?.[m]?.label||MODE_LABELS[m]||String(m));
-const hasScore=s=>s.score!==null&&s.score!==undefined;
-const auditDone=s=>s.audit_status==='complete';
-const gateLabel=s=>s.audit_status==='pending'?'复核未结束':'复核不完整';
-const groupText=g=>Object.entries(g||{}).map(([k,v])=>k+' '+v[0]+'/'+v[1]).join('；');
+const archiveOnly=s=>!!(s&&(s.archive_only===true||s.audit_status==='archive'));
+const hasScore=s=>!archiveOnly(s)&&s.score!==null&&s.score!==undefined;
+const auditDone=s=>!archiveOnly(s)&&s.audit_status==='complete';
+const gateLabel=s=>archiveOnly(s)?'历史档案（不计分）':(s.audit_status==='pending'?'复核未结束':'复核不完整');
+const groupText=g=>Object.entries(g||{}).map(([k,v])=>k+' '+(v[0]===null?'—':v[0])+'/'+v[1]).join('；');
 const gatePill=(s,passText='硬门槛过')=>{
+ if(archiveOnly(s))return '<span class="pill mut">历史档案（不计分）</span>';
  const cls=!auditDone(s)?'mut':(s.passed?'ok':'no');
  const txt=!auditDone(s)?gateLabel(s):(s.passed?passText:'未过硬门槛');
  return '<span class="pill '+cls+'">'+txt+'</span>';
@@ -29,7 +31,7 @@ function syncHistoryView(){
  if(IS_RECORDS)$('#viewLeaderboardLink').removeAttribute('aria-current');else $('#viewLeaderboardLink').setAttribute('aria-current','page');
 }
 
-const taskCell=(title,tid,tv,diff,lv,sv)=>'<td class="wrap" style="min-width:130px"><b>'+esc(title||tid)+'</b><br><small class="muted">v'+esc(tv)+' · '+esc(diff||'—')+(lv?' '+esc(lv):'')+(sv!==undefined&&sv!==null?' · 评分 v'+esc(sv):'')+'</small></td>';
+const taskCell=(title,tid,tv,diff,lv,sv)=>'<td class="wrap" style="min-width:130px"><b>'+esc(title||tid)+'</b><br><small class="muted">v'+esc(tv??'—')+' · '+esc(diff||'—')+(lv?' '+esc(lv):'')+(sv===2?' · 评分 v2':' · 历史档案')+'</small></td>';
 function syncHistoryFilters(){
  const tSel=$('#histTaskFilter'),dSel=$('#histDiffFilter'),mSel=$('#histModeFilter'),tv=tSel.value,dv=dSel.value,mv=mSel.value;
  const seenT=new Map();
@@ -109,7 +111,7 @@ function renderHistory(){
    const winTitle='出场 '+s.rounds+' 次，正式对局 '+(s.wins+s.losses+s.draws)+' 次';
    const medTitle='仅统计通过作品：n='+s.passes+'，均分 '+s.avg_score+'，最高 '+s.best_score;
    const rateTitle='通过率 = '+s.passes+' / '+s.valid_lanes+'（正常交卷且复核完整的席位，含双失败与镜像）';
-   return '<tr data-score-version="'+esc(s.score_version??1)+'">'+taskCell(s.task_title,s.task_id,s.task_version,s.task_difficulty,s.task_level,s.score_version??1)+
+   return '<tr data-score-version="'+esc(s.score_version??'')+'">'+taskCell(s.task_title,s.task_id,s.task_version,s.task_difficulty,s.task_level,s.score_version)+
      '<td class="wrap"><b>'+esc(s.name)+'</b> <span class="effort-tag">'+esc(s.effort)+'</span> <span class="pill mut">'+esc(modeLabel(s.mode))+'</span><br><code style="font-size:10.5px">'+esc(s.model)+'</code></td>'+
     '<td title="'+winTitle+'"><b class="mono">'+s.wins+'-'+s.losses+'-'+s.draws+'</b><br><small class="muted">出场 '+s.rounds+' · 有效 '+s.valid_lanes+'</small></td>'+
     '<td title="'+winTitle+'">'+pct(s.win_rate)+'</td>'+
@@ -123,8 +125,9 @@ function renderHistory(){
   }).join(''):'<tr><td colspan="13" class="muted" style="padding:16px">'+(tf||df||mf?'当前筛选条件下暂无榜单记录。':'暂无已保存的比赛记录，开赛交卷后自动生成战绩。')+'</td></tr>')+'</tbody>';
  const lcell=(v,side)=>{
   const nm=state?.models?.[v.model]?.name||v.model,g=v.groups||{};
-  const bars=Object.entries(g).map(([k,p])=>'<span class="'+(p[0]>=p[1]?'f':(p[0]>0?'p':'z'))+'" style="flex:'+p[1]+'" title="'+esc(k)+' '+p[0]+'/'+p[1]+'"></span>').join('');
-  return '<td class="wrap" style="min-width:170px" title="'+esc(groupText(g))+'"><div class="score-mini"><b>'+(hasScore(v)?v.score:'—')+'</b><span class="muted" style="font-size:11px">/100</span> '+gatePill(v,'硬门槛过')+(v.status!=='已交卷'?' <span class="pill mut">'+esc(v.status)+'</span>':'')+'</div><div class="score-mini-bar">'+bars+'</div><div class="muted" style="font-size:11px;margin-top:3px">'+esc(nm)+' · '+esc(v.effort)+'</div></td>';
+  const archive=archiveOnly(v);
+  const bars=archive?'':Object.entries(g).map(([k,p])=>'<span class="'+(p[0]>=p[1]?'f':(p[0]>0?'p':'z'))+'" style="flex:'+p[1]+'" title="'+esc(k)+' '+(p[0]===null?'—':p[0])+'/'+p[1]+'"></span>').join('');
+  return '<td class="wrap" style="min-width:170px" title="'+esc(archive?(v.archive_reason||'历史档案（不计分）'):groupText(g))+'"><div class="score-mini"><b>'+(hasScore(v)?v.score:'—')+'</b><span class="muted" style="font-size:11px">/100</span> '+gatePill(v,'硬门槛过')+(v.status!=='已交卷'?' <span class="pill mut">'+esc(v.status)+'</span>':'')+'</div><div class="score-mini-bar">'+bars+'</div><div class="muted" style="font-size:11px;margin-top:3px">'+esc(nm)+' · '+esc(v.effort)+'</div></td>';
  };
  $('#historyTable').innerHTML='<thead><tr><th>轮次</th><th>赛题</th><th>A 组</th><th>B 组</th><th>结果</th><th>总 Token</th><th title="按当前单价重算">估算成本</th><th title="按本轮开赛单价快照估算，缺快照旧轮只给现价">当时估算</th><th>用时</th><th>文件</th></tr></thead><tbody>'+
   (rrows.length?rrows.map(r=>{
@@ -132,8 +135,8 @@ function renderHistory(){
    const label=id.length>=15?id.slice(0,4)+'-'+id.slice(4,6)+'-'+id.slice(6,8)+' '+id.slice(9,11)+':'+id.slice(11,13)+':'+id.slice(13,15):id;
    const wtxt=r.winner==='A'?'A 胜':r.winner==='B'?'B 胜':r.winner==='tie'?'平局':'—';
    const ttip=t=>t?('输入 '+t.input.toLocaleString()+' / 输出 '+t.output.toLocaleString()):'无 Token 上报';
-    return '<tr data-score-version="'+esc(a.score_version??1)+'"><td title="'+esc(id)+'" class="mono" style="font-size:11.5px">'+esc(label)+'<br><small class="muted">'+esc(modeLabel(r.mode===undefined?'legacy':r.mode))+(r.series&&r.series.total>1?' · 第'+r.series.index+'/'+r.series.total+'轮':'')+'</small></td>'+taskCell(r.task_title,r.task_id,r.task_version,r.task_difficulty,r.task_level,a.score_version??1)+lcell(a,'A')+lcell(b,'B')+
-    '<td style="min-width:130px" title="'+esc(r.note)+'"><b>'+wtxt+'</b> <span class="pill '+(r.counted?'ok':'mut')+'">'+(r.counted?'计入战绩':'不计战绩')+'</span><span class="note-ellipsis">'+esc(r.note)+'</span>'+(r.legacy?'<small class="muted" style="font-size:10px">按新版规则复盘</small>':'')+'</td>'+
+    return '<tr data-score-version="'+esc(a.score_version??'')+'"><td title="'+esc(id)+'" class="mono" style="font-size:11.5px">'+esc(label)+'<br><small class="muted">'+esc(modeLabel(r.mode===undefined?'legacy':r.mode))+(r.series&&r.series.total>1?' · 第'+r.series.index+'/'+r.series.total+'轮':'')+'</small></td>'+taskCell(r.task_title,r.task_id,r.task_version,r.task_difficulty,r.task_level,a.score_version)+lcell(a,'A')+lcell(b,'B')+
+    '<td style="min-width:130px" title="'+esc(r.note)+'"><b>'+wtxt+'</b> <span class="pill '+(r.counted?'ok':'mut')+'">'+(r.counted?'计入战绩':'不计战绩')+'</span><span class="note-ellipsis">'+esc(r.note)+'</span>'+(r.legacy?'<small class="muted" style="font-size:10px">'+(r.archive_only?'历史档案（不计分）':'历史档案')+'</small>':'')+'</td>'+
     '<td><div title="'+esc(ttip(a.tokens))+'">A <b class="mono">'+fmtTok(a.tokens?.total)+'</b></div><div title="'+esc(ttip(b.tokens))+'">B <b class="mono">'+fmtTok(b.tokens?.total)+'</b></div></td>'+
     '<td><div>A '+costHtml(a.cost,a.tokens,cur)+(a.cost!==null&&a.cost!==undefined&&!a.cost_complete?'<small class="muted" title="'+esc(a.cost_reason||'')+'">(不全)</small>':'')+'</div><div>B '+costHtml(b.cost,b.tokens,cur)+(b.cost!==null&&b.cost!==undefined&&!b.cost_complete?'<small class="muted" title="'+esc(b.cost_reason||'')+'">(不全)</small>':'')+'</div></td>'+
     '<td><div>A '+costAtStartHtml(a)+'</div><div>B '+costAtStartHtml(b)+'</div></td>'+

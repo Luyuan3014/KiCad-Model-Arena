@@ -30,7 +30,7 @@ PAYLOAD = '</script><img src=x onerror="window.__xss=1"><script>window.__xss=2</
 
 def lane(model, effort, score, passed, tid, mode, limit, seconds, calls, tin, *,
          status='已交卷', audit='complete', note='离线测试'):
-    gvals = [32, 10, 18, 22, 12] if model == mA else [28, 8, 16, 20, 10]
+    gvals = [20, 8, 12, 12, 12, 12] if model == mA else [18, 7, 10, 11, 11, 11]
     detail = [dict(group=g, name=f'{g}评分', got=gvals[i], max=mx, ok=gvals[i] >= mx, note=note)
               for i, (g, mx) in enumerate(GROUP_MAX)]
     return dict(
@@ -38,7 +38,7 @@ def lane(model, effort, score, passed, tid, mode, limit, seconds, calls, tin, *,
         events=['pcb_save', 'erc_check'], seconds=seconds, sch=1700000000000, pcb=1700000000000,
         parts=20, nets=17, footprints=20, erc=0, drc=0 if passed else 2,
         open=0 if passed else 1, parity=0, warns=0, audit_status=audit,
-        score_version=1, task_version=1, task_id=tid, limit=limit, mode=mode,
+        score_version=2, task_version=1, task_id=tid, limit=limit, mode=mode,
         tool_failures=1 if mode == 'standard' else 0, truncated_evidence=0,
         usage=dict(input_tokens=tin, cached_input_tokens=tin//2, output_tokens=tin//4,
                    reasoning_output_tokens=tin//10),
@@ -228,7 +228,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             assert data['neighbors'] == {'older': old_id, 'newer': middle_id}
             assert data['snapshot'] is True and data['legacy'] is False
             assert data['brief'] == '标准模式冻结题面'
-            assert len(data['lanes']) == 2 and len(data['lanes'][0]['score_detail']) == 5
+            assert len(data['lanes']) == 2 and len(data['lanes'][0]['score_detail']) == 6
             assert data['lanes'][0]['model'] == mA and data['lanes'][0]['effort'] == eA
             assert data['lanes'][0]['previews']['pcb']['available'] is True
             assert data['lanes'][0]['previews']['pcb']['meta']['focus'] == [20, 15, 200, 160]
@@ -273,7 +273,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             assert code == 200
             assert old_data['snapshot'] is False and old_data['brief'] is None and old_data['legacy'] is True
             assert old_data['mode']['id'] == 'legacy' and old_data['lanes'][0]['effort'] == 'high'
-            assert old_data['lanes'][0]['audit_status'] == 'complete'
+            assert old_data['lanes'][0]['audit_status'] == 'archive' and old_data['lanes'][0]['archive_only'] is True
+            assert old_data['lanes'][0]['score_counted'] is False
             assert old_data['lanes'][0]['previews']['sch'] == {'available': True, 'meta': None}
             assert old_data['lanes'][1]['previews']['sch']['available'] is False
             assert old_data['neighbors'] == {'older': None, 'newer': older_id}
@@ -282,8 +283,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             assert old_data['lanes'][1]['groups'] == {g: [None, mx] for g, mx in GROUP_MAX}
             raw_old = [arena.history_lane(old, side, s, {'currency': '¥', 'models': {}})
                        for side, s in zip('AB', json.loads((old/'results.json').read_text('utf-8')))]
-            assert all(g[0] == 0 for g in raw_old[0]['groups'].values())
-            assert old_data['outcome']['winner'] == 'A'
+            assert all(g[0] is None for g in raw_old[0]['groups'].values())
+            assert old_data['outcome']['winner'] is None and old_data['outcome']['reason'] == 'unscored' and not old_data['outcome']['counted']
 
             # Hostile strings are JSON-escaped in the page source, not executable markup.
             code, _, body = http_request(server.address, f'/rounds/{hostile_id}')
@@ -374,7 +375,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#compareFormalVerdict')).to_have_text('正式判定：A 组胜')
                     expect(page.locator('#compareDataBadge')).to_have_text('数据完整')
                     expect(page.locator('#compareScopeNote')).to_contain_text('磁盘结果')
-                    assert page.locator('#compareGroupsTable tbody tr').count() == 5
+                    assert page.locator('#compareGroupsTable tbody tr').count() == 6
                     assert page.locator('#compareMetricsTable tbody tr').count() == 6
                     a_lane = page.locator('.round-lane[data-side="A"]')
                     expect(a_lane).to_contain_text(arena.OPTIONS[mA]['name'])
@@ -382,7 +383,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(a_lane).to_contain_text('08:40')
                     expect(a_lane).to_contain_text('41')
                     expect(a_lane).to_contain_text(fmt_tok(150000))
-                    assert page.locator('.round-score-card[data-side="A"] tbody tr').count() == 5
+                    assert page.locator('.round-score-card[data-side="A"] tbody tr').count() == 6
                     expect(page.locator('#roundBrief')).to_have_text('标准模式冻结题面')
                     assert page.locator('#roundPrev').get_attribute('href') == f'/rounds/{old_id}'
                     assert page.locator('#roundNext').get_attribute('href') == f'/rounds/{middle_id}'
@@ -455,7 +456,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     # Old round: no snapshot, no transforms, still shows image and zooms; missing side is explicit.
                     page.goto(base_url + f'/rounds/{old_id}', wait_until='domcontentloaded')
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
-                    expect(page.locator('#roundMeta')).to_contain_text('旧版记录')
+                    expect(page.locator('#roundMeta')).to_contain_text('历史档案（不计分）')
                     expect(page.locator('#roundBriefSection')).to_be_hidden()
                     expect(page.locator('#compareDataBadge')).to_have_text('数据不完整')
                     expect(page.locator('#compareMaxGroup')).to_have_text('暂无成对分项数据')

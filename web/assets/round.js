@@ -24,6 +24,7 @@
  };
  const modeLabel=()=>mode.label||({legacy:'传统模式',standard:'标准模式',full:'增强模式',engineer:'自主模式'}[mode.id])||'未知模式';
  const gateInfo=l=>{
+  if(l?.archive_only===true||l?.audit_status==='archive')return {cls:'mut',txt:'历史档案（不计分）'};
   if(l?.audit_status==='complete'){
    if(l.passed===true)return {cls:'ok',txt:'硬门槛通过'};
    if(l.passed===false)return {cls:'no',txt:'未过硬门槛'};
@@ -82,10 +83,10 @@
   const tv=nonNeg(task.task_version??task.version);
   if(tv!==null)chips.push('<span class="round-chip">题 v'+esc(tv)+'</span>');
    const svChip=lanes[0]&&lanes[0].score_version!==undefined?lanes[0].score_version:task.score_version;
-   if(svChip!==undefined&&svChip!==null)chips.push('<span class="round-chip">评分 v'+esc(svChip)+'</span>');
+   if(svChip===2)chips.push('<span class="round-chip">评分 v2</span>');
   const limit=nonNeg(task.limit);
   if(limit!==null)chips.push('<span class="round-chip">限时 '+esc(minsec(limit))+'</span>');
-  if(data.legacy||!data.snapshot)chips.push('<span class="round-chip legacy">旧版记录</span>');
+  if(data.archive_only||data.legacy||!data.snapshot)chips.push('<span class="round-chip legacy">'+(data.archive_only?'历史档案（不计分）':'历史档案')+'</span>');
   chips.push('<span class="round-chip">只读 · 不轮询</span>');
   $('#roundMeta').innerHTML=chips.join('');
   const nav=data.neighbors&&typeof data.neighbors==='object'?data.neighbors:{};
@@ -106,6 +107,7 @@
   else if(counted&&outcome.winner==='tie'){cls='warn';txt='双方平局';}
   else if(outcome&&outcome.reason==='both_failed'){cls='mut';txt='双方均未通过';}
   else if(outcome&&outcome.reason==='mirror'){cls='mut';txt='镜像对局';}
+  else if(outcome&&outcome.reason==='unscored'){cls='mut';txt='历史档案（不计分）';}
   else if(outcome&&outcome.reason&&outcome.reason!=='pending'){cls='mut';txt='不计正式胜负';}
   const box=$('#roundVerdict');
   box.className='round-verdict '+cls;box.hidden=false;
@@ -116,14 +118,16 @@
  function renderLanes(){
   $('#roundLanes').innerHTML=lanes.slice(0,2).map((l,i)=>{
    const side='AB'[i],s=l&&typeof l==='object'?l:{},gate=gateInfo(s);
-   const score=num(s.score),t=s.tokens&&typeof s.tokens==='object'?s.tokens:null;
+   const archive=s.archive_only===true||s.audit_status==='archive';
+   const score=archive?null:num(s.score),t=s.tokens&&typeof s.tokens==='object'?s.tokens:null;
    const tin=t?nonNeg(t.input):null,cached=t?nonNeg(t.cached):null,tout=t?nonNeg(t.output):null,total=t?nonNeg(t.total):null;
    const tokenTitle=t?('输入 '+fmtNum(tin)+' / 缓存 '+fmtNum(cached)+' / 输出 '+fmtNum(tout)):'无 Token 上报';
    const calls=nonNeg(s.calls),sec=nonNeg(s.seconds),fail=nonNeg(s.tool_failures),trunc=nonNeg(s.truncated_evidence);
    const model=modelName(s),mid=typeof s.model==='string'?s.model:'',effort=typeof s.effort==='string'&&s.effort?s.effort:'—';
    const status=typeof s.status==='string'&&s.status?s.status:'—';
    const drcVal=nonNeg(s.drc),rawV=num(s.raw_score);
-   const v2Meta=s.score_version===2?'<div class="round-v2-lane-meta muted" style="padding:4px 11px 8px;font-size:12px">评分 v2 · 原始分（六项合计） '+esc(rawV===null?'—':fmtNum(rawV))+' · 最终分 '+esc(score===null?'—':fmtNum(score))+'</div>':'';
+   const v2Meta=archive?'<div class="round-v2-lane-meta muted" style="padding:4px 11px 8px;font-size:12px">'+esc(s.archive_reason||'旧版/无版本/非法评分版本，仅作不可计分历史档案')+'</div>'
+    :(s.score_version===2?'<div class="round-v2-lane-meta muted" style="padding:4px 11px 8px;font-size:12px">评分 v2 · 原始分（六项合计） '+esc(rawV===null?'—':fmtNum(rawV))+' · 最终分 '+esc(score===null?'—':fmtNum(score))+'</div>':'');
    const stat=(label,val,title)=>'<div class="round-stat"'+(title?' title="'+esc(title)+'"':'')+'><small>'+esc(label)+'</small><strong>'+esc(val)+'</strong></div>';
    const metric=(label,v)=>'<span>'+esc(label)+' <b>'+esc(v===null?'—':String(v))+'</b></span>';
    return '<article class="round-lane" data-side="'+side+'">'+
@@ -264,6 +268,8 @@
  }
 
  function renderV2Extra(s){
+  if(s?.archive_only===true||s?.audit_status==='archive')
+   return '<div class="round-v2-extra" style="padding:4px 11px 10px;border-bottom:1px solid var(--line);font-size:12px;line-height:1.5"><b>历史档案（不计分）</b><div class="muted" style="margin-top:4px">'+esc(s.archive_reason||'旧版/无版本/非法评分版本，不补算、不计胜负及均分、不写回。')+'</div></div>';
   const stLabel={pass:'通过',fail:'失败',unknown:'无法推断'};
   const ulStyle='margin:4px 0;padding-left:18px',liStyle='margin-bottom:4px;overflow-wrap:anywhere';
   const rawV=num(s.raw_score),scV=num(s.score);
@@ -278,16 +284,16 @@
    :'<p class="muted" style="margin:4px 0">'+(s.passed===true&&s.audit_status==='complete'?'硬门槛通过。':'未保存具体原因。')+'</p>';
   const fc=Array.isArray(s.functional_checks)?s.functional_checks.filter(r=>r&&typeof r==='object'):[];
   const cyc=fc.find(r=>r.rule==='five_step_cycle');
-  const cycHtml=cyc?('<p style="margin:4px 0;overflow-wrap:anywhere"><b>五拍循环结论</b>（'+esc(stLabel[cyc.status]||cyc.status||'—')+'）：'+esc(cyc.actual||'')+'</p>')
-   :'<p class="muted" style="margin:4px 0">无五拍循环推演记录。</p>';
+  const cycHtml=cyc?('<p style="margin:4px 0;overflow-wrap:anywhere"><b>五拍循环结论</b>（'+esc(stLabel[cyc.status]||cyc.status||'—')+'）：'+esc(cyc.actual||'')+'</p>'):'';
+  const funcTitle=cyc?'五拍循环与引脚功能核对':'功能规则核对';
   const fcItems=fc.map(r=>'<li style="'+liStyle+'"><b>'+esc(r.name||r.rule||'')+'</b>［'+esc(stLabel[r.status]||r.status||'—')+'］<br>期望：'+esc(r.expected||'')+'<br>实际：'+esc(r.actual||'')+'<br><small class="muted">影响：'+esc(r.impact||'')+'</small></li>').join('');
   return '<div class="round-v2-extra" style="padding:4px 11px 10px;border-bottom:1px solid var(--line);font-size:12px;line-height:1.5">'
    +'<div style="margin:4px 0 6px"><b>最终分</b> '+esc(scV===null?'—':fmtNum(scV))+' / 100 · <b>原始分（六项合计）</b> '+esc(rawV===null?'—':fmtNum(rawV))+' · 评分 v2</div>'
    +'<div style="font-weight:600;margin-top:6px">封顶原因与实际上限</div><ul style="'+ulStyle+'">'+capsItems+'</ul>'
    +'<div style="font-weight:600;margin-top:6px">硬门槛与复核结果</div>'+prHtml
-   +'<div style="font-weight:600;margin-top:6px">五拍循环与引脚功能核对</div>'+cycHtml
-   +'<details class="round-func-list"><summary>逐条引脚功能规则（'+fc.length+' 条）</summary><ul style="'+ulStyle+'">'+fcItems+'</ul></details>'
-   +'<div class="muted" style="margin-top:4px;font-size:11px">'+esc('仅验证指定电路的网表连接与逻辑推演，未进行 SPICE 仿真或实物验证')+'</div>'
+   +'<div style="font-weight:600;margin-top:6px">'+funcTitle+'</div>'+cycHtml
+   +'<details class="round-func-list"><summary>逐条功能规则（'+fc.length+' 条）</summary><ul style="'+ulStyle+'">'+fcItems+'</ul></details>'
+   +'<div class="muted" style="margin-top:4px;font-size:11px">'+esc(s.scope_note||'按统一 V2 规则核验当前源文件、网表与报告')+'</div>'
    +'</div>';
  }
 
@@ -308,7 +314,7 @@
      return '<tr><td>'+esc(g||'—')+'</td><td>'+esc(n||'—')+'</td><td class="score">'+esc(sc)+'</td><td class="note">'+esc(note||'—')+'</td></tr>';
     }).join('')+'</tbody></table>';
    }
-   return '<article class="round-score-card" data-side="'+side+'"><h3><span class="lane-tag '+side.toLowerCase()+'">'+side+'</span><span>'+esc(model)+'</span><span class="round-effort">'+esc(effort)+'</span></h3>'+(s.score_version===2?renderV2Extra(s):'')+body+'</article>';
+   return '<article class="round-score-card" data-side="'+side+'"><h3><span class="lane-tag '+side.toLowerCase()+'">'+side+'</span><span>'+esc(model)+'</span><span class="round-effort">'+esc(effort)+'</span></h3>'+renderV2Extra(s)+body+'</article>';
   }).join('');
   $('#roundScoreDetail').innerHTML='<div class="round-score-grid">'+cards+'</div>';
  }function renderBrief(){
