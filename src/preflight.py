@@ -17,7 +17,8 @@ from verify import verify_board
 
 
 def server_settings(folder, mode):
-    conf = tomllib.loads((Path.home()/'.codex/config.toml').read_text('utf-8-sig'))
+    home = Path(os.environ['CODEX_HOME']) if os.environ.get('CODEX_HOME') else Path.home()/'.codex'
+    conf = tomllib.loads((home/'config.toml').read_text('utf-8-sig'))
     server = conf['mcp_servers']['kicad-mcp-pro']
     env = {**server['env'], **mcp_environment(folder, mode)}
     return StdioServerParameters(command=server['command'], args=server.get('args', []), cwd=str(folder), env=env)

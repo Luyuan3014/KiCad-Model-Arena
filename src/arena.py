@@ -1,33 +1,111 @@
-import os, sys, json, tomllib, subprocess, time, threading, shutil, re, math, statistics, hashlib, copy
+import os, sys, json, tomllib, subprocess, time, threading, shutil, re, math, statistics, hashlib, copy, importlib.machinery, uuid
 from html import escape
 from string import Template
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT/'src'
-CONF = tomllib.loads((Path.home()/'.codex/config.toml').read_text('utf-8-sig'))
 MCP = 'kicad-mcp-pro'
-CLI = Path(CONF['mcp_servers'][MCP]['env']['KICAD_MCP_KICAD_CLI'])
-CODEX = next((Path(os.environ['APPDATA'])/'npm/node_modules/@openai/codex').rglob('codex.exe'))
 DEFAULTS = ['global:kimi-k3.2-flash','global:deepseek-v4.1-flash']
 NAMES = dict(zip(DEFAULTS, ['Kimi K3.2 Flash','DeepSeek V4.1 Flash · 1214']))
-CATALOG = json.loads((Path.home()/'.codex'/CONF['model_catalog_json']).read_text('utf-8-sig'))
-MODELS = {m['slug']:m for m in CATALOG.pop('models')}
+
+def _codex_dir():
+    custom=os.environ.get('CODEX_HOME')
+    return Path(custom) if custom else Path.home()/'.codex'
+
+def _is_file(p):
+    if not p:return False
+    try:return Path(p).is_file()
+    except (OSError,ValueError,TypeError):return False
+
+def _valid_token(s):
+    return isinstance(s,str) and bool(s) and s==s.strip() and not any(c.isspace() or ord(c)<32 for c in s)
+
+def _conf_cli(conf):
+    if not isinstance(conf,dict):return None
+    servers=conf.get('mcp_servers')
+    srv=servers.get(MCP) if isinstance(servers,dict) else None
+    env=srv.get('env') if isinstance(srv,dict) else None
+    raw=env.get('KICAD_MCP_KICAD_CLI') if isinstance(env,dict) else None
+    if not isinstance(raw,str) or not raw.strip():return None
+    try:return Path(raw)
+    except (OSError,ValueError):return None
+
+def _find_codex():
+    appdata=os.environ.get('APPDATA')
+    if not appdata:return None
+    try:return next((Path(appdata)/'npm/node_modules/@openai/codex').rglob('codex.exe'),None)
+    except OSError:return None
+
+def _default_kipy():
+    appdata=os.environ.get('APPDATA')
+    return Path(appdata)/'uv/tools/kicad-mcp-pro/Scripts/python.exe' if appdata else None
 
 def model_options(models):
     options={}
-    for slug,m in models.items():
+    for slug,m in (models.items() if isinstance(models,dict) else ()):
+        if not _valid_token(slug) or not isinstance(m,dict):continue
         if m.get('visibility','list')!='list' or not m.get('supported_in_api',True):continue
         # The local proxy also lists image and video generators as text models.
         if re.search(r'(^|[/:-])(image|seedream|seedance)(-|$)',slug,re.I):continue
-        efforts=[item['effort'] for item in m.get('supported_reasoning_levels') or []]
+        levels=m.get('supported_reasoning_levels')
+        efforts=[item['effort'] for item in levels if isinstance(item,dict) and _valid_token(item.get('effort'))] if isinstance(levels,list) else []
+        efforts=list(dict.fromkeys(efforts))
         if not efforts:continue
         default=m.get('default_reasoning_level')
         options[slug]=dict(name=NAMES.get(slug) or m.get('display_name') or slug,
                            efforts=efforts,default=default if default in efforts else efforts[0])
     return options
 
-OPTIONS=model_options(MODELS)
-if not OPTIONS:raise RuntimeError('本地模型目录中没有可选的参赛模型')
+def _read_disk_runtime():
+    conf={};conf_error=None
+    try:
+        parsed=tomllib.loads((_codex_dir()/'config.toml').read_text('utf-8-sig'))
+        if isinstance(parsed,dict):conf=parsed
+        else:conf_error='config.toml 顶层格式无效'
+    except FileNotFoundError:
+        conf_error='未找到 config.toml，请先完成 Codex 配置'
+    except (OSError,ValueError):
+        conf_error='config.toml 读取失败或 TOML 语法损坏'
+    cli=_conf_cli(conf)
+    codex=_find_codex()
+    catalog={};models={};options={};catalog_error=None
+    rel=conf.get('model_catalog_json') if isinstance(conf,dict) else None
+    if not isinstance(rel,str) or not rel.strip():
+        catalog_error='未在 config.toml 中配置 model_catalog_json'
+    else:
+        try:
+            p=Path(rel)
+            cpath=p if p.is_absolute() else _codex_dir()/p
+            raw=json.loads(cpath.read_text('utf-8-sig'))
+            if not isinstance(raw,dict) or not isinstance(raw.get('models'),list):
+                catalog_error='模型目录缺少有效的 models 数组'
+            else:
+                catalog={k:v for k,v in raw.items() if k!='models'}
+                models={m['slug']:m for m in raw['models'] if isinstance(m,dict) and _valid_token(m.get('slug'))}
+                options=model_options(models)
+        except FileNotFoundError:
+            catalog_error='model_catalog_json 指向的模型目录文件不存在'
+        except (OSError,ValueError,TypeError):
+            catalog_error='模型目录文件无法读取或 JSON 格式损坏'
+    return dict(conf=conf,cli=cli,codex=codex,catalog=catalog,models=models,options=options,
+                conf_error=conf_error,catalog_error=catalog_error)
+
+CONF={};CATALOG={};MODELS={};OPTIONS={}
+CLI=None;CODEX=None
+
+def _install_runtime(env):
+    global CONF,CATALOG,MODELS,OPTIONS,CLI,CODEX
+    new_models=copy.deepcopy(env['models']) if isinstance(env['models'],dict) else {}
+    new_options=copy.deepcopy(env['options']) if isinstance(env['options'],dict) else {}
+    for m in new_options:new_models.setdefault(m,{'slug':m})
+    CONF=copy.deepcopy(env['conf']) if isinstance(env['conf'],dict) else {}
+    CATALOG=copy.deepcopy(env['catalog']) if isinstance(env['catalog'],dict) else {}
+    MODELS=new_models
+    OPTIONS=new_options
+    CLI=env['cli'];CODEX=env['codex']
+
+_install_runtime(_read_disk_runtime())
+
 from arena_tools import DEFAULT_MODE, LEGACY_TOOLS, MODE_IDS, MODES, MODE_TOOLS, mcp_environment
 TOOLS=LEGACY_TOOLS
 REPEAT_ROUNDS=(1,3,5)
@@ -54,22 +132,27 @@ def mode_tools(mode):
     return list(MODE_TOOLS[mode])
 
 _DEP_CACHE=None
+_DEP_CACHE_KEY=None
 _DEP_CACHE_AT=0.0
 def dependency_status():
-    global _DEP_CACHE,_DEP_CACHE_AT
+    global _DEP_CACHE,_DEP_CACHE_KEY,_DEP_CACHE_AT
+    conf=CONF if isinstance(CONF,dict) else {}
+    servers=conf.get('mcp_servers') if isinstance(conf.get('mcp_servers'),dict) else {}
+    srv=servers.get(MCP) if isinstance(servers.get(MCP),dict) else {}
+    env=srv.get('env') if isinstance(srv.get('env'),dict) else {}
+    key=(str(CLI) if CLI else '',tuple(sorted((k,v) for k,v in env.items() if isinstance(k,str) and isinstance(v,str))))
     now=time.monotonic()
-    if _DEP_CACHE is not None and now-_DEP_CACHE_AT<30:return _DEP_CACHE
-    env=CONF['mcp_servers'][MCP].get('env',{})
+    if _DEP_CACHE is not None and _DEP_CACHE_KEY==key and now-_DEP_CACHE_AT<30:return _DEP_CACHE
     fr_jar,fr_java,fr_cli=env.get('KICAD_MCP_FREEROUTING_JAR'),env.get('KICAD_MCP_JAVA_EXECUTABLE'),env.get('KICAD_MCP_FREEROUTING_CLI')
-    jar_ok=bool(fr_jar and Path(fr_jar).is_file())
-    java_ok=bool(Path(fr_java).is_file() if fr_java else shutil.which('java'))
-    cli_ok=bool(fr_cli and Path(fr_cli).is_file())
+    jar_ok=_is_file(fr_jar)
+    java_ok=_is_file(fr_java) if fr_java else bool(shutil.which('java'))
+    cli_ok=_is_file(fr_cli)
     fr_ok=bool((jar_ok and java_ok) or cli_ok)
     ng_env=env.get('KICAD_MCP_NGSPICE_CLI')
-    ng_cands=[ng_env,shutil.which('ngspice'),str(Path(CLI).parent/'ngspice.exe'),
+    ng_cands=[ng_env,shutil.which('ngspice'),str(Path(CLI).parent/'ngspice.exe') if CLI else None,
               r'C:\Program Files\KiCad\11.0\bin\ngspice.exe',r'C:\Program Files\KiCad\10.0\bin\ngspice.exe',
               r'C:\Program Files\KiCad\9.0\bin\ngspice.exe']
-    ng_ok=any(p and Path(p).is_file() for p in ng_cands)
+    ng_ok=any(_is_file(p) for p in ng_cands)
     _DEP_CACHE={
         'freerouting':{'available':fr_ok,'label':'FreeRouting 自动布线',
             'detail':('本地 JAR 与 Java 已就绪（可设 use_docker=false）' if jar_ok and java_ok else
@@ -77,6 +160,7 @@ def dependency_status():
         'ngspice':{'available':ng_ok,'label':'ngspice 电路仿真',
             'detail':'ngspice 可执行文件可用' if ng_ok else '未检测到 ngspice CLI：仅仿真配置与网表导出可用（open-led 裁判另有 DLL 双工况验算）'},
     }
+    _DEP_CACHE_KEY=key
     _DEP_CACHE_AT=now
     return _DEP_CACHE
 
@@ -109,7 +193,7 @@ def command(folder,model,effort,mode=DEFAULT_MODE):
           '--web-search','disabled','-m',model,'--effort',effort,'-s','read-only','--color','never']
     for feat in ['plugins','apps','mcp_connection_sharing','mcp_lazy_stdio_startup','shell_tool']:
         args += ['--disable',feat]
-    for other in CONF['mcp_servers']:
+    for other in (CONF.get('mcp_servers',{}) if isinstance(CONF,dict) and isinstance(CONF.get('mcp_servers'),dict) else {}):
         if other!=MCP: args+=['-c',f'mcp_servers.{other}.enabled=false']
     prefix=f'mcp_servers.{MCP}.'
     args+=['-c',prefix+'enabled_tools='+json.dumps(tools)]
@@ -136,7 +220,7 @@ import tasks
 DEFAULT_TASK=tasks.get_task(tasks.DEFAULT_TASK_ID)
 DEFAULT_LIMIT=DEFAULT_TASK['limit'] if DEFAULT_TASK else 2700
 HIDE=subprocess.CREATE_NO_WINDOW
-KIPY=Path(os.environ['APPDATA'])/'uv/tools/kicad-mcp-pro/Scripts/python.exe'
+KIPY=_default_kipy()
 RUNS=ROOT/'Runs'
 PRICING_FILE=ROOT/'pricing.json'
 lock=threading.Lock()
@@ -243,26 +327,177 @@ def clean_preflight_info(v):
         out['unavailable_optional']=[n for n in uo[:200] if isinstance(n,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,80}',n)]
     return out
 
-def fresh(choices=None,mode=DEFAULT_MODE):
+def fresh(choices=None,mode=DEFAULT_MODE,options=None,models=None):
     if not valid_mode(mode):raise ValueError('未知运行模式')
+    opts=OPTIONS if options is None else options
+    mdl=MODELS if models is None else models
+    placeholder=False
     if choices is None:
-        available=list(OPTIONS)
-        choices=[]
-        for i,model in enumerate(DEFAULTS):
-            if model not in OPTIONS:model=available[i%len(available)]
-            choices.append(dict(model=model,effort=OPTIONS[model]['default']))
+        available=list(opts)
+        if not available:
+            choices=[dict(model='',effort='') for _ in range(2)]
+            placeholder=True
+        else:
+            choices=[]
+            for i,model in enumerate(DEFAULTS):
+                if model not in opts:model=available[i%len(available)]
+                choices.append(dict(model=model,effort=opts[model]['default']))
     if not isinstance(choices,list) or len(choices)!=2:raise ValueError('请选择两位选手')
     result=[]
     for choice in choices:
         if not isinstance(choice,dict):raise ValueError('参赛设置无效')
         model,effort=choice.get('model'),choice.get('effort')
-        if not isinstance(model,str) or model not in OPTIONS:raise ValueError('请选择本机可用的模型')
-        if effort not in OPTIONS[model]['efforts']:raise ValueError('所选模型不支持该思考强度')
-        policy=lane_catalog_entry(model,mode).get('truncation_policy') if model in MODELS else None
+        if not (placeholder and model=='' and effort==''):
+            if not _valid_token(model) or model not in opts:raise ValueError('请选择本机可用的模型')
+            if not _valid_token(effort) or effort not in opts[model].get('efforts',[]):raise ValueError('所选模型不支持该思考强度')
+        policy=lane_catalog_entry(model,mode).get('truncation_policy') if model in mdl else None
         result.append(dict(model=model,effort=effort,mode=mode,status='等待开赛',calls=0,events=[],seconds=0,sch=0,pcb=0,usage={},
                            truncation_policy=policy,
                            score=None,score_detail=[],audit_status='pending',tool_failures=0,tool_failure_kinds={},truncated_evidence=0))
     return result
+
+def _command_ok(cmd):
+    if not isinstance(cmd,str) or not cmd.strip():return False
+    try:return _is_file(cmd) or bool(shutil.which(cmd))
+    except (OSError,ValueError):return False
+
+def _has_kipy(kipy):
+    if not _is_file(kipy):return False
+    try:
+        venv=Path(kipy).parent.parent
+        candidates=[venv/'Lib/site-packages']
+        lib=venv/'lib'
+        if lib.is_dir():candidates.extend(lib.glob('python*/site-packages'))
+        for sp in candidates:
+            if sp.is_dir() and importlib.machinery.PathFinder.find_spec('kipy',[str(sp)]) is not None:
+                return True
+    except Exception:pass
+    return False
+
+def _check_output_dir(runs):
+    probe=None
+    created=False
+    try:
+        target=Path(runs)
+        if target.exists():
+            if not target.is_dir():raise OSError('not a directory')
+            probe_base=target
+        else:
+            if target.is_symlink():raise OSError('dangling symlink')
+            probe_base=target.parent
+            while not probe_base.exists():
+                if probe_base.parent==probe_base:raise OSError('no writable ancestor')
+                probe_base=probe_base.parent
+            if not probe_base.is_dir():raise OSError('ancestor not a directory')
+        probe=probe_base/('.arena-preflight-'+uuid.uuid4().hex)
+        probe.mkdir()
+        created=True
+        f=probe/'arena-probe.txt'
+        f.write_text('ok',encoding='utf-8')
+        if f.read_text(encoding='utf-8')!='ok':raise OSError('probe verify failed')
+        return 'ok','输出目录可创建临时目录并写入测试文件'
+    except Exception:
+        return 'error','输出目录不可写或无法创建临时测试文件，请检查目录权限与磁盘空间'
+    finally:
+        if created and probe is not None:
+            try:shutil.rmtree(probe,ignore_errors=True)
+            except Exception:pass
+
+def _build_preflight(env,choices=None,task_id=None,mode=None):
+    items=[]
+    def add(name,fn):
+        try:status,message=fn()
+        except Exception:status,message='error',name+'检查未完成，请检查本机配置后重新检查'
+        items.append(dict(name=name,status=status,message=message))
+
+    def check_conf():
+        if env.get('conf_error') or not isinstance(env.get('conf'),dict) or not env['conf']:
+            return 'error',env.get('conf_error') or 'config.toml 为空或格式无效，请检查 Codex 配置'
+        return 'ok','config.toml 可读取且格式有效'
+    add('Codex 配置',check_conf)
+
+    add('Codex',lambda: ('ok','已找到 Codex CLI（codex.exe）') if _is_file(env.get('codex'))
+        else ('error','未找到 Codex CLI（codex.exe），请安装 npm 版 @openai/codex 并检查 APPDATA'))
+
+    def check_cli():
+        if _is_file(env.get('cli')):return 'ok','kicad-cli 文件存在且路径有效'
+        return 'error','KiCad CLI 未配置或文件不存在，请检查 KICAD_MCP_KICAD_CLI'
+    add('KiCad CLI',check_cli)
+
+    add('KiPy',lambda: ('ok','KiPy Python 环境与 kipy 包可用') if _has_kipy(KIPY)
+        else ('error','KiPy 环境不可用：解释器或 kipy 包缺失，请检查 kicad-mcp-pro 的 uv 工具环境'))
+
+    def check_mcp():
+        conf=env.get('conf') if isinstance(env.get('conf'),dict) else {}
+        servers=conf.get('mcp_servers') if isinstance(conf.get('mcp_servers'),dict) else {}
+        srv=servers.get(MCP) if isinstance(servers.get(MCP),dict) else None
+        if srv is None:return 'error',f'未在 config.toml 配置 mcp_servers.{MCP}'
+        if srv.get('enabled',True) is False:return 'error',f'MCP {MCP} 已被禁用（enabled=false），请启用后重新检查'
+        if not _command_ok(srv.get('command')):return 'error',f'MCP {MCP} 的 command 缺失或不可执行'
+        args=srv.get('args',[])
+        if not isinstance(args,list) or not all(isinstance(a,str) for a in args):return 'error',f'MCP {MCP} 的 args 格式无效'
+        menv=srv.get('env')
+        if not isinstance(menv,dict):return 'error',f'MCP {MCP} 缺少 env 环境变量表'
+        cli_val=menv.get('KICAD_MCP_KICAD_CLI')
+        if not isinstance(cli_val,str) or not cli_val.strip():return 'error',f'MCP {MCP} 未配置 KICAD_MCP_KICAD_CLI'
+        return 'ok',f'MCP {MCP} stdio 配置完整，服务命令可解析'
+    add('MCP 配置',check_mcp)
+
+    def check_models():
+        if env.get('catalog_error'):return 'error',env['catalog_error']
+        opts=env.get('options') if isinstance(env.get('options'),dict) else {}
+        if not opts:return 'error','本地模型目录中没有可选的参赛模型，或模型均无可用的思考档位'
+        for k,v in opts.items():
+            if not _valid_token(k) or not isinstance(v,dict) or not isinstance(v.get('efforts'),list) or not v['efforts'] or not all(_valid_token(e) for e in v['efforts']) or v.get('default') not in v['efforts']:
+                return 'error','部分模型的思考档位配置无效'
+        if choices is not None:
+            if not isinstance(choices,list) or len(choices)!=2 or not all(isinstance(c,dict) for c in choices):
+                return 'error','两侧参赛模型与思考强度格式无效'
+            for side,c in zip('AB',choices):
+                m,e=c.get('model'),c.get('effort')
+                if not _valid_token(m) or m not in opts:return 'error',f'{side} 组所选模型不在当前可用模型目录中'
+                if not _valid_token(e) or e not in opts[m]['efforts']:
+                    safe_e=re.sub(r'[^A-Za-z0-9_.-]','?',str(e))[:40]
+                    return 'error',f'{side} 组模型不支持所选思考强度/档位（{safe_e}）'
+        return 'ok',f'{len(opts)} 个可用模型及思考档位有效'+('，两侧选择与档位匹配' if choices is not None else '')
+    add('可用模型及档位',check_models)
+
+    def check_task():
+        tid=task_id if isinstance(task_id,str) and task_id else tasks.DEFAULT_TASK_ID
+        if not isinstance(tid,str) or not tasks.ID_RE.fullmatch(tid):return 'error','赛题 ID 无效'
+        if mode is not None and not task_mode_allowed(tid,mode):return 'error',f'赛题 {tid} 不支持所选运行模式'
+        t=tasks.get_task(tid)
+        if not t:return 'error',f'赛题未注册或启动时校验未通过（{tid}）；恢复题目文件后若仍未识别请重启服务'
+        try:
+            rt=tasks.revalidate(t)
+            brief=tasks.read_brief(rt)
+            if not brief:raise ValueError('empty brief')
+            brief.decode('utf-8')
+            _read_trio(rt)
+        except Exception:
+            return 'error','赛题定义、task.json、题面或初始工程三件套缺失/无效，请修复后重新检查'
+        return 'ok',f'赛题 {tid} 的定义、题面与初始工程三件套有效'
+    add('赛题与初始工程',check_task)
+
+    add('输出目录可写性',lambda: _check_output_dir(RUNS))
+
+    def check_pricing():
+        pricing=load_pricing()
+        targets=[]
+        if isinstance(choices,list):
+            targets=[c.get('model') for c in choices if isinstance(c,dict) and isinstance(c.get('model'),str)]
+        if not targets:
+            targets=list(env.get('options',{}))[:2] if isinstance(env.get('options'),dict) else []
+        targets=list(dict.fromkeys(targets))
+        models_p=pricing.get('models') if isinstance(pricing,dict) and isinstance(pricing.get('models'),dict) else {}
+        default_p=pricing.get('default') if isinstance(pricing,dict) else None
+        missing=[m for m in targets if not models_p.get(m) and not default_p]
+        if targets and not missing:return 'ok','参赛模型单价已配置（仅作 Token 成本估算，非账单）'
+        prefix=f'{len(missing)} 个参赛模型未配置单价' if targets else '未配置模型单价'
+        return 'warn',prefix+'，仍可开赛；成本将显示未设单价，可在右上角单价设置中补充'
+    add('模型单价',check_pricing)
+
+    return dict(ready=all(x['status']!='error' for x in items),checks=items)
 
 def _valid_num(v):
     if isinstance(v,bool) or not isinstance(v,(int,float)):return False
@@ -598,9 +833,12 @@ def ensure_score(folder,side,s):
 
 RUN_ID=r'\d{8}-\d{6}-\d{6}'
 def round_folder(name):
-    folder=RUNS/name
-    if re.fullmatch(RUN_ID,name) and folder.is_dir() and folder.resolve()==RUNS.resolve()/name:
-        return folder
+    if not isinstance(name,str):return None
+    try:
+        folder=RUNS/name
+        if re.fullmatch(RUN_ID,name) and folder.is_dir() and folder.resolve()==RUNS.resolve()/name:
+            return folder
+    except (OSError,ValueError):pass
 
 def _round_file(folder,rel):
     if not folder:return None
@@ -620,7 +858,9 @@ def valid_result(s):
             and isinstance(s.get('usage',{}),dict))
 
 def latest():
-    for f in sorted(RUNS.glob('*/results.json'),key=lambda p:p.parent.name,reverse=True):
+    try:files=sorted(RUNS.glob('*/results.json'),key=lambda p:p.parent.name,reverse=True)
+    except OSError:files=[]
+    for f in files:
         try:
             if not round_folder(f.parent.name) or f.is_symlink():continue
             saved=json.loads(f.read_bytes())
@@ -902,20 +1142,42 @@ def lane(index,barrier):
             for file in [folder/f'~{project}.kicad_pro.lck',folder.parent/(folder.name+'.catalog.json')]:
                 file.unlink(missing_ok=True)
 
-def _prepare_next_round(spec,index):
-    global run_dir,lanes,round_ctx,start_time
-    folder=RUNS/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+def _create_round_dir(meta,brief_text,mode,total,index=1,series_id=None):
+    root=Path(RUNS)
+    root_existed=root.exists()
+    root.mkdir(parents=True,exist_ok=True)
+    folder=root/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
     while folder.exists():
         time.sleep(.002)
-        folder=RUNS/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
-    folder.mkdir(parents=True)
+        folder=root/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+    sid=series_id or folder.name
+    staging=root/('.staging-'+uuid.uuid4().hex)
+    created=False
+    try:
+        staging.mkdir()
+        created=True
+        doc={'task':meta,'brief':brief_text,'mode':mode,'series':dict(id=sid,index=index,total=total)}
+        (staging/'task.json').write_text(json.dumps(doc,ensure_ascii=False,indent=2),encoding='utf-8')
+        os.replace(staging,folder)
+        created=False
+    except BaseException:
+        if created:
+            try:shutil.rmtree(staging,ignore_errors=True)
+            except Exception:pass
+        if not root_existed:
+            try:root.rmdir()
+            except OSError:pass
+        raise
+    return folder,sid
+
+def _prepare_next_round(spec,index):
+    global run_dir,lanes,round_ctx,start_time
     meta=spec['meta']
-    ser=dict(id=spec['series_id'],index=index,total=spec['total'])
-    (folder/'task.json').write_text(json.dumps({'task':meta,'brief':spec['brief_text'],'mode':spec['mode'],'series':ser},ensure_ascii=False,indent=2),encoding='utf-8')
     next_lanes=fresh(spec['choices'],mode=spec['mode'])
     for s in next_lanes:
         s.update(task_id=meta['id'],task_version=meta.get('task_version',meta.get('version',1)),
                  score_version=meta['score_version'],limit=meta['limit'],project=meta['project'])
+    folder,_=_create_round_dir(meta,spec['brief_text'],spec['mode'],spec['total'],index=index,series_id=spec['series_id'])
     next_ctx={'dir':folder,'task':meta,'brief':spec['brief_text'],'trio':spec['trio'],'mode':spec['mode']}
     with publish_lock:
         run_dir=folder
@@ -940,7 +1202,11 @@ def race():
         series_stop_reason=None
         for idx in range(1,total+1):
             if stop.is_set() or series_abort.is_set():break
-            if idx>1:_prepare_next_round(spec,idx)
+            if idx>1:
+                try:_prepare_next_round(spec,idx)
+                except Exception:
+                    series_stop_reason='后续轮次目录创建失败'
+                    break
             with publish_lock:series_state=dict(index=idx,total=total,completed=idx-1)
             barrier=threading.Barrier(2,action=bell)
             workers=[threading.Thread(target=lane,args=(i,barrier)) for i in range(2)]
@@ -1362,7 +1628,9 @@ def build_history():
 
 def _build_history_uncached():
     pricing=load_pricing();rounds=[];agg={}
-    for f in sorted(RUNS.glob('*/results.json'),key=lambda p:p.parent.name,reverse=True):
+    try:files=sorted(RUNS.glob('*/results.json'),key=lambda p:p.parent.name,reverse=True)
+    except OSError:files=[]
+    for f in files:
         folder=round_folder(f.parent.name)
         if not folder or f.is_symlink():continue
         try:
@@ -1748,6 +2016,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(round_error_page('轮次编号或路径无效',bool(busy)),'text/html',code=404)
         if path=='/tasks':
             return self.reply(json.dumps([tasks.public_task(t) for t in tasks.REGISTRY.values()],ensure_ascii=False),'application/json')
+        if path=='/preflight':
+            qs=parse_qs(split.query,keep_blank_values=True)
+            tids=qs.get('task_id',[])
+            tid=tids[0] if len(tids)==1 else None
+            mds=qs.get('mode',[])
+            md=mds[0] if len(mds)==1 else None
+            choices=None
+            if 'lanes' in qs:
+                vals=qs['lanes']
+                try:choices=json.loads(vals[0]) if len(vals)==1 else None
+                except (ValueError,TypeError):choices=None
+                if choices is None:choices=[{},{}]
+            env_rt=_read_disk_runtime()
+            report=_build_preflight(env_rt,choices=choices,task_id=tid,mode=md)
+            if not env_rt.get('conf_error') and not env_rt.get('catalog_error'):
+                with lock:
+                    if not busy:_install_runtime(env_rt)
+            return self.reply(json.dumps(report,ensure_ascii=False),'application/json')
         if path=='/brief':
             ids=parse_qs(split.query,keep_blank_values=True).get('task_id')
             if ids is None:data=round_brief_bytes()
@@ -1835,24 +2121,34 @@ class Handler(BaseHTTPRequestHandler):
                     brief_text=brief_bytes.decode('utf-8')
                     trio=_read_trio(t)
                 except (ValueError,OSError,KeyError):return self.reply('赛题定义、题面或初始工程无效',code=400)
-                try:next_lanes=fresh(choices,mode=mode)
-                except ValueError as e:return self.reply(str(e),code=400)
+                env_rt=_read_disk_runtime()
+                next_lanes=None;choice_err=None
+                try:next_lanes=fresh(choices,mode=mode,options=env_rt['options'],models=env_rt['models'])
+                except ValueError as e:choice_err=str(e)
+                pf=_build_preflight(env_rt,task_id=task_id,mode=mode)
+                if not pf['ready']:
+                    bad=[x for x in pf['checks'] if x['status']=='error']
+                    detail='；'.join(f"{x['name']}：{x['message']}" for x in bad[:4])
+                    return self.reply('环境预检未通过，未创建轮次：'+detail,code=409)
+                if choice_err:return self.reply(choice_err,code=400)
                 meta=tasks.public_task(t)
                 for s in next_lanes:
                     s.update(task_id=t['id'],task_version=t['version'],score_version=t['score_version'],limit=t['limit'],project=t['project'])
+                prev=(run_dir,lanes,round_ctx,series_plan,series_state,series_stop_reason,busy)
+                try:
+                    new_dir,series_id=_create_round_dir(meta,brief_text,mode,rounds,index=1)
+                    next_ctx={'dir':new_dir,'task':meta,'brief':brief_text,'trio':trio,'mode':mode}
+                    next_plan={'total':rounds,'meta':meta,'brief_text':brief_text,'trio':trio,'mode':mode,
+                               'choices':[{'model':s['model'],'effort':s['effort']} for s in next_lanes],'series_id':series_id}
+                    next_state={'index':1,'total':rounds,'completed':0}
+                except Exception:
+                    return self.reply('创建轮次目录或写入 task.json 失败，已保留原轮次',code=500)
                 with publish_lock:
-                    run_dir=RUNS/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
-                    while run_dir.exists():
-                        time.sleep(.002)
-                        run_dir=RUNS/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
-                    run_dir.mkdir(parents=True)
-                    series_id=run_dir.name
-                    (run_dir/'task.json').write_text(json.dumps({'task':meta,'brief':brief_text,'mode':mode,
-                        'series':{'id':series_id,'index':1,'total':rounds}},ensure_ascii=False,indent=2),encoding='utf-8')
-                    round_ctx={'dir':run_dir,'task':meta,'brief':brief_text,'trio':trio,'mode':mode}
-                    series_plan={'total':rounds,'meta':meta,'brief_text':brief_text,'trio':trio,'mode':mode,
-                                 'choices':[{'model':s['model'],'effort':s['effort']} for s in next_lanes],'series_id':series_id}
-                    series_state={'index':1,'total':rounds,'completed':0}
+                    _install_runtime(env_rt)
+                    run_dir=new_dir
+                    round_ctx=next_ctx
+                    series_plan=next_plan
+                    series_state=next_state
                     series_stop_reason=None
                     lanes=next_lanes
                     start_time=None
@@ -1860,7 +2156,14 @@ class Handler(BaseHTTPRequestHandler):
                 stop.clear()
                 round_abort.clear()
                 series_abort.clear()
-                threading.Thread(target=race).start()
+                try:
+                    threading.Thread(target=race).start()
+                except Exception:
+                    with publish_lock:
+                        run_dir,lanes,round_ctx,series_plan,series_state,series_stop_reason,busy=prev
+                    shutil.rmtree(new_dir,ignore_errors=True)
+                    return self.reply('启动赛程线程失败，已保留原轮次',code=500)
+                return self.reply('OK')
             elif self.path=='/pricing':
                 try:
                     size=int(self.headers.get('Content-Length','0'))
