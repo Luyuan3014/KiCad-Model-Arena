@@ -548,8 +548,84 @@ def run_http_cases():
                     p.stop()
 
 
+def run_direct_catalog_post_case():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        env = write_fake_env(tmp/'env')
+        runs = tmp/'runs'
+        rid, old_dir, old_lanes = seed_old_round(runs)
+        server = arena.ThreadingHTTPServer(('127.0.0.1', 0), arena.Handler)
+        server.address = '127.0.0.1:' + str(server.server_port)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        orig_runtime = dict(conf=arena.CONF, catalog=arena.CATALOG, models=arena.MODELS,
+                            options=arena.OPTIONS, cli=arena.CLI, codex=arena.CODEX)
+        real_lock = arena.publish_lock
+        class TrackedLock:
+            def __init__(self):
+                self.depth = 0
+            def __enter__(self):
+                real_lock.acquire()
+                self.depth += 1
+                return self
+            def __exit__(self, *a):
+                self.depth -= 1
+                real_lock.release()
+        tracker = TrackedLock()
+        real_install = arena._install_runtime
+        def checked_install(snap):
+            assert tracker.depth > 0, '_install_runtime must run under publish_lock'
+            return real_install(snap)
+        patches = [
+            patch.dict(os.environ, {'CODEX_HOME': str(env['codex_home']), 'APPDATA': str(env['appdata'])}),
+            patch.multiple(arena, RUNS=runs, PRICING_FILE=tmp/'pricing.json', KIPY=env['kipy'],
+                           race=lambda: None, run_dir=old_dir, lanes=copy.deepcopy(old_lanes), busy=False,
+                           round_ctx=None, series_plan=None, series_state=None, series_stop_reason=None,
+                           publish_lock=tracker, _install_runtime=checked_install),
+            patch('subprocess.Popen', side_effect=AssertionError('must not spawn Popen')),
+            patch('subprocess.run', side_effect=AssertionError('must not spawn run')),
+        ]
+        for p in patches:
+            p.start()
+        try:
+            assert json.loads(http_request(server, 'GET', '/preflight')[1])['ready'] is True
+            cat = copy.deepcopy(env['catalog'])
+            cat['models'][0]['context_window'] = 128000
+            cat['models'][0]['truncation_policy'] = {'mode': 'bytes', 'limit': 64000}
+            cat['models'].append({'slug': 'probe-new', 'display_name': 'New Probe', 'context_window': 128000,
+                                  'truncation_policy': {'mode': 'bytes', 'limit': 10000},
+                                  'default_reasoning_level': 'high',
+                                  'supported_reasoning_levels': [{'effort': 'high'}, {'effort': 'low'}]})
+            env['catalog_path'].write_text(json.dumps(cat), encoding='utf-8')
+            # Unit-level fresh with explicit snapshot must not consult stale global MODELS.
+            snap = arena._read_disk_runtime()
+            direct_fresh = arena.fresh([{'model': 'probe-new', 'effort': 'low'}, {'model': 'm-alpha', 'effort': 'low'}],
+                                       mode='full', options=snap['options'], models=snap['models'])
+            assert direct_fresh[0]['truncation_policy']['limit'] == 32768, direct_fresh[0]
+            assert direct_fresh[1]['truncation_policy']['limit'] == 64000, direct_fresh[1]
+            # Restore stale globals to pre-edit state, then POST /start directly WITHOUT a prior GET /preflight.
+            real_install(orig_runtime)
+            arena.run_dir = old_dir
+            arena.lanes = copy.deepcopy(old_lanes)
+            arena.busy = False
+            choices = [{'model': 'probe-new', 'effort': 'low'}, {'model': 'm-alpha', 'effort': 'high'}]
+            code, raw, _ = http_request(server, 'POST', '/start', {
+                'task_id': 'led-chaser', 'lanes': choices, 'mode': 'standard', 'rounds': 1})
+            assert code == 200, (code, raw)
+            assert arena.lanes[0]['model'] == 'probe-new'
+            assert arena.lanes[0]['truncation_policy']['limit'] == 10000, arena.lanes[0]
+            assert arena.lanes[1]['truncation_policy']['limit'] == 64000, arena.lanes[1]
+            assert (old_dir/'results.json').read_bytes() == json.dumps(old_lanes, ensure_ascii=False).encode('utf-8')
+        finally:
+            for p in reversed(patches):
+                p.stop()
+            server.shutdown()
+            server.server_close()
+            real_install(orig_runtime)
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='pf-all-') as td:
         run_subprocess_cases(Path(td)/'sub')
         run_http_cases()
+        run_direct_catalog_post_case()
     print('PASS')

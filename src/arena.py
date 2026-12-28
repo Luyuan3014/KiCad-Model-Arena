@@ -177,8 +177,9 @@ def mode_public_info():
                                if m in ('full','engineer') else {})}
             for m in MODE_IDS}
 
-def lane_catalog_entry(model,mode):
-    entry=dict(MODELS[model],supports_search_tool=False)
+def lane_catalog_entry(model,mode,models=None):
+    mdl=MODELS if models is None else models
+    entry=dict(mdl[model],supports_search_tool=False)
     policy=entry.get('truncation_policy')
     # Detailed routing and DRC results often exceed the catalog's 10 KB default.
     if (mode in ('full','engineer') and isinstance(policy,dict) and policy.get('mode')=='bytes'
@@ -350,7 +351,7 @@ def fresh(choices=None,mode=DEFAULT_MODE,options=None,models=None):
         if not (placeholder and model=='' and effort==''):
             if not _valid_token(model) or model not in opts:raise ValueError('请选择本机可用的模型')
             if not _valid_token(effort) or effort not in opts[model].get('efforts',[]):raise ValueError('所选模型不支持该思考强度')
-        policy=lane_catalog_entry(model,mode).get('truncation_policy') if model in mdl else None
+        policy=lane_catalog_entry(model,mode,models=mdl).get('truncation_policy') if model in mdl else None
         result.append(dict(model=model,effort=effort,mode=mode,status='等待开赛',calls=0,events=[],seconds=0,sch=0,pcb=0,usage={},
                            truncation_policy=policy,
                            score=None,score_detail=[],audit_status='pending',tool_failures=0,tool_failure_kinds={},truncated_evidence=0))
@@ -2031,7 +2032,7 @@ class Handler(BaseHTTPRequestHandler):
             env_rt=_read_disk_runtime()
             report=_build_preflight(env_rt,choices=choices,task_id=tid,mode=md)
             if not env_rt.get('conf_error') and not env_rt.get('catalog_error'):
-                with lock:
+                with publish_lock:
                     if not busy:_install_runtime(env_rt)
             return self.reply(json.dumps(report,ensure_ascii=False),'application/json')
         if path=='/brief':
@@ -2046,14 +2047,15 @@ class Handler(BaseHTTPRequestHandler):
             pricing=load_pricing()
             with publish_lock:
                 cur_dir,cur_lanes,cur_busy=run_dir,[dict(s) for s in lanes],busy
+                cur_models=OPTIONS
                 cur_series_running=bool(cur_busy and series_state and series_state.get('total',1)>1)
                 cur_series_completed=series_state.get('completed') if (cur_busy and series_state) else None
                 meta=round_task(cur_dir,cur_lanes)
                 rmode=round_mode(cur_dir,cur_lanes) if cur_dir else DEFAULT_MODE
                 rseries=round_series(cur_dir) if cur_dir else None
-                fresh_lanes=[dict(model=s['model'],effort=s['effort']) for s in fresh()]
+                fresh_lanes=[dict(model=s['model'],effort=s['effort']) for s in fresh(options=cur_models)]
             views=[state_lane(s,pricing,(cur_dir/(side+'-review')) if cur_dir else None) for side,s in zip('AB',cur_lanes)]
-            return self.reply(json.dumps(dict(busy=cur_busy,lanes=views,outcome=round_outcome(views) if cur_dir and not cur_busy else None,models=OPTIONS,
+            return self.reply(json.dumps(dict(busy=cur_busy,lanes=views,outcome=round_outcome(views) if cur_dir and not cur_busy else None,models=cur_models,
                                               pricing=pricing,run=cur_dir.name if cur_dir else '',limit=meta.get('limit',DEFAULT_LIMIT),task=meta,
                                               default_task=tasks.DEFAULT_TASK_ID,mode=rmode,
                                               default_mode=DEFAULT_MODE,modes=mode_public_info(),
