@@ -901,6 +901,321 @@ def kill(p):
         except (psutil.NoSuchProcess,ProcessLookupError):pass
         p.wait(timeout=10)
 
+REPLAY_MAX_BYTES=128*1024*1024
+_REPLAY_LOCK=threading.RLock()
+_REPLAY_ROUNDS={}
+_REPLAY_REASON_TEXT={
+    'capacity':'回放快照已达整轮容量上限，已停止追加快照；最终预览与比赛结果不受影响',
+    'write_error':'回放快照写入失败，已停止追加快照；最终预览与比赛结果不受影响',
+    'index_corrupt':'回放帧索引损坏，已停止追加快照；最终预览与比赛结果不受影响',
+}
+_REPLAY_EVENTS_REASONS=('','write_error','index_corrupt')
+
+def read_replay_jsonl(path):
+    """Read JSONL records up to the first malformed line; returns (records, complete) without raising."""
+    records=[]
+    try:
+        p=Path(path)
+        if p.is_symlink() or not p.is_file():return records,True
+        raw=p.read_bytes()
+    except (OSError,ValueError):
+        return records,False
+    complete=True
+    for line in raw.split(b'\n'):
+        if not line.strip():continue
+        try:obj=json.loads(line.decode('utf-8'))
+        except (UnicodeError,ValueError):
+            complete=False
+            break
+        if not isinstance(obj,dict):
+            complete=False
+            break
+        records.append(obj)
+    return records,complete
+
+def _jsonl_tail_ok(path):
+    p=Path(path)
+    try:
+        if p.is_symlink():return False
+        if not p.exists():return True
+        if not p.is_file():return False
+        size=p.stat().st_size
+        if size==0:return True
+        with p.open('rb') as f:
+            start=max(0,size-8192)
+            f.seek(start)
+            tail=f.read()
+        if not tail.endswith(b'\n'):return False
+        body=tail[:-1]
+        idx=body.rfind(b'\n')
+        if idx<0 and start>0:return False
+        last=body[idx+1:] if idx>=0 else body
+        obj=json.loads(last.decode('utf-8'))
+        return isinstance(obj,dict)
+    except (OSError,ValueError,UnicodeError):
+        return False
+
+def _replay_max_bytes():
+    return REPLAY_MAX_BYTES if type(REPLAY_MAX_BYTES) is int and REPLAY_MAX_BYTES>=0 else 128*1024*1024
+
+def _replay_uint(v):
+    return v if type(v) is int and v>=0 else 0
+
+def _replay_opt_ms(v):
+    return v if type(v) is int and 0<=v<=10**12 else None
+
+def _replay_ms_at(st,mono):
+    return max(0,int(round((mono-st['t0'])*1000)))
+
+def _replay_side_public(d):
+    evr=d.get('events_reason') if d.get('events_reason') in _REPLAY_EVENTS_REASONS else ''
+    return dict(frames=_replay_uint(d.get('frames')),bytes=_replay_uint(d.get('bytes')),
+                events=_replay_uint(d.get('events')),
+                events_stopped=d.get('events_stopped') is True,
+                events_reason=evr if d.get('events_stopped') is True else '',
+                first_drc_call_ms=_replay_opt_ms(d.get('first_drc_call_ms')),
+                first_drc_pass_ms=_replay_opt_ms(d.get('first_drc_pass_ms')),
+                submit_ms=_replay_opt_ms(d.get('submit_ms')),
+                stop_ms=_replay_opt_ms(d.get('stop_ms')),
+                timeout_ms=_replay_opt_ms(d.get('timeout_ms')))
+
+def _clean_replay_summary(d):
+    if not isinstance(d,dict) or d.get('v')!=1 or not isinstance(d.get('sides'),dict):return None
+    stopped=d.get('stopped') is True
+    reason=d.get('reason') if stopped and d.get('reason') in _REPLAY_REASON_TEXT else ''
+    png_bytes=_replay_uint(d.get('png_bytes'))
+    mb=d.get('max_bytes')
+    max_bytes=mb if type(mb) is int and mb>=0 else _replay_max_bytes()
+    sides={k:_replay_side_public(d['sides'][k]) for k in sorted(d['sides'])
+           if isinstance(k,str) and 0<len(k)<=64 and isinstance(d['sides'][k],dict)}
+    return dict(v=1,max_bytes=max_bytes,png_bytes=png_bytes,
+                used_bytes=max(png_bytes,_replay_uint(d.get('used_bytes'))),
+                stopped=stopped,reason=reason,
+                message=_REPLAY_REASON_TEXT.get(reason,'') if stopped and reason else '',
+                t_ms=_replay_uint(d.get('t_ms')),sides=sides)
+
+def _replay_side_key(review):
+    n=Path(review).name
+    return n[:-7] if n.endswith('-review') and len(n)>7 else n
+
+def _replay_png_sum(rdir):
+    total=0
+    try:
+        for f in Path(rdir).glob('*.png'):
+            try:
+                if f.is_file() and not f.is_symlink():total+=f.stat().st_size
+            except OSError:pass
+    except OSError:pass
+    return total
+
+def _replay_file_size(path):
+    try:
+        p=Path(path)
+        return p.stat().st_size if p.is_file() and not p.is_symlink() else 0
+    except OSError:return 0
+
+_REPLAY_MS_KEYS=dict(first_drc_call='first_drc_call_ms',first_drc_pass='first_drc_pass_ms',
+                     submit='submit_ms',stop='stop_ms',timeout='timeout_ms')
+
+def _replay_ms_fields_from_events(events):
+    out=dict(first_drc_call_ms=None,first_drc_pass_ms=None,submit_ms=None,stop_ms=None,timeout_ms=None)
+    for r in events:
+        if r.get('type')!='milestone':continue
+        key=_REPLAY_MS_KEYS.get(r.get('milestone'))
+        if key and out[key] is None and type(r.get('t_ms')) is int and r['t_ms']>=0:out[key]=r['t_ms']
+    return out
+
+def _replay_read_doc(root):
+    try:
+        p=Path(root)/'replay.json'
+        if p.is_symlink() or not p.is_file() or p.stat().st_size>4*1024*1024:return None
+        return _clean_replay_summary(json.loads(p.read_text('utf-8')))
+    except (OSError,ValueError,UnicodeError):
+        return None
+
+def _replay_round_state(review):
+    with _REPLAY_LOCK:
+        review_p=Path(review)
+        try:root=review_p.resolve().parent
+        except OSError:root=review_p.absolute().parent
+        key=str(root)
+        if key in _REPLAY_ROUNDS:return _REPLAY_ROUNDS[key]
+        png_bytes=0;jsonl_bytes=0
+        if root.is_dir() and not root.is_symlink():
+            try:children=sorted(root.iterdir())
+            except OSError:children=[]
+            for d in children:
+                rdir=d/'replay'
+                if d.name.endswith('-review') and d.is_dir() and not d.is_symlink() and rdir.is_dir() and not rdir.is_symlink():
+                    png_bytes+=_replay_png_sum(rdir)
+                    jsonl_bytes+=_replay_file_size(rdir/'frames.jsonl')+_replay_file_size(rdir/'events.jsonl')
+        doc=_replay_read_doc(root)
+        stopped=bool(doc and doc['stopped'])
+        t0=start_time if isinstance(start_time,(int,float)) and not isinstance(start_time,bool) else time.monotonic()
+        st=dict(key=key,root=root,t0=t0,png_bytes=png_bytes,jsonl_bytes=jsonl_bytes,
+                stopped=stopped,reason=(doc['reason'] if stopped else ''),sides={})
+        if len(_REPLAY_ROUNDS)>=32:
+            for old_key in list(_REPLAY_ROUNDS):
+                if old_key!=key:
+                    _REPLAY_ROUNDS.pop(old_key,None)
+                    break
+        _REPLAY_ROUNDS[key]=st
+        return st
+
+def _replay_side_state(st,review):
+    review_p=Path(review)
+    skey=_replay_side_key(review_p)
+    cur=st['sides'].get(skey)
+    if cur is not None and cur['review']==review_p:return cur
+    rdir=review_p/'replay'
+    fr,_=read_replay_jsonl(rdir/'frames.jsonl')
+    ev,_=read_replay_jsonl(rdir/'events.jsonl')
+    next_frame=max([r['frame'] for r in fr if type(r.get('frame')) is int and r['frame']>0] or [0])+1
+    last_sha={}
+    for r in fr:
+        if r.get('kind') in ('sch','pcb') and isinstance(r.get('sha256'),str):last_sha[r['kind']]=r['sha256']
+    ms=_replay_ms_fields_from_events(ev)
+    doc=_replay_read_doc(st['root'])
+    sdoc=doc['sides'].get(skey) if doc and skey in doc['sides'] else None
+    ev_stop=bool(sdoc and sdoc['events_stopped'])
+    sst=dict(review=review_p,next_frame=next_frame,last_sha=last_sha,
+             frames=len(fr),bytes=_replay_png_sum(rdir),events=len(ev),
+             events_stopped=ev_stop,events_reason=(sdoc['events_reason'] if ev_stop and sdoc else ''),
+             pending={},anon_pending={},finished=set(),
+             ended=any(ms[k] is not None for k in ('submit_ms','stop_ms','timeout_ms')),
+             noticed=set(),**ms)
+    st['sides'][skey]=sst
+    return sst
+
+def _replay_rdir(st,review):
+    try:
+        review_p=Path(review)
+        if review_p.is_symlink() or not review_p.is_dir():return None
+        if review_p.resolve().parent!=st['root']:return None
+        rdir=review_p/'replay'
+        if rdir.is_symlink():return None
+        return rdir
+    except OSError:return None
+
+def _replay_scan_summary(folder):
+    f=Path(folder)
+    try:children=sorted(f.iterdir())
+    except OSError:return None
+    sides={};png_bytes=0;jsonl_bytes=0
+    for d in children:
+        rdir=d/'replay'
+        if not (d.name.endswith('-review') and d.is_dir() and not d.is_symlink()):continue
+        if not rdir.is_dir() or rdir.is_symlink():continue
+        fr,_=read_replay_jsonl(rdir/'frames.jsonl')
+        ev,_=read_replay_jsonl(rdir/'events.jsonl')
+        b=_replay_png_sum(rdir)
+        png_bytes+=b
+        jsonl_bytes+=_replay_file_size(rdir/'frames.jsonl')+_replay_file_size(rdir/'events.jsonl')
+        sides[_replay_side_key(d)]=dict(frames=len(fr),bytes=b,events=len(ev),events_stopped=False,events_reason='',
+                                        **_replay_ms_fields_from_events(ev))
+    if not sides:return None
+    return _clean_replay_summary(dict(v=1,max_bytes=_replay_max_bytes(),png_bytes=png_bytes,
+                                      used_bytes=png_bytes+jsonl_bytes,stopped=False,reason='',t_ms=0,sides=sides))
+
+def replay_round_status(folder):
+    """Read the round replay summary (replay.json, falling back to replay dirs); None for rounds without replay."""
+    if folder is None:return None
+    try:
+        f=Path(folder)
+        if f.is_symlink() or not f.is_dir():return None
+        doc=_replay_read_doc(f)
+        return doc if doc is not None else _replay_scan_summary(f)
+    except Exception:return None
+
+def _replay_summary_doc(st):
+    sides={k:_replay_side_public(v) for k,v in st['sides'].items()}
+    return _clean_replay_summary(dict(v=1,max_bytes=_replay_max_bytes(),png_bytes=st['png_bytes'],
+        used_bytes=st['png_bytes']+st['jsonl_bytes'],stopped=st['stopped'],reason=st['reason'],
+        t_ms=_replay_ms_at(st,time.monotonic()),sides=sides))
+
+def _replay_write_summary(st):
+    try:
+        if st['root'].is_symlink() or not st['root'].is_dir():return
+        target=st['root']/'replay.json'
+        if target.is_symlink():return
+        _atomic_json(target,_replay_summary_doc(st))
+    except Exception:pass
+
+def _replay_notice(s,msg):
+    if not isinstance(s,dict):return
+    try:
+        if not isinstance(s.get('events'),list):s['events']=[]
+        if type(s.get('seconds')) is not int:s['seconds']=0
+        event(s,msg)
+    except Exception:pass
+
+def _replay_stop_snapshots(st,s,reason):
+    if not st['stopped']:
+        st['stopped']=True
+        st['reason']=reason
+        _replay_notice(s,_REPLAY_REASON_TEXT.get(reason,_REPLAY_REASON_TEXT['write_error']))
+    _replay_write_summary(st)
+
+def _replay_capture_preview(review,kind,s=None):
+    if kind not in ('sch','pcb'):return False
+    try:
+        with _REPLAY_LOCK:
+            st=_replay_round_state(review)
+            sst=_replay_side_state(st,review)
+            if st['stopped']:return False
+            rdir=_replay_rdir(st,review)
+            if rdir is None:return False
+            raw,meta=_read_preview_view(Path(review),kind)
+            if raw is None or meta is None:return False
+            sha=meta.get('png_sha256')
+            if not isinstance(sha,str) or sha!=hashlib.sha256(raw).hexdigest():return False
+            if sst['last_sha'].get(kind)==sha:return False
+            if st['png_bytes']+len(raw)>_replay_max_bytes():
+                _replay_stop_snapshots(st,s,'capacity')
+                return False
+            fpath=rdir/'frames.jsonl'
+            if not _jsonl_tail_ok(fpath):
+                _replay_stop_snapshots(st,s,'index_corrupt')
+                return False
+            frame=sst['next_frame']
+            try:
+                rdir.mkdir(parents=True,exist_ok=True)
+                if rdir.is_symlink():raise OSError('replay dir is symlink')
+                while (rdir/f'{frame:06d}.png').exists():frame+=1
+                dest=rdir/f'{frame:06d}.png'
+                tmp=rdir/f'{frame:06d}.part.png'
+                tmp.write_bytes(raw)
+                tmp.replace(dest)
+                if dest.stat().st_size!=len(raw):raise OSError('replay PNG size mismatch')
+            except Exception:
+                try:tmp.unlink(missing_ok=True)
+                except Exception:pass
+                _replay_stop_snapshots(st,s,'write_error')
+                return False
+            rec=dict(t_ms=_replay_ms_at(st,time.monotonic()),frame=frame,kind=kind,preview_v=meta['v'],
+                     sha256=sha,bytes=len(raw),file=dest.name)
+            if kind=='pcb' and isinstance(meta.get('board_sha256'),str):rec['board_sha256']=meta['board_sha256']
+            line=json.dumps(rec,ensure_ascii=True,separators=(',',':'))+'\n'
+            try:
+                with fpath.open('a',encoding='utf-8',newline='\n') as f:
+                    f.write(line)
+                    f.flush()
+            except Exception:
+                try:dest.unlink(missing_ok=True)
+                except Exception:pass
+                _replay_stop_snapshots(st,s,'write_error')
+                return False
+            sst['next_frame']=frame+1
+            sst['last_sha'][kind]=sha
+            sst['frames']+=1
+            sst['bytes']+=len(raw)
+            st['png_bytes']+=len(raw)
+            st['jsonl_bytes']+=len(line.encode('utf-8'))
+            _replay_write_summary(st)
+            return True
+    except Exception:
+        return False
+
 def render_loop(folder,review,s,done):
     stamps={}
     project=lane_project(s)
@@ -922,6 +1237,7 @@ def render_loop(folder,review,s,done):
                 ok=bool(j.preview(CLI,folder,review,k,project=project))
                 if ok:
                     s[k]=time.time_ns()//1000000
+                    _replay_capture_preview(review,k,s)
                 else:s[k]=0
                 if k=='sch' and not final and s.get('parts'):
                     try:s['nets']=j.netlist(CLI,folder,review,project=project)['nets']
@@ -1408,6 +1724,8 @@ def state_lane(s,pricing,review=None):
     if review is not None:
         out['drc_report']=_drc_report_state(review)
         out['drc_binding']=_drc_binding_state(review)
+        rep=replay_round_status(Path(review).parent)
+        if rep is not None:out['replay']=rep
     return out
 
 
@@ -1574,11 +1892,14 @@ def round_review(run):
     neighbors=_round_neighbors(run)
     used={v['model'] for v in views if isinstance(v.get('model'),str)}
     models={k:OPTIONS[k] for k in used if k in OPTIONS}
-    return dict(run=run,task=tmeta,brief=snapshot['brief'] if snapshot else None,snapshot=snapshot is not None,
+    out=dict(run=run,task=tmeta,brief=snapshot['brief'] if snapshot else None,snapshot=snapshot is not None,
                 mode=dict(id=rmode,label=minfo['label'] if minfo else ('未知模式' if rmode is None else str(rmode)),
                           description=minfo['desc'] if minfo else ''),
                 series=round_series(folder),legacy=any('audit_status' not in s for s in saved),
                 lanes=views,outcome=outcome,models=models,neighbors=neighbors)
+    rep=replay_round_status(folder)
+    if rep is not None:out['replay']=rep
+    return out
 
 def round_drc_report(run,side):
     if not isinstance(run,str) or not re.fullmatch(RUN_ID,run):raise RoundReviewError('轮次不存在或编号无效',404)
@@ -1874,7 +2195,7 @@ def write_report(folder,lanes):
 
 
 def files_for(project):
-    names=['task.json','results.json','赛后评审.md','自动评审.md','report-error.txt']
+    names=['task.json','results.json','赛后评审.md','自动评审.md','report-error.txt','replay.json']
     for side in 'AB':
         names.append(side+'-error.txt')
         if isinstance(project,str) and tasks.PROJECT_RE.fullmatch(project):
