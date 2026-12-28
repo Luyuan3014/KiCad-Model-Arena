@@ -32,7 +32,9 @@ python -B src/arena.py
 
 首次使用建议选标准模式和 1 轮。复现旧工具限制时选传统模式。增强模式增加自动布线、仿真和工程分析工具。选择「自主设计 · 宽压指示灯」会切到自主模式，允许自行选择限流位置、阻值和封装。按 Shift+H 可同时选择两个模型各自目录中的最高思考档。历史按模式分榜。
 
-开赛前会在一次性副本上核对工具和工程。标准、增强和自主模式还实际执行删除、回滚和保存。任一侧预检失败就停止本次系列。可运行 `python -B tests/test_kicad_local.py` 验证本地环境，测试仅创建临时工程，不调用参赛模型。
+开赛前预检分两层。第一层在创建轮次前：竞技场页面的「开赛前环境预检」面板显示 `GET /preflight` 的本机诊断（Codex 配置与 `codex.exe`、KiCad CLI、KiPy 解释器及 `kipy` 包、`kicad-mcp-pro` MCP 配置、可用模型及思考档位、赛题与初始工程三件套、输出目录临时写入可写性，以及模型单价提醒），返回 `{"ready", "checks": [{"name", "status", "message"}]}`（`status` 为 `ok`/`warn`/`error`），支持「重新检查」。可开赛时面板默认折叠明细并保留提醒摘要，可用键盘聚焦摘要后按 Enter 展开；有阻断项时自动展开并给出修复原因，比赛中隐藏。单价未配置属于提醒（`warn`），不阻止开赛；其余必要条件不满足为阻断（`error`），`ready=false`。`POST /start` 在建轮前会重新读取磁盘配置、模型目录、依赖路径与输出目录，并核对两侧模型与档位：不会沿用页面检查时的过期通过结果（非法模型/档位返回 400，环境阻断返回 409，建目录或写 task.json 失败返回 500）。失败时不创建轮次、不启动模型进程、不扣费，`/state` 仍指向旧轮；目录创建或 `task.json` 写入失败也会先写暂存目录再原子改名，失败只清理自己创建的暂存目录并保留旧 `run_dir`。配置、CLI 或模型目录修复后点「重新检查」即可生效（无需重启；若某赛题在启动时未通过校验而未注册，恢复其文件后按面板提示重启服务）。该检查不发送模型推理，不能证明代理额度或上游模型可用。面板内「查看历史战绩」链接到 `/history-records`，配置损坏时仍可查看旧轮与历史。
+
+第二层仍在原开赛流程、模型计时放行前：双方各自复制独立工程到本轮目录、启动独立 KiCad API 套接字，执行 `verify.py` 工程路径与版本验证，再运行 `src/preflight.py` 核对工具白名单和工程读写。标准、增强和自主模式还在一次性副本上实际执行删除、回滚和保存。任一侧工程预检失败就中止本轮及本次系列，双侧通过原同步屏障后才同时放行模型进程。可用 `python -B tests/test_kicad_local.py` 验证本机 KiCad/MCP 工程预检，测试仅创建临时工程，不调用参赛模型。
 
 ## 运行环境
 
@@ -41,6 +43,8 @@ python -B src/arena.py
 - npm 安装的 Codex CLI，使用当前 Windows 用户的 `~/.codex/config.toml`、模型目录和已登录的本地模型代理。
 - 在 Codex 中配置名为 `kicad-mcp-pro` 的 stdio 服务，其环境变量 `KICAD_MCP_KICAD_CLI` 指向 KiCad 11 的 `kicad-cli.exe`。
 - 工程路径验证由 `%APPDATA%\uv\tools\kicad-mcp-pro\Scripts\python.exe` 运行，使用该环境中的 KiPy。
+
+`config.toml` 默认读取 `Path.home()/.codex/config.toml`（相对 `model_catalog_json` 路径也以该目录为基准），设置环境变量 `CODEX_HOME` 时可改用其指定目录（`src/preflight.py` 同样遵循）。配置缺失、TOML/JSON 损坏、目录为空或缺少 `APPDATA` 时服务仍能启动并提供历史与诊断接口。
 
 模型凭据和全局配置保持在用户目录。不要将它们复制到仓库。
 
@@ -74,6 +78,7 @@ python -B src/arena.py
 | 默认题名称与摘要（重启及新轮生效，进行/显示中轮次读快照） | `task/task.json` |
 | 赛题注册、定义与三件套校验、公开元数据、唯一裁判注册表 `JUDGES` | `src/tasks.py` |
 | 分模式工具配置、独立工程预检、LED 双工况仿真 | `src/arena_tools.py`、`src/preflight.py`、`src/led_spice.py` |
+| 开赛前环境预检（`GET /preflight`）、`/start` 动态复核与原子建轮 | `src/arena.py` |
 | 参赛提示和初始工程 | `task/brief.txt`、`task/Starter/` |
 | 引脚网络、器件规则、预览导出、DRC 解析、ERC/DRC 和 100 分制自动评分 | `src/judge.py` |
 | 五灯 V2 逐引脚功能核对、五拍推演、六组评分、49/59/79 上限、硬门槛与规则/忽略检查（仅五灯 `score_version=2`；其他题与旧轮仍用 V1） | `src/judge_v2.py`、`src/kicad11_chaser_rules.json` |
@@ -97,5 +102,7 @@ python -B src/arena.py
 | 五灯 V2 六项评分、封顶证据、硬门槛、规则与默认忽略基准离线合成测试 | `python -B tests/test_judge_v2_score.py`、`python -B tests/test_judge_v2_judge_adapter.py` |
 | 版本化赛程与 `lane()` 评分路径、补算非回归与缓存隔离、混版分榜、报告与只读历史合成集成测试（不读真实历史轮） | `python -B tests/test_judge_v2_integration.py` |
 | 五灯 V2/V1 评分弹窗、复盘、本轮对比与混版分榜桌面及 390px Chromium 测试（纯合成数据） | `python -B tests/test_judge_v2_web.py` |
+| 开赛前环境预检接口、故障启动、脱敏、动态复核、空白 slug/档位、建目录与 `task.json` 原子失败保留旧轮回归 | `python -B tests/test_preflight.py` |
+| 环境预检面板折叠/展开、键盘操作、提醒不阻断、重检恢复、选择变更联动、页检后失效拦截、空目录与 390px Chromium 测试 | `python -B tests/test_preflight_ui.py` |
 
-模型与档位来自 Codex 配置的 `model_catalog_json`，更新目录后重启竞技场并刷新页面。题库现有五题：默认 `led-chaser`（工程 `Chase`，2700 秒）、`led-indicator`（工程 `Indicator`，900 秒，3 件 3 网）、`timer-led`（工程 `Timer`，1500 秒，9 件 7 网）、`repair-led` 和 `open-led`（均为 3 件 3 网）；各题时限、工程主名与裁判键集中定义在 `src/tasks.py`，裁判实现集中在 `tasks.JUDGES`。`POST /start` 支持旧数组（默认题）和 `{task_id, lanes}`；页面顶部「题库选题」弹窗可选择任意已注册题目，确认选题不启动比赛，点击开赛才提交 `{task_id, lanes, mode, rounds}`。历史战绩支持按模式、题目与难度筛选。详见 [使用说明](使用说明.md) 的题库与评分口径。
+模型与档位来自 Codex 配置的 `model_catalog_json`；服务运行时更新配置或目录后，点面板「重新检查」或在 `POST /start` 前复核即按新快照读取（轮询 `/state` 本身不做环境重检）。题库现有五题：默认 `led-chaser`（工程 `Chase`，2700 秒）、`led-indicator`（工程 `Indicator`，900 秒，3 件 3 网）、`timer-led`（工程 `Timer`，1500 秒，9 件 7 网）、`repair-led` 和 `open-led`（均为 3 件 3 网）；各题时限、工程主名与裁判键集中定义在 `src/tasks.py`，裁判实现集中在 `tasks.JUDGES`。`POST /start` 支持旧数组（默认题）和 `{task_id, lanes}`；页面顶部「题库选题」弹窗可选择任意已注册题目，确认选题不启动比赛，点击开赛才提交 `{task_id, lanes, mode, rounds}`。历史战绩支持按模式、题目与难度筛选。详见 [使用说明](使用说明.md) 的题库与评分口径。
