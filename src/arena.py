@@ -558,26 +558,171 @@ def save_pricing(data):
     history_cache['key']=None
     return clean
 
+def _match_rates(model,pricing):
+    if not isinstance(model,str) or not isinstance(pricing,dict):return None,None
+    models=pricing.get('models')
+    mr=models.get(model) if isinstance(models,dict) else None
+    if isinstance(mr,dict):return mr,'model'
+    d=pricing.get('default')
+    if isinstance(d,dict):return d,'default'
+    return None,None
+
+def _tok_val(v):
+    if v is None:return 0
+    if isinstance(v,bool) or not isinstance(v,(int,float)):raise ValueError('invalid token number')
+    if not math.isfinite(v) or v<0 or v>1e15:raise ValueError('invalid token number')
+    return int(v)
+
+def _valid_tok_num(v):
+    return not isinstance(v,bool) and isinstance(v,(int,float)) and math.isfinite(v) and 0<=v<=1e15
+
 def token_info(u):
     if not isinstance(u,dict):return None
     try:
-        inp,out=int(u.get('input_tokens') or 0),int(u.get('output_tokens') or 0)
-        cached_raw=int(u.get('cached_input_tokens') or 0)
-        reasoning_raw=int(u.get('reasoning_output_tokens') or 0)
+        inp=_tok_val(u.get('input_tokens'));out=_tok_val(u.get('output_tokens'))
+        cached_raw=_tok_val(u.get('cached_input_tokens'))
+        reasoning_raw=_tok_val(u.get('reasoning_output_tokens'))
     except (TypeError,ValueError,OverflowError):return None
     if inp<=0 and out<=0:return None
-    cached=min(inp,max(0,cached_raw))
-    return dict(input=inp,cached=cached,output=max(0,out),total=inp+max(0,out),
-                reasoning=max(0,reasoning_raw),
+    cached=min(inp,cached_raw)
+    return dict(input=inp,cached=cached,output=out,total=inp+out,
+                reasoning=min(out,reasoning_raw),
                 cache_hit=round(cached/inp,4) if inp>0 else None)
 
 def lane_cost(model,t,pricing):
     if not t:return None
-    rates=pricing.get('models',{}).get(model) or pricing.get('default')
+    rates,_=_match_rates(model,pricing)
     if not rates:return None
     rin,rout=rates['input'],rates['output']
     rc=rates.get('cached',rin)
     return round(((t['input']-t['cached'])*rin+t['cached']*rc+t['output']*rout)/1e6,6)
+
+def clean_usage_meta(v):
+    if not isinstance(v,dict):return None
+    turns=v.get('turns')
+    if type(turns) is not int or turns<0 or turns>10**9:return None
+    def cnt(k,default):
+        x=v.get(k,default)
+        return x if type(x) is int and 0<=x<=10**9 else default
+    reported=cnt('reported_turns',0)
+    return dict(turns=turns,reported_turns=reported,missing_core=cnt('missing_core',max(0,turns-reported)),
+                missing_cached=cnt('missing_cached',0),bad_values=cnt('bad_values',0))
+
+def usage_summary(s):
+    um=clean_usage_meta(s.get('usage_meta')) if isinstance(s,dict) else None
+    if um:
+        t=token_info(s.get('usage'))
+        u=s.get('usage') if isinstance(s.get('usage'),dict) else {}
+        if t is None and um['reported_turns']>0 and um['bad_values']==0 \
+                and not u.get('input_tokens') and not u.get('output_tokens'):
+            t=dict(input=0,cached=0,output=0,total=0,reasoning=0,cache_hit=None)
+        if um['turns']==0 or (um['reported_turns']==0 and t is None):
+            return t,'missing','未收到有效 Token 用量上报（turn.completed 缺失或缺少有效 input/output_tokens）'
+        if um['reported_turns']==um['turns'] and um['missing_cached']==0 and um['bad_values']==0 and t is not None:
+            return t,'complete',''
+        reasons=[]
+        if um['reported_turns']<um['turns']:reasons.append('部分 turn 缺少有效 input/output_tokens 用量')
+        if um['missing_cached']>0 and um['reported_turns']==um['turns']:reasons.append('部分 turn 缺少有效缓存输入计数')
+        elif um['missing_cached']>0 and um['missing_cached']>um['missing_core']:reasons.append('部分 turn 缺少缓存输入计数')
+        if um['bad_values']>0:reasons.append('存在非法、布尔或负数值 Token 字段（未计入累计）')
+        return t,'partial','；'.join(reasons) or 'Token 计量不完整'
+    t=token_info(s.get('usage')) if isinstance(s,dict) else None
+    return (t,'complete','') if t is not None else (None,'missing','未上报 Token 用量（无有效历史用量记录）')
+
+def build_pricing_snapshot(pricing,models,now_iso=None):
+    p=clean_pricing(pricing)
+    ps=dict(v=1,currency=p['currency'],unit='per_1m_tokens',source='pricing.json',
+            time=now_iso or datetime.now().isoformat(timespec='seconds'),models={},matched_from={})
+    for m in dict.fromkeys(x for x in models if isinstance(x,str)):
+        r,mf=_match_rates(m,p)
+        ps['models'][m]=dict(r) if r else None
+        ps['matched_from'][m]=mf
+    return ps
+
+def clean_round_ps(ps):
+    if not isinstance(ps,dict) or ps.get('v')!=1:return None
+    cur=ps.get('currency')
+    if not isinstance(cur,str) or not 1<=len(cur)<=8:return None
+    raw_models=ps.get('models')
+    if not isinstance(raw_models,dict):return None
+    models={}
+    for m,r in raw_models.items():
+        if not isinstance(m,str) or len(m)>200:continue
+        if r is None:models[m]=None
+        else:
+            cr=_clean_rates(r,False)
+            if cr:models[m]=cr
+    mf_raw=ps.get('matched_from')
+    mf={m:(mf_raw.get(m) if isinstance(mf_raw,dict) and mf_raw.get(m) in ('model','default') else None) for m in models}
+    return dict(v=1,currency=cur,unit='per_1m_tokens',source='pricing.json',
+                time=ps.get('time') if isinstance(ps.get('time'),str) else '',models=models,matched_from=mf)
+
+def lane_snapshot_from_round(ps,model):
+    ps=clean_round_ps(ps)
+    if not ps or not isinstance(model,str):return None
+    r=ps['models'].get(model)
+    return dict(v=1,currency=ps['currency'],unit='per_1m_tokens',source='pricing.json',time=ps['time'],
+                model=model,rates=dict(r) if r else None,matched_from=ps['matched_from'].get(model))
+
+def clean_lane_snapshot(v):
+    if not isinstance(v,dict):return None
+    cur,model=v.get('currency'),v.get('model')
+    if not isinstance(cur,str) or not 1<=len(cur)<=8 or not isinstance(model,str) or len(model)>200:return None
+    raw_r=v.get('rates')
+    rates=None
+    if raw_r is not None:
+        rates=_clean_rates(raw_r,False)
+        if rates is None:return None
+    mf=v.get('matched_from')
+    return dict(v=1,currency=cur,unit='per_1m_tokens',source=v.get('source') if isinstance(v.get('source'),str) else 'pricing.json',
+                time=v.get('time') if isinstance(v.get('time'),str) else '',model=model,rates=rates,
+                matched_from=mf if mf in ('model','default') else None)
+
+def lane_snapshot_for(folder,s):
+    ls=clean_lane_snapshot(s.get('pricing_snapshot') if isinstance(s,dict) else None)
+    if ls:return ls
+    if folder:
+        doc=_load_snapshot_doc(folder)
+        ps=clean_round_ps(doc.get('pricing')) if doc else None
+        if ps:return lane_snapshot_from_round(ps,s.get('model') if isinstance(s,dict) else None)
+    return None
+
+def prepare_lane_start_pricing(next_lanes,cur_pricing=None):
+    p=cur_pricing if cur_pricing is not None else load_pricing()
+    ps=build_pricing_snapshot(p,[s.get('model') for s in next_lanes])
+    for s in next_lanes:
+        ls=lane_snapshot_from_round(ps,s.get('model'))
+        if ls is not None:s['pricing_snapshot']=ls
+    return ps
+
+def lane_cost_from_snap(lane_snap,t):
+    if not lane_snap or not lane_snap.get('rates'):return None
+    return lane_cost(lane_snap['model'],t,{'currency':lane_snap['currency'],'models':{lane_snap['model']:lane_snap['rates']}})
+
+def _cost_fields(s,t,ustate,ureason,pricing,lane_snap):
+    model=s.get('model') if isinstance(s,dict) else None
+    cost=lane_cost(model,t,pricing)
+    cost_cur=pricing.get('currency','¥') if isinstance(pricing,dict) else '¥'
+    cost_complete=bool(cost is not None and ustate=='complete')
+    cost_reason=''
+    if not cost_complete:
+        cr=[]
+        if ustate!='complete':cr.append(ureason or 'Token 计量不完整')
+        if _match_rates(model,pricing)[0] is None:cr.append('当前未配置该模型单价')
+        cost_reason='；'.join(cr) or '当前成本不可用'
+    sc=lane_cost_from_snap(lane_snap,t)
+    sc_cur=lane_snap['currency'] if lane_snap else None
+    sc_complete=bool(sc is not None and ustate=='complete')
+    sc_reason=''
+    if not sc_complete:
+        sr=[]
+        if lane_snap is None:sr.append('缺少开赛单价快照，不能用现价反推当时账单')
+        elif lane_snap['rates'] is None:sr.append('开赛时未配置该模型单价')
+        if ustate!='complete':sr.append(ureason or 'Token 计量不完整')
+        sc_reason='；'.join(sr) or '当时成本不可用'
+    return dict(cost=cost,cost_currency=cost_cur,cost_complete=cost_complete,cost_reason=cost_reason,
+                cost_at_start=sc,cost_at_start_currency=sc_cur,cost_at_start_complete=sc_complete,
+                cost_at_start_reason=sc_reason,pricing_snapshot=lane_snap)
 
 def groups_of(items,score_version=1):
     gmax=judge_v2.GROUP_MAX if score_version==2 else GROUP_MAX
@@ -1452,12 +1597,22 @@ def consume(p,s,review):
                 s['message']=msg[:450]
                 print(msg,file=log,flush=True)
             elif t=='turn.completed':
-                u=e.get('usage') or {}
-                if isinstance(u,dict):
-                    cur=s.setdefault('usage',{})
-                    for k in USAGE_KEYS:
-                        v=u.get(k) or 0
-                        if isinstance(v,(int,float)):cur[k]=cur.get(k,0)+int(v)
+                um=clean_usage_meta(s.get('usage_meta'))
+                if um is None:um=dict(turns=0,reported_turns=0,missing_core=0,missing_cached=0,bad_values=0)
+                s['usage_meta']=um
+                um['turns']+=1
+                u=e.get('usage') if isinstance(e.get('usage'),dict) else {}
+                cur=s.setdefault('usage',{})
+                for k in USAGE_KEYS:
+                    if k not in u:continue
+                    v=u[k]
+                    if _valid_tok_num(v):cur[k]=cur.get(k,0)+int(v)
+                    else:um['bad_values']+=1
+                in_ok='input_tokens' in u and _valid_tok_num(u['input_tokens'])
+                out_ok='output_tokens' in u and _valid_tok_num(u['output_tokens'])
+                if in_ok and out_ok:um['reported_turns']+=1
+                else:um['missing_core']+=1
+                if not ('cached_input_tokens' in u and _valid_tok_num(u['cached_input_tokens'])):um['missing_cached']+=1
             elif t in ('error','turn.failed'):
                 msg=str(e.get('message') or (e.get('error') or {}).get('message','运行失败'))
                 event(s,'请求异常，详见本轮日志')
@@ -1617,7 +1772,7 @@ def lane(index,barrier):
             for file in [folder/f'~{project}.kicad_pro.lck',folder.parent/(folder.name+'.catalog.json')]:
                 file.unlink(missing_ok=True)
 
-def _create_round_dir(meta,brief_text,mode,total,index=1,series_id=None):
+def _create_round_dir(meta,brief_text,mode,total,index=1,series_id=None,pricing_snap=None):
     root=Path(RUNS)
     root_existed=root.exists()
     root.mkdir(parents=True,exist_ok=True)
@@ -1632,6 +1787,7 @@ def _create_round_dir(meta,brief_text,mode,total,index=1,series_id=None):
         staging.mkdir()
         created=True
         doc={'task':meta,'brief':brief_text,'mode':mode,'series':dict(id=sid,index=index,total=total)}
+        if pricing_snap is not None:doc['pricing']=pricing_snap
         (staging/'task.json').write_text(json.dumps(doc,ensure_ascii=False,indent=2),encoding='utf-8')
         os.replace(staging,folder)
         created=False
@@ -1645,14 +1801,15 @@ def _create_round_dir(meta,brief_text,mode,total,index=1,series_id=None):
         raise
     return folder,sid
 
-def _prepare_next_round(spec,index):
+def _prepare_next_round(spec,index,cur_pricing=None):
     global run_dir,lanes,round_ctx,start_time
     meta=spec['meta']
     next_lanes=fresh(spec['choices'],mode=spec['mode'])
     for s in next_lanes:
         s.update(task_id=meta['id'],task_version=meta.get('task_version',meta.get('version',1)),
                  score_version=meta['score_version'],limit=meta['limit'],project=meta['project'])
-    folder,_=_create_round_dir(meta,spec['brief_text'],spec['mode'],spec['total'],index=index,series_id=spec['series_id'])
+    ps_round=prepare_lane_start_pricing(next_lanes,cur_pricing)
+    folder,_=_create_round_dir(meta,spec['brief_text'],spec['mode'],spec['total'],index=index,series_id=spec['series_id'],pricing_snap=ps_round)
     next_ctx={'dir':folder,'task':meta,'brief':spec['brief_text'],'trio':spec['trio'],'mode':spec['mode']}
     with publish_lock:
         run_dir=folder
@@ -1864,19 +2021,23 @@ def _preview_token(split):
     return (vals[0] if len(vals)==1 else None),len(vals)==1
 
 def state_lane(s,pricing,review=None):
-    t=token_info(s.get('usage'))
+    t,ustate,ureason=usage_summary(s)
     sv=_rule_ver(s,'score_version')
     gsv=sv if sv is not None else 1
     preasons=[x for x in s.get('passed_reasons',[]) if isinstance(x,str)] if isinstance(s.get('passed_reasons'),list) else []
+    lane_snap=clean_lane_snapshot(s.get('pricing_snapshot')) or (lane_snapshot_for(Path(review).parent,s) if review else None)
     out=dict(s,task_id=lane_task_id(s),limit=lane_limit(s),score=_clean_score(s.get('score')),
              raw_score=_clean_score(s.get('raw_score')),audit_status=_audit_status(s,s.get('score')),tokens=t,
+             usage_state=ustate,usage_complete=ustate=='complete',usage_reason=ureason,
              mode=lane_mode(s),preflight=clean_preflight_info(s.get('preflight')),
-             cost=lane_cost(s.get('model'),t,pricing),groups=groups_of(s.get('score_detail'),gsv),
+             groups=groups_of(s.get('score_detail'),gsv),
              score_caps=s.get('score_caps') if isinstance(s.get('score_caps'),list) else [],
              functional_checks=s.get('functional_checks') if isinstance(s.get('functional_checks'),list) else [],
              passed_reasons=preasons,
              rule_status=s.get('rule_status') if isinstance(s.get('rule_status'),str) else None,
              score_version=sv,task_version=_rule_ver(s,'task_version'),**clean_evidence_stats(s))
+    out.update(_cost_fields(s,t,ustate,ureason,pricing,lane_snap))
+    out.pop('usage_meta',None)
     views=_load_preview_views(review) if review else {}
     if views:out['previews']=views
     if review is not None:
@@ -1892,7 +2053,8 @@ def history_lane(folder,side,s,pricing):
     except Exception:
         sc=s.get('score') if isinstance(s.get('score'),(int,float)) else None
         det=s.get('score_detail') if isinstance(s.get('score_detail'),list) else []
-    t=token_info(s.get('usage'))
+    t,ustate,ureason=usage_summary(s)
+    lane_snap=lane_snapshot_for(folder,s)
     sv=_rule_ver(s,'score_version')
     preasons=[x for x in s.get('passed_reasons',[]) if isinstance(x,str)] if isinstance(s.get('passed_reasons'),list) else []
     return dict(model=s.get('model'),effort=s.get('effort','high'),status=s.get('status'),task_id=lane_task_id(s),
@@ -1906,7 +2068,8 @@ def history_lane(folder,side,s,pricing):
                 seconds=s.get('seconds') or 0,calls=s.get('calls') or 0,
                 nets=s.get('nets'),erc=s.get('erc'),drc=s.get('drc'),open=s.get('open'),parity=s.get('parity'),
                 mode=lane_mode(s),preflight=clean_preflight_info(s.get('preflight')),
-                tokens=t,cost=lane_cost(s.get('model'),t,pricing),groups=groups_of(det,sv if sv is not None else 1),**clean_evidence_stats(s))
+                tokens=t,usage_state=ustate,usage_complete=ustate=='complete',usage_reason=ureason,
+                **_cost_fields(s,t,ustate,ureason,pricing,lane_snap),groups=groups_of(det,sv if sv is not None else 1),**clean_evidence_stats(s))
 
 
 OUTCOME_VERSION=2
@@ -2280,6 +2443,21 @@ def build_history():
         history_cache['data']=data
         return data
 
+
+def summarize_attempt_cost(items,passes,currency):
+    items=list(items or [])
+    attempts=len(items)
+    cost_sum=round(sum(x['cost'] for x in items if isinstance(x.get('cost'),(int,float)) and not isinstance(x.get('cost'),bool)),6)
+    bad_u=sum(1 for x in items if not x.get('u_ok'))
+    unpriced=sum(1 for x in items if not x.get('has_price'))
+    complete=bool(passes>0 and attempts>0 and bad_u==0 and unpriced==0)
+    reasons=[]
+    if passes<=0:reasons.append('无合格工程（合格工程数为 0，无法计算每个合格工程成本）')
+    if bad_u:reasons.append(f'{bad_u} 次尝试 Token 用量未上报或计量不完整，分子不含完整花费')
+    if unpriced:reasons.append(f'{unpriced} 次尝试未配置可用单价')
+    per_pass=round(cost_sum/passes,6) if complete else None
+    return dict(currency=currency,cost=cost_sum,per_pass=per_pass,passes=passes,attempts=attempts,
+                complete=complete,reason='' if complete else '；'.join(reasons))
 def _build_history_uncached():
     pricing=load_pricing();rounds=[];agg={}
     try:files=sorted(RUNS.glob('*/results.json'),key=lambda p:p.parent.name,reverse=True)
@@ -2332,6 +2510,7 @@ def _build_history_uncached():
                 pass_scores=[],pass_seconds=[],score_sum=0.0,score_n=0,best_score=None,
                 in_sum=0,cached_sum=0,out_sum=0,metered=0,
                 cost_sum=0.0,cost_lanes=0,unpriced_lanes=0,unmetered_lanes=0,tool_fail_sum=0,trunc_sum=0,evid_n=0))
+            if 'cpp_now' not in st:st['cpp_now']=[];st['cpp_bands']={};st['miss_snap']=0
             st['rounds']+=1
             if v.get('tool_failures') is not None or v.get('truncated_evidence') is not None:
                 st['evid_n']+=1
@@ -2355,6 +2534,14 @@ def _build_history_uncached():
                 if v['cost'] is not None:st['cost_sum']+=v['cost'];st['cost_lanes']+=1
                 else:st['unpriced_lanes']+=1
             else:st['unmetered_lanes']+=1
+            u_ok=v.get('usage_state')=='complete'
+            st['cpp_now'].append(dict(cost=v.get('cost'),has_price=_match_rates(v['model'],pricing)[0] is not None,u_ok=u_ok))
+            lsnap=v.get('pricing_snapshot')
+            if isinstance(lsnap,dict) and isinstance(v.get('cost_at_start_currency'),str):
+                band=st['cpp_bands'].setdefault(v['cost_at_start_currency'],{'items':[],'passes':0})
+                band['items'].append(dict(cost=v.get('cost_at_start'),has_price=lsnap.get('rates') is not None,u_ok=u_ok))
+                if verified_sub and v.get('passed') is True:band['passes']+=1
+            else:st['miss_snap']+=1
             if outcome['counted']:
                 if outcome['winner']==('A' if i==0 else 'B'):st['wins']+=1
                 elif outcome['winner']=='tie':st['draws']+=1
@@ -2379,6 +2566,9 @@ def _build_history_uncached():
             total_cost=round(st['cost_sum'],4) if st['cost_lanes'] else None,
             avg_cost=round(st['cost_sum']/st['cost_lanes'],4) if st['cost_lanes'] else None,
             cost_lanes=st['cost_lanes'],unpriced_lanes=st['unpriced_lanes'],unmetered_lanes=st['unmetered_lanes'],
+            cost_per_pass=dict(now=summarize_attempt_cost(st['cpp_now'],st['passes'],pricing['currency']),
+                               at_start=[summarize_attempt_cost(b['items'],b['passes'],cur) for cur,b in sorted(st['cpp_bands'].items())],
+                               missing_snapshot=st['miss_snap']),
             tool_failures=st['tool_fail_sum'] if st['evid_n'] else None,
             truncated_evidence=st['trunc_sum'] if st['evid_n'] else None))
     def sort_key(s):
@@ -2398,6 +2588,13 @@ def _build_history_uncached():
                 else:totals['unpriced_lanes']+=1
             else:totals['unmetered_lanes']+=1
     if totals['cost_lanes']:totals['cost']=round(cost_sum,4)
+    sc_cur_sums={}
+    for r in rounds:
+        for v in r['lanes']:
+            if isinstance(v.get('cost_at_start'),(int,float)) and isinstance(v.get('cost_at_start_currency'),str):
+                cur=v['cost_at_start_currency']
+                sc_cur_sums[cur]=sc_cur_sums.get(cur,0.0)+v['cost_at_start']
+    totals['cost_at_start_by_currency']={k:round(v,6) for k,v in sorted(sc_cur_sums.items())}
     totals['cache_hit']=round(totals['cached']/totals['input'],4) if totals['input'] else None
     return dict(rounds=rounds,stats=stats,boards={m:[s for s in stats if s['mode']==m] for m in MODE_IDS},
                 modes=mode_public_info(),totals=totals,pricing=pricing)
@@ -2523,6 +2720,13 @@ def write_report(folder,lanes):
     for side,v in zip('AB',views):
         rates=pricing.get('models',{}).get(v['model']) or pricing.get('default')
         lines.append(f"- {side} 组 `{v['model']}` 适用单价："+(f"输入 {rates['input']}、缓存 {rates.get('cached',rates['input'])}、输出 {rates['output']}（{cur}/1M Tokens）" if rates else '未配置'))
+    lines.append('- 开赛单价快照（当时估算固定，改价不影响）与现价重算分列；快照记录在 task.json 的 pricing 与各席 results.json 的 pricing_snapshot，缺快照旧轮只按现价重算。')
+    for side,v in zip('AB',views):
+        scv=v.get('cost_at_start')
+        sc_txt=((v.get('cost_at_start_currency') or '')+format(scv,'.4f')) if isinstance(scv,(int,float)) else ('未知（'+str(v.get('cost_at_start_reason') or '无快照')+'）')
+        cv=v.get('cost')
+        c_txt=(cur+format(cv,'.4f')) if isinstance(cv,(int,float)) else '未知'
+        lines.append('- '+side+' 组成本对照：当时估算 '+sc_txt+'；按当前价格重算 '+c_txt+'（用量状态 '+str(v.get('usage_state','未知'))+'）。')
     (folder/'自动评审.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
 
 
@@ -2820,7 +3024,8 @@ class Handler(BaseHTTPRequestHandler):
                     s.update(task_id=t['id'],task_version=t['version'],score_version=t['score_version'],limit=t['limit'],project=t['project'])
                 prev=(run_dir,lanes,round_ctx,series_plan,series_state,series_stop_reason,busy)
                 try:
-                    new_dir,series_id=_create_round_dir(meta,brief_text,mode,rounds,index=1)
+                    ps_round=prepare_lane_start_pricing(next_lanes)
+                    new_dir,series_id=_create_round_dir(meta,brief_text,mode,rounds,index=1,pricing_snap=ps_round)
                     next_ctx={'dir':new_dir,'task':meta,'brief':brief_text,'trio':trio,'mode':mode}
                     next_plan={'total':rounds,'meta':meta,'brief_text':brief_text,'trio':trio,'mode':mode,
                                'choices':[{'model':s['model'],'effort':s['effort']} for s in next_lanes],'series_id':series_id}
