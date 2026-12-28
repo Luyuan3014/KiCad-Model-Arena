@@ -81,7 +81,7 @@
   const tv=nonNeg(task.task_version??task.version);
   if(tv!==null)chips.push('<span class="round-chip">题 v'+esc(tv)+'</span>');
    const svChip=lanes[0]&&lanes[0].score_version!==undefined?lanes[0].score_version:task.score_version;
-   if(svChip===2)chips.push('<span class="round-chip">评分 v2</span>');
+   if(svChip===3)chips.push('<span class="round-chip">评分 v3</span>');
   const limit=nonNeg(task.limit);
   if(limit!==null)chips.push('<span class="round-chip">限时 '+esc(minsec(limit))+'</span>');
   if(data.archive_only||data.legacy||!data.snapshot)chips.push('<span class="round-chip legacy">'+(data.archive_only?'历史档案（不计分）':'历史档案')+'</span>');
@@ -125,7 +125,7 @@
    const status=typeof s.status==='string'&&s.status?s.status:'—';
    const drcVal=nonNeg(s.drc),rawV=num(s.raw_score);
    const v2Meta=archive?'<div class="round-v2-lane-meta muted" style="padding:4px 11px 8px;font-size:12px">'+esc(s.archive_reason||'旧版/无版本/非法评分版本，仅作不可计分历史档案')+'</div>'
-    :(s.score_version===2?'<div class="round-v2-lane-meta muted" style="padding:4px 11px 8px;font-size:12px">评分 v2 · 原始分（六项合计） '+esc(rawV===null?'—':fmtNum(rawV))+' · 最终分 '+esc(score===null?'—':fmtNum(score))+'</div>':'');
+    :(s.score_version===3?'<div class="round-v2-lane-meta muted" style="padding:4px 11px 8px;font-size:12px">评分 v3 · 原始分（六项合计） '+esc(rawV===null?'—':fmtNum(rawV))+' · 最终分 '+esc(score===null?'—':fmtNum(score))+'</div>':'');
    const stat=(label,val,title)=>'<div class="round-stat"'+(title?' title="'+esc(title)+'"':'')+'><small>'+esc(label)+'</small><strong>'+esc(val)+'</strong></div>';
    const metric=(label,v)=>'<span>'+esc(label)+' <b>'+esc(v===null?'—':String(v))+'</b></span>';
    return '<article class="round-lane" data-side="'+side+'">'+
@@ -286,12 +286,12 @@
   const funcTitle=cyc?'五拍循环与引脚功能核对':'功能规则核对';
   const fcItems=fc.map(r=>'<li style="'+liStyle+'"><b>'+esc(r.name||r.rule||'')+'</b>［'+esc(stLabel[r.status]||r.status||'—')+'］<br>期望：'+esc(r.expected||'')+'<br>实际：'+esc(r.actual||'')+'<br><small class="muted">影响：'+esc(r.impact||'')+'</small></li>').join('');
   return '<div class="round-v2-extra" style="padding:4px 11px 10px;border-bottom:1px solid var(--line);font-size:12px;line-height:1.5">'
-   +'<div style="margin:4px 0 6px"><b>最终分</b> '+esc(scV===null?'—':fmtNum(scV))+' / 100 · <b>原始分（六项合计）</b> '+esc(rawV===null?'—':fmtNum(rawV))+' · 评分 v2</div>'
+   +'<div style="margin:4px 0 6px"><b>最终分</b> '+esc(scV===null?'—':fmtNum(scV))+' / 100 · <b>原始分（六项合计）</b> '+esc(rawV===null?'—':fmtNum(rawV))+' · 评分 v3</div>'
    +'<div style="font-weight:600;margin-top:6px">封顶原因与实际上限</div><ul style="'+ulStyle+'">'+capsItems+'</ul>'
    +'<div style="font-weight:600;margin-top:6px">硬门槛与复核结果</div>'+prHtml
    +'<div style="font-weight:600;margin-top:6px">'+funcTitle+'</div>'+cycHtml
    +'<details class="round-func-list"><summary>逐条功能规则（'+fc.length+' 条）</summary><ul style="'+ulStyle+'">'+fcItems+'</ul></details>'
-   +'<div class="muted" style="margin-top:4px;font-size:11px">'+esc(s.scope_note||'按统一 V2 规则核验当前源文件、网表与报告')+'</div>'
+   +'<div class="muted" style="margin-top:4px;font-size:11px">'+esc(s.scope_note||'按统一 V3 规则核验当前源文件、网表与报告')+'</div>'
    +'</div>';
  }
 

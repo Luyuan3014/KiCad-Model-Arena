@@ -29,7 +29,7 @@ def lane_dict(model, effort, score, passed, tid, mode, limit, seconds, usage_in)
         task_id=tid, limit=limit, mode=mode, tool_failures=1 if mode == 'standard' else 0,
         truncated_evidence=0,
         usage=dict(input_tokens=usage_in, cached_input_tokens=usage_in//2, output_tokens=usage_in//4, reasoning_output_tokens=usage_in//10),
-        score_detail=[dict(group=g, name='项', got=mx, max=mx, ok=True, note='离线测试') for g, mx in (judge_v2.GROUP_MAX if t['score_version'] == 2 else arena.GROUP_MAX).items()]
+        score_detail=[dict(group=g, name='项', got=mx, max=mx, ok=True, note='离线测试') for g, mx in (judge_v2.GROUP_MAX if t['score_version'] == 3 else arena.GROUP_MAX).items()]
     )
 
 

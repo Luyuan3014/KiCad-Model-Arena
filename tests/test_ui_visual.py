@@ -36,7 +36,7 @@ def make_lane(idx, t):
                 score=87 + idx * 3, raw_score=87 + idx * 3, score_detail=det, passed=False, audit_status='complete',
                 message='自动项完成。\n\n**完成情况**\n- 已保存 <script>window.__xss=1</script> 文件',
                 usage=dict(input_tokens=2000000, cached_input_tokens=1800000, output_tokens=40000),
-                task_id=t['id'], task_version=1, score_version=2, limit=t['limit'], groups=groups)
+                task_id=t['id'], task_version=1, score_version=3, limit=t['limit'], groups=groups)
 
 
 with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1', 0), arena.Handler) as server:

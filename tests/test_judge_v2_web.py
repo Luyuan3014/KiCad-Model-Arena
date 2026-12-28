@@ -27,7 +27,7 @@ XSS_TEXT = '<img src="x" onerror="window.__xss=1">'
 def lane_from_res(task_id, model, res, *, mode='standard', limit=2700, effort='high'):
     t = tasks.get_task(task_id)
     return dict(
-        model=model, effort=effort, status='已交卷', task_id=task_id, task_version=1, score_version=2,
+        model=model, effort=effort, status='已交卷', task_id=task_id, task_version=1, score_version=3,
         project=t['project'], score=res['score'], raw_score=res['raw_score'], score_caps=res['score_caps'],
         functional_checks=res['functional_checks'], score_detail=res['score_detail'], scope_note=res['scope_note'],
         passed=res['passed'], passed_reasons=res['passed_reasons'], audit_status=res['audit_status'],
@@ -154,7 +154,7 @@ try:
                 page.on('pageerror', lambda e: errors.append(str(e)))
 
                 page.goto(base_url + '/rounds/' + run_v2_id, wait_until='domcontentloaded')
-                expect(page.locator('#roundMeta')).to_contain_text('评分 v2')
+                expect(page.locator('#roundMeta')).to_contain_text('评分 v3')
                 expect(page.locator('#compareGroupsTable tbody tr')).to_have_count(6)
                 expect(page.locator('#compareGroupsTable tbody tr').nth(0)).to_contain_text('电路功能')
                 expect(page.locator('#compareGroupsTable tbody tr').nth(5)).to_contain_text('工程验证')
@@ -196,7 +196,7 @@ try:
                 page.goto(base_url + '/leaderboard', wait_until='domcontentloaded')
                 expect(page.locator('#statsTable tbody tr')).to_have_count(4)
                 sv_vals = page.locator('#statsTable tbody tr').evaluate_all("trs => trs.map(t => t.getAttribute('data-score-version'))")
-                assert sv_vals == ['2', '2', '2', '2'], sv_vals
+                assert sv_vals == ['3', '3', '3', '3'], sv_vals
                 page.goto(base_url + '/history-records', wait_until='domcontentloaded')
                 expect(page.locator('#historyTable tbody tr')).to_have_count(4)
                 expect(page.locator('#historyTable')).to_contain_text('历史档案（不计分）')

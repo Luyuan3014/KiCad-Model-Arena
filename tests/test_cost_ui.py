@@ -24,7 +24,7 @@ def lane_base(model, effort='high', passed=True, usage=None, um=None, snap=None)
     d = dict(model=model, effort=effort, mode='standard', status='已交卷', score=80, score_detail=[],
              calls=2, seconds=40, events=['00:10  run_drc'], sch=1, pcb=1, parts=20, nets=17, footprints=20,
              erc=0, drc=0, open=0, parity=0, warns=0, audit_status='complete', passed=passed,
-             score_version=2, task_version=1, task_id='led-chaser', limit=2700,
+             score_version=3, task_version=1, task_id='led-chaser', limit=2700,
              usage=usage or {}, preflight={'ok': True})
     if um is not None:
         d['usage_meta'] = um

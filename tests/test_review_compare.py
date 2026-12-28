@@ -28,7 +28,7 @@ def lane(idx, score, passed=True, audit='complete', status='已交卷', groups=N
         groups=gs, score_detail=[dict(group=g, name='项', got=mx, max=mx, ok=True, note='离线') for g, mx in GROUP_MAX],
         tokens=dict(input=tok_in, cached=tok_in//2, output=tok_in//4, total=tok_in+tok_in//4, reasoning=5000, cache_hit=0.5),
         cost=1.2+idx*0.4, tool_failures=0, truncated_evidence=0, message='离线对比测试', limit=2700, mode='standard',
-        task_id='led-chaser', task_version=1, score_version=2,
+        task_id='led-chaser', task_version=1, score_version=3,
     )
     d.update(kw)
     return d

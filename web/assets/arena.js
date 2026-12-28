@@ -1166,10 +1166,10 @@ function showScore(i){
   const fcItems=fc.map(r=>'<li style="'+liStyle+'"><b>'+esc(r.name||r.rule||'')+'</b>［'+esc(stLabel[r.status]||r.status||'—')+'］：'+esc(r.expected||'')+'；实际：'+esc(r.actual||'')+'</li>').join('');
   v2Boxes='<div class="rules v2-caps-box"><div style="font-weight:600">封顶原因与限制</div><ul style="'+ulStyle+'">'+capsHtml+'</ul></div>'
    +'<div class="rules v2-reasons-box"><div style="font-weight:600">硬门槛与复核结果</div>'+prHtml+'</div>'
-   +'<div class="rules v2-func-box"><div style="font-weight:600">'+funcTitle+'</div>'+cycHtml+'<details><summary>功能规则明细（'+fc.length+' 条）</summary><ul style="'+ulStyle+'">'+fcItems+'</ul></details><p class="muted" style="font-size:11px">'+esc(s.scope_note||'按统一 V2 规则核验当前源文件、网表与报告')+'</p></div>';
+   +'<div class="rules v2-func-box"><div style="font-weight:600">'+funcTitle+'</div>'+cycHtml+'<details><summary>功能规则明细（'+fc.length+' 条）</summary><ul style="'+ulStyle+'">'+fcItems+'</ul></details><p class="muted" style="font-size:11px">'+esc(s.scope_note||'按统一 V3 规则核验当前源文件、网表与报告')+'</p></div>';
  }
- const heroInfo='<div style="flex:1;min-width:200px"><div style="font-weight:600">'+esc(state.models?.[s.model]?.name||s.model)+' <span class="effort-tag">'+esc(s.effort)+'</span></div><div class="muted" style="font-size:12px;margin-top:4px">'+esc(s.status)+' · 自动规则评分 · 评分 v2</div><div class="v2-score-meta" style="margin-top:4px;font-size:12px"><b>最终分</b> '+esc(s.score??'—')+' · <b>原始分（六项合计）</b> '+esc(rawV??'—')+'</div></div>';
- const rulesBox='<details class="rules"><summary>判分口径说明（统一 V2）</summary><p class="hist-note">六项合计为原始分，最终分取原始分与所有适用上限中的最低值。通过判定另有硬门槛（含 BOM/网表、核心功能、规格封装、题面几何约束与规则防降级），分数不能替代硬门槛。可读性/布局为源文件几何与标注包围盒估算指标，存在近似局限。</p></details>';
+ const heroInfo='<div style="flex:1;min-width:200px"><div style="font-weight:600">'+esc(state.models?.[s.model]?.name||s.model)+' <span class="effort-tag">'+esc(s.effort)+'</span></div><div class="muted" style="font-size:12px;margin-top:4px">'+esc(s.status)+' · 自动规则评分 · 评分 v3</div><div class="v2-score-meta" style="margin-top:4px;font-size:12px"><b>最终分</b> '+esc(s.score??'—')+' · <b>原始分（六项合计）</b> '+esc(rawV??'—')+'</div></div>';
+ const rulesBox='<details class="rules"><summary>判分口径说明（统一 V3）</summary><p class="hist-note">六项合计为原始分，最终分取原始分与所有适用上限中的最低值。通过判定另有硬门槛（含 BOM/网表、核心功能、规格封装、题面几何约束与规则防降级），分数不能替代硬门槛。按正交导线占比、接口朝向、电源电容距离、绕线、过孔、地回路、差分对与丝印位置评分。明确的侧插接口朝向冲突会导致未通过且最高 79 分。几何估算不能替代实物验证。</p></details>';
  $('#scoreBody').innerHTML='<div class="score-hero"><span class="big">'+esc(s.score??'—')+'</span>'+heroInfo+gateBadge(s,false)+'</div>'
   +(groupHtml||'<p class="muted">尚未生成分项明细。</p>')
   +v2Boxes

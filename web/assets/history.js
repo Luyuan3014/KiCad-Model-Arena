@@ -36,7 +36,7 @@ function syncHistoryView(){
  if(IS_RECORDS)$('#viewLeaderboardLink').removeAttribute('aria-current');else $('#viewLeaderboardLink').setAttribute('aria-current','page');
 }
 
-const taskCell=(title,tid,tv,diff,lv,sv)=>'<td class="wrap" style="min-width:130px"><b>'+esc(title||tid)+'</b><br><small class="muted">v'+esc(tv??'—')+' · '+esc(diff||'—')+(lv?' '+esc(lv):'')+(sv===2?' · 评分 v2':' · 历史档案')+'</small></td>';
+const taskCell=(title,tid,tv,diff,lv,sv)=>'<td class="wrap" style="min-width:130px"><b>'+esc(title||tid)+'</b><br><small class="muted">v'+esc(tv??'—')+' · '+esc(diff||'—')+(lv?' '+esc(lv):'')+(sv===3?' · 评分 v3':' · 历史档案')+'</small></td>';
 function syncHistoryFilters(){
  const tSel=$('#histTaskFilter'),dSel=$('#histDiffFilter'),tv=tSel.value,dv=dSel.value;
  const seenT=new Map();
