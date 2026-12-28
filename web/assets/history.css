@@ -43,6 +43,14 @@
 .view-switch a{padding:4px 10px;border-color:transparent;background:transparent;color:var(--muted)}
 .view-switch a:hover{color:var(--ink);background:var(--panel2)}
 .view-switch a[aria-current="page"]{color:var(--accent);background:rgba(32,217,161,.11);border-color:rgba(32,217,161,.22);font-weight:650}
+.board-tabs{margin-left:auto}
+.board-tabs button{padding:4px 10px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--muted);font-size:12.5px;line-height:1.4;cursor:pointer}
+.board-tabs button:hover{color:var(--ink);background:var(--panel2)}
+.board-tabs button[aria-pressed="true"]{color:var(--accent);background:rgba(32,217,161,.11);border-color:rgba(32,217,161,.22);font-weight:650}
+.board-tabs button:focus-visible,.attempts-bar select:focus-visible{outline:2px solid var(--ok);outline-offset:2px}
+.pill.warn{background:rgba(251,191,36,.14);color:var(--warn)}
+.attempts-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:8px 0 12px;font-size:12px;color:var(--muted)}
+.attempts-bar select{background:#151C26;color:var(--ink);border:1px solid var(--line2);border-radius:6px;padding:5px 8px;height:34px;font-size:12.5px;max-width:min(720px,100%);cursor:pointer}
 .history-error{background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.3);color:var(--bad);border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:12.5px}
 .history-controls{margin-bottom:16px}
 .history-controls .rules{margin-bottom:6px}

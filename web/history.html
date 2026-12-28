@@ -12,12 +12,12 @@
 <div class="platform-main">
 <main id="mainContent" class="history-main" tabindex="-1" aria-busy="true">
   <div class="history-hero">
-    <div><small class="eyebrow" id="historyPageEyebrow">LEADERBOARD</small><h1 id="historyPageTitle">排行榜</h1><p id="historyPageSubtitle">跨轮次对比模型与思考档位的正式胜负、通过率、用时和 Token 成本；榜单按题目版本与评分版本分组。</p></div>
+    <div><small class="eyebrow" id="historyPageEyebrow">LEADERBOARD</small><h1 id="historyPageTitle">排行榜</h1><p id="historyPageSubtitle">单题实力榜按同口径聚合模型的通过率与中位表现，单次成绩榜在同题版本、评分版本与时限内对单次已交卷工程排名。</p></div>
     <div class="history-actions"><nav class="view-switch" aria-label="战绩视图切换"><a id="viewLeaderboardLink" class="tool-link" href="/leaderboard">排行榜</a><a id="viewRecordsLink" class="tool-link" href="/history-records">历史战绩</a></nav><a class="tool-link" href="/arena">进入竞技场</a><a class="tool-link" href="/arena?new=1">创建比赛</a><button id="priceOpenBtn" class="price-open" type="button">单价设置</button><button id="histRefresh" type="button">刷新战绩</button></div>
   </div>
   <div id="historyError" class="history-error" role="alert" hidden></div>
   <section class="panel history-controls" aria-label="战绩筛选与汇总">
-    <details class="rules"><summary>胜负判定与统计口径说明</summary><p class="hist-note">胜负统一由后端判定（outcome_version=2）：双方正常交卷且复核完整后，依次排除未交卷、复核不完整/版本不一致、同模型同档位镜像；双方均未通过只显示分项领先者，不计胜负；仅一方通过则通过方胜，双方均通过再比总分（同分平局）。胜率分母为正常交卷且复核完整的正-负-平之和，通过率分母为正常交卷且复核完整的席位（含双失败与镜像）；榜单按赛题版本、评分版本、模型和档位独立分榜分组，按通过率、通过作品中位分、用时中位数排序。成本按当前单价实时折算，非代理账单。</p></details>
+    <details class="rules"><summary>胜负判定与统计口径说明</summary><p class="hist-note">胜负统一由后端判定（outcome_version=2）：双方正常交卷且复核完整后，依次排除未交卷、复核不完整/版本不一致、同模型同档位镜像；双方均未通过只显示分项领先者，不计胜负；仅一方通过则通过方胜，双方均通过再比总分（同分平局）。胜率分母为正常交卷且复核完整的正-负-平之和。成本按当前单价实时折算，非代理账单。</p><p class="hist-note"><b>单次成绩榜</b>：只收录 score_version=3（评分 v3）、非历史档案、正常交卷且复核完整分数有效的工程；在同一赛题内按题目版本、评分版本与时限分组，组内按「硬门槛通过优先 → 得分降序 → 用时升序（无效用时最后）」排名，不跨题、不跨组混排名次。</p><p class="hist-note"><b>单题实力榜</b>：按赛题、题目版本、评分版本、时限、模型与思考档位聚合；通过率分母为正常交卷且复核完整的有效席位数（含双失败与镜像）。有效交卷 ≥ 3 次为样本充足（不足 3 次标注「样本不足」），样本充足组优先排名，再依次比较通过率、通过作品中位分、用时中位数（更短优先）。</p></details>
     <div class="hist-filters" role="group" aria-label="战绩筛选">
       <label>查询 <input id="histSearch" type="search" placeholder="轮次、赛题、模型或状态" aria-label="搜索历史战绩" autocomplete="off"></label>
       <label>赛题 <select id="histTaskFilter" aria-label="按题筛选"></select></label>
@@ -34,8 +34,16 @@
   </section>
 
   <section class="panel" id="leaderboardPanel" aria-labelledby="leaderboardHeading">
-    <div class="panel-head"><div><h2 id="leaderboardHeading">模型战绩榜</h2><span class="board-head-note">同题版本与评分版本分榜；赛题与难度筛选会同步重算下方轮次与上方汇总。</span></div></div>
-    <div class="table-wrap history-table-wrap"><table class="data" id="statsTable"></table></div>
+    <div class="panel-head"><div><h2 id="leaderboardHeading">单题实力榜</h2><span class="board-head-note" id="boardHeadNote">同题版本与评分版本分榜；赛题与难度筛选会同步过滤当前榜单。</span></div>
+      <div class="view-switch board-tabs" role="group" aria-label="排行榜榜单切换"><button id="boardTabStats" type="button" data-board="stats" aria-pressed="true">单题实力榜</button><button id="boardTabAttempts" type="button" data-board="attempts" aria-pressed="false">单次成绩榜</button></div>
+    </div>
+    <div id="statsBoardPanel">
+      <div class="table-wrap history-table-wrap"><table class="data" id="statsTable"></table></div>
+    </div>
+    <div id="attemptsPanel" hidden>
+      <div class="attempts-bar"><label for="attemptGroupSelect">同口径分组</label><select id="attemptGroupSelect" aria-label="同口径分组"></select></div>
+      <div class="table-wrap history-table-wrap"><table class="data" id="attemptsTable"></table></div>
+    </div>
   </section>
 
   <section class="panel" id="recordsPanel" aria-labelledby="roundsHeading" hidden>

@@ -1,5 +1,6 @@
 const {$,esc,minsec,fmtTok,pct,costHtml,costAtStartHtml,post}=window.Platform;
 let data=null,state=null,tasksList=[];
+let boardTab='stats',selectedAttemptGroup='';
 const IS_RECORDS=location.pathname.replace(/\/+$/,'')==='/history-records';
 const levelNum=t=>{const m=/^L(\d+)/.exec(t.level||'');return m?Number(m[1]):999;};
 const sortedTasks=()=>[...tasksList].sort((a,b)=>levelNum(a)-levelNum(b)||String(a.id).localeCompare(String(b.id)));
@@ -8,6 +9,8 @@ const hasScore=s=>!archiveOnly(s)&&s.score!==null&&s.score!==undefined;
 const auditDone=s=>!archiveOnly(s)&&s.audit_status==='complete';
 const gateLabel=s=>archiveOnly(s)?'历史档案（不计分）':(s.audit_status==='pending'?'复核未结束':'复核不完整');
 const groupText=g=>Object.entries(g||{}).map(([k,v])=>k+' '+(v[0]===null?'—':v[0])+'/'+v[1]).join('；');
+const attemptGroupKey=a=>JSON.stringify([a.task_id??null,a.task_version??null,a.score_version??null,a.limit??null]);
+const attemptGroupTitle=g=>(g.task_title||g.task_id||'未知赛题')+' · 题目 v'+(g.task_version??'—')+' · 评分 v'+(g.score_version??'—')+' · 限时 '+(g.limit??'—')+'s';
 const gatePill=(s,passText='硬门槛过')=>{
  if(archiveOnly(s))return '<span class="pill mut">历史档案（不计分）</span>';
  const cls=!auditDone(s)?'mut':(s.passed?'ok':'no');
@@ -28,7 +31,7 @@ function syncHistoryView(){
  document.title=(IS_RECORDS?'历史战绩':'排行榜')+' · KiCad 硬件评测平台';
  $('#historyPageEyebrow').textContent=IS_RECORDS?'ROUND HISTORY · 历史复盘':'LEADERBOARD · 同口径榜单';
  $('#historyPageTitle').textContent=IS_RECORDS?'历史战绩':'排行榜';
- $('#historyPageSubtitle').textContent=IS_RECORDS?'按赛题与难度筛选历史轮次，打开只读复盘、工程文件与评审记录。':'跨轮次对比模型与思考档位的正式胜负、通过率、用时和 Token 成本；榜单按题目版本与评分版本分组。';
+ $('#historyPageSubtitle').textContent=IS_RECORDS?'按赛题与难度筛选历史轮次，打开只读复盘、工程文件与评审记录。':'单题实力榜按同口径聚合模型的通过率与中位表现，单次成绩榜在同题版本、评分版本与时限内对单次已交卷工程排名。';
  $('#leaderboardPanel').hidden=IS_RECORDS;
  $('#recordsPanel').hidden=!IS_RECORDS;
  $('#histFootLeaderboard').hidden=IS_RECORDS;
@@ -96,6 +99,58 @@ function costTotalsCardHtml(T,cur){
   +'<small class="muted cost-start-note" style="display:block;margin-top:3px">当时估算：'+startVal+'<span class="cost-start-status">'+esc(startTxt)+'</span></small>'
   +'<div class="meter"><i style="width:100%;background:rgba(255,255,255,.14)"></i></div></div>';
 }
+function syncBoardTabs(){
+ const isStats=boardTab==='stats';
+ $('#boardTabStats').setAttribute('aria-pressed',String(isStats));
+ $('#boardTabAttempts').setAttribute('aria-pressed',String(!isStats));
+ $('#statsBoardPanel').hidden=!isStats;
+ $('#attemptsPanel').hidden=isStats;
+ $('#leaderboardHeading').textContent=isStats?'单题实力榜':'单次成绩榜';
+ $('#boardHeadNote').textContent=isStats
+  ?'按赛题、题目版本、评分版本、时限、模型与档位聚合；有效交卷 ≥ 3 为样本充足，样本充足组优先，再比通过率、通过作品中位分与用时中位数。'
+  :'仅在同一赛题、题目版本、评分版本与时限内排名；硬门槛通过优先，再按得分降序、用时升序，不跨组混排名次。';
+}
+function renderAttempts(tf,df,needles,matches,cur){
+ const byKey=new Map();
+ for(const a of (Array.isArray(data.attempts)?data.attempts:[])){
+  const key=attemptGroupKey(a);
+  let g=byKey.get(key);
+  if(!g){g={key,task_id:a.task_id,task_version:a.task_version,score_version:a.score_version,limit:a.limit,task_title:a.task_title,task_difficulty:a.task_difficulty,items:[]};byKey.set(key,g);}
+  g.items.push(a);
+ }
+ const allGroups=[...byKey.values()],totalCount=allGroups.reduce((n,g)=>n+g.items.length,0);
+ const hay=g=>[g.task_title,g.task_id,...g.items.map(a=>historySearchText(a))].filter(v=>typeof v==='string'&&v).join(' ').toLowerCase();
+ const groups=allGroups.filter(g=>(!tf||String(g.task_id)===tf)&&(!df||String(g.task_difficulty||'')===df)&&(!needles.length||needles.every(n=>hay(g).includes(n))));
+ const sel=$('#attemptGroupSelect');
+ let active=null;
+ if(groups.length){
+  active=groups.find(g=>g.key===selectedAttemptGroup)||groups[0];
+  selectedAttemptGroup=active.key;
+  sel.replaceChildren(...groups.map(g=>new Option(attemptGroupTitle(g)+'（'+g.items.length+' 条）',g.key)));
+  sel.disabled=false;
+  sel.value=active.key;
+ }else{
+  sel.replaceChildren(new Option('无匹配的同口径分组',''));
+  sel.disabled=true;
+  sel.value='';
+ }
+ const rows=active?active.items.filter(a=>(!tf||String(a.task_id)===tf)&&(!df||String(a.task_difficulty||'')===df)&&matches(a)):[];
+ const emptyText=!allGroups.length?'暂无符合收录口径的单次成绩（仅收录评分 v3、非历史档案且复核完整的已交卷工程）。':(active?'当前分组筛选后暂无匹配的单次成绩。':'当前筛选条件下暂无匹配的同口径分组。');
+ $('#attemptsTable').innerHTML='<thead><tr><th>名次</th><th>模型 / 档位</th><th>得分</th><th>硬门槛</th><th>用时</th><th>成本</th><th>轮次</th></tr></thead><tbody>'+
+  (rows.length?rows.map((a,i)=>'<tr data-run="'+esc(a.run)+'" data-side="'+esc(a.side)+'">'+
+    '<td class="mono"><b>'+(i+1)+'</b></td>'+
+    '<td class="wrap"><b>'+esc(a.name||a.model)+'</b><br><small class="muted">'+esc(a.effort||'—')+' · '+esc(a.model)+'</small></td>'+
+    '<td>'+(a.score===null||a.score===undefined?'<span class="muted">—</span>':'<b class="mono">'+esc(a.score)+'</b>')+'</td>'+
+    '<td><span class="pill '+(a.passed===true?'ok':'no')+'">'+(a.passed===true?'硬门槛过':'未过硬门槛')+'</span></td>'+
+    '<td class="mono">'+(a.seconds===null||a.seconds===undefined?'—':minsec(a.seconds))+'</td>'+
+    '<td>'+costHtml(a.cost,null,cur)+'</td>'+
+    '<td><a class="tbl-link" title="只读复盘本轮 '+esc(a.run)+'" href="/rounds/'+esc(a.run)+'">'+esc(runLabel(a.run))+'</a></td></tr>').join('')
+   :'<tr><td colspan="7" class="muted" style="padding:16px">'+esc(emptyText)+'</td></tr>')+'</tbody>';
+ const rule='仅统计评分 v3 且复核完整的已交卷工程；按硬门槛通过、得分降序、用时升序排名，不跨组排名。';
+ $('#histFootLeaderboard').textContent=active
+  ?'当前分组：'+attemptGroupTitle(active)+'；显示 '+rows.length+' / '+active.items.length+' 条（收录单次成绩共 '+totalCount+' 条）。'+rule
+  :'当前无匹配的同口径分组，显示 0 条（收录单次成绩共 '+totalCount+' 条）。'+rule;
+}
 function renderHistory(){
  if(!data)return;
  syncHistoryFilters();
@@ -111,7 +166,7 @@ function renderHistory(){
   '<div><span class="muted">累计输出 Token</span><strong title="'+T.output.toLocaleString()+'">'+fmtTok(T.output)+'</strong><small class="muted">输入+输出 '+fmtTok(T.input+T.output)+'</small><div class="meter"><i style="width:'+(outPct*100).toFixed(1)+'%;background:var(--b)"></i></div></div>'+
   '<div><span class="muted">整体缓存命中率</span><strong>'+pct(T.cache_hit)+'</strong><small class="muted">缓存输入 / 总输入</small><div class="meter"><i style="width:'+((T.cache_hit||0)*100).toFixed(1)+'%;background:var(--a)"></i></div></div>'+
   costTotalsCardHtml(T,cur);
- $('#statsTable').innerHTML='<thead><tr><th>赛题</th><th>模型 / 档位</th><th>胜-负-平</th><th>胜率</th><th>通过率</th><th>通过作品中位分</th><th>用时中位数</th><th>超时 / 异常率</th><th>平均 Token</th><th>累计估算成本</th><th title="分子含同组失败尝试花费，分母为合格工程数；当时按币种分列">每个合格工程成本</th><th title="仅统计有上报的记录">工具失败</th><th>截断证据</th></tr></thead><tbody>'+
+ $('#statsTable').innerHTML='<thead><tr><th>赛题</th><th>模型 / 档位</th><th>胜-负-平</th><th>胜率</th><th>通过率</th><th>有效样本</th><th>通过作品中位分</th><th>用时中位数</th><th>超时 / 异常率</th><th>平均 Token</th><th>累计估算成本</th><th title="分子含同组失败尝试花费，分母为合格工程数；当时按币种分列">每个合格工程成本</th><th title="仅统计有上报的记录">工具失败</th><th>截断证据</th></tr></thead><tbody>'+
   (srows.length?srows.map(s=>{
    const winTitle='出场 '+s.rounds+' 次，正式对局 '+(s.wins+s.losses+s.draws)+' 次';
    const medTitle='仅统计通过作品：n='+s.passes+'，均分 '+s.avg_score+'，最高 '+s.best_score;
@@ -121,13 +176,14 @@ function renderHistory(){
     '<td title="'+winTitle+'"><b class="mono">'+s.wins+'-'+s.losses+'-'+s.draws+'</b><br><small class="muted">出场 '+s.rounds+' · 有效 '+s.valid_lanes+'</small></td>'+
     '<td title="'+winTitle+'">'+pct(s.win_rate)+'</td>'+
     '<td title="'+rateTitle+'"><b>'+pct(s.pass_rate)+'</b>'+miniBar(s.pass_rate||0)+'<br><small class="muted">'+s.passes+'/'+s.valid_lanes+'</small></td>'+
+     '<td title="正常交卷且复核完整的有效席位；≥3 次为样本充足"><b class="mono">'+esc(s.valid_lanes??0)+'</b> 次'+(s.sufficient_sample===false?'<br><span class="pill warn">样本不足</span>':'')+'</td>'+
     '<td title="'+esc(medTitle)+'">'+(s.median_score===null||s.median_score===undefined?'<span class="muted">—</span>':'<b>'+s.median_score+'</b>'+miniBar(s.median_score/100,'var(--b)')+'<br><small class="muted">(n='+s.passes+')</small>')+'</td>'+
     '<td title="仅统计通过作品的用时中位数">'+(s.median_seconds===null||s.median_seconds===undefined?'—':minsec(s.median_seconds)+(s.passes?'<br><small class="muted">(n='+s.passes+')</small>':''))+'</td>'+
     '<td title="超时率 = 已超时席位 / 出场席位；异常率同理">'+pct(s.timeout_rate)+'<br><small class="muted">异常 '+pct(s.error_rate)+'</small></td>'+
     '<td>'+(s.avg_total===null?'—':fmtTok(s.avg_total))+'</td>'+
      '<td>'+(s.total_cost===null?(s.unpriced_lanes?'<button type="button" class="linkbtn price-open">未设单价</button>':'—'):esc(cur)+s.total_cost.toFixed(4))+'</td>'+costPerPassCell(s)+
      '<td class="mono">'+(s.tool_failures??'—')+'</td><td class="mono">'+(s.truncated_evidence??'—')+'</td></tr>';
-  }).join(''):'<tr><td colspan="13" class="muted" style="padding:16px">'+(tf||df||needles.length?'当前筛选条件下暂无榜单记录。':'暂无已保存的比赛记录，开赛交卷后自动生成战绩。')+'</td></tr>')+'</tbody>';
+   }).join(''):'<tr><td colspan="14" class="muted" style="padding:16px">'+(tf||df||needles.length?'当前筛选条件下暂无榜单记录。':'暂无已保存的比赛记录，开赛交卷后自动生成战绩。')+'</td></tr>')+'</tbody>';
  const lcell=(v,side)=>{
   const nm=state?.models?.[v.model]?.name||v.model,g=v.groups||{};
   const archive=archiveOnly(v);
@@ -150,7 +206,12 @@ function renderHistory(){
   }).join(''):'<tr><td colspan="10" class="muted" style="padding:16px">'+(tf||df||needles.length?'当前筛选条件下暂无历史轮次。':'暂无历史轮次。运行一轮后 results.json 与赛后评审.md 会保存在 Runs 下。')+'</td></tr>')+'</tbody>';
  const filtered=!!(tf||df||needles.length);
  $('#histFoot').textContent=(filtered?('筛选后显示 '+rrows.length+' / '+data.rounds.length+' 轮、榜单 '+srows.length+' / '+data.stats.length+' 组，上方汇总已按同一筛选范围重算。'):('共收录 '+rrows.length+' 轮结果（新→旧）。'))+'「复盘」打开只读历史详情；「自动」查看逐项自动评分，「人工」（如有）查看人工评审记录。';
- $('#histFootLeaderboard').textContent=filtered?('筛选后显示 '+srows.length+' / '+data.stats.length+' 个同口径榜单分组；汇总已按同一筛选范围重算。'):('共收录 '+srows.length+' 个同口径榜单分组；按通过率、通过作品中位分与用时中位数排序，不以总分替代硬门槛。');
+ syncBoardTabs();
+ if(boardTab==='stats'){
+  $('#histFootLeaderboard').textContent=filtered?('筛选后显示 '+srows.length+' / '+data.stats.length+' 个同口径榜单分组（样本充足组优先）；汇总已按同一筛选范围重算。'):('共收录 '+srows.length+' 个同口径榜单分组；样本充足（有效交卷 ≥ 3）组优先，再按通过率、通过作品中位分与用时中位数排序。');
+ }else{
+  renderAttempts(tf,df,needles,matches,cur);
+ }
 }
 
 let refreshSeq=0;
@@ -197,6 +258,9 @@ $('#histTaskFilter').onchange=renderHistory;
 $('#histDiffFilter').onchange=renderHistory;
 $('#histSearch').addEventListener('input',renderHistory);
 $('#histResetFilter').onclick=()=>{$('#histSearch').value='';$('#histTaskFilter').value='';$('#histDiffFilter').value='';renderHistory();};
+$('#boardTabStats').onclick=()=>{boardTab='stats';renderHistory();};
+$('#boardTabAttempts').onclick=()=>{boardTab='attempts';renderHistory();};
+$('#attemptGroupSelect').onchange=e=>{selectedAttemptGroup=e.target.value;renderHistory();};
 $('#historyTable').addEventListener('click',e=>{const btn=e.target.closest('button[data-delete-run]');if(btn)deleteRound(btn.dataset.deleteRun,btn);});
 window.addEventListener('platform:pricing-saved',refresh);
 syncHistoryView();
