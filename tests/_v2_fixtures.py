@@ -60,7 +60,7 @@ def write_netlist(review, groups=None, override=None):
     exp = ET.Element('export')
     comps = ET.SubElement(exp, 'components')
     present_refs = {tok.split('.')[0] for group in groups for tok in group.split()}
-    for ref, val in judge.VALUES.items():
+    for ref, val in judge_v2.CHASER_VALUES.items():
         if ref not in present_refs:
             continue
         fp = override.get(ref, fp_for(ref)) if override else fp_for(ref)
@@ -78,12 +78,12 @@ def write_netlist(review, groups=None, override=None):
 
 def write_sch(folder, fp_override=None):
     sch = ['(kicad_sch (version 20261130) (paper "A4")']
-    for ref in judge.REFS20:
+    for ref in judge_v2.REFS20:
         x, y = SCH_POS[ref]
         fp = fp_override.get(ref, fp_for(ref)) if fp_override else fp_for(ref)
         sch.append(f'''(symbol (lib_id "Device:T") (at {x} {y} 0)
  (property "Reference" "{ref}" (at {x} {y - 2} 0))
- (property "Value" "{judge.VALUES[ref]}" (at {x} {y + 2} 0))
+ (property "Value" "{judge_v2.CHASER_VALUES[ref]}" (at {x} {y + 2} 0))
  (property "Footprint" "{fp}" (at {x} {y + 4} 0)))''')
     for i in range(35):
         sch.append(f'(wire (pts (xy 10 {10 + i}) (xy 30 {10 + i})))')
@@ -102,11 +102,11 @@ def write_pcb(folder, led_shift=0.0, edge_override=None, extra_segments=None):
     pos = {'U1': (110, 100), 'U2': (140, 100), 'J1': (103.5, 90), 'C3': (122, 100), 'C4': (152, 100)}
     for i in range(1, 6):
         pos[f'D{i}'] = (100 + 10 * i - 1.27 + (led_shift if i == 1 else 0), 85)
-    others = [r for r in judge.REFS20 if r not in pos]
+    others = [r for r in judge_v2.REFS20 if r not in pos]
     for j, ref in enumerate(others):
         pos[ref] = (105 + (j % 6) * 8, 112 + (j // 6) * 4)
 
-    for ref in judge.REFS20:
+    for ref in judge_v2.REFS20:
         fx, fy = pos[ref]
         if ref == 'U1':
             pads = [('8', 7.62, 0, '+5V'), ('1', 0, 0, 'GND'), ('3', 2.0, 0, 'NET_CLK')]
@@ -129,7 +129,7 @@ def write_pcb(folder, led_shift=0.0, edge_override=None, extra_segments=None):
         lines.append(
             f'(footprint "lib:{ref}" (layer "F.Cu") (at {fx} {fy} 0) (uuid "fp-{ref}") '
             f'(property "Reference" "{ref}" (at 0 -2 0) (layer "F.SilkS")) '
-            f'(property "Value" "{judge.VALUES[ref]}" (at 0 2 0) (layer "F.Fab")) '
+            f'(property "Value" "{judge_v2.CHASER_VALUES[ref]}" (at 0 2 0) (layer "F.Fab")) '
             + ' '.join(pad_xml) + ')'
         )
     for i in range(25):

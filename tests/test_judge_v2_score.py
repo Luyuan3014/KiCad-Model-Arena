@@ -456,15 +456,15 @@ with tempfile.TemporaryDirectory() as td:
     assert 49 not in cap_limits(res_only59) and res_only59['applied_cap'] == 59
     assert res_only59['score'] == min(res_only59['raw_score'], 59)
 
-    # 11. CLI old-score reference uses saved nets/erc/drc/open/parity with mode=legacy, not empty counts.
+    # 11. Offline CLI scores only real V2 evidence and never falls back to saved legacy scores.
     import subprocess
     cli_run = Path(td) / 'cli_round'
-    for side, drc_n, nets_n in (('A', 3, 17), ('B', 19, 15)):
-        shutil.copytree(f1, cli_run / side)
-        shutil.copytree(r1, cli_run / f'{side}-review')
+    for side, src_f, src_r in (('A', f1, r1), ('B', fb_res, rb_res)):
+        shutil.copytree(src_f, cli_run / side)
+        shutil.copytree(src_r, cli_run / f'{side}-review')
     saved_lanes = [
-        dict(model='mA', status='已交卷', nets=17, erc=0, drc=3, open=0, parity=0, score=96),
-        dict(model='mB', status='已交卷', nets=15, erc=0, drc=19, open=0, parity=0, score=88),
+        dict(model='mA', status='已交卷', nets=0, erc=99, drc=99, open=9, parity=9, score=12, score_version=1),
+        dict(model='mB', status='已交卷', nets=0, erc=99, drc=99, open=9, parity=9, score=12, score_version=1),
     ]
     (cli_run / 'results.json').write_text(json.dumps(saved_lanes), encoding='utf-8')
     proc = subprocess.run(
@@ -472,11 +472,8 @@ with tempfile.TemporaryDirectory() as td:
         cwd=str(ROOT), capture_output=True, text=True, encoding='utf-8', check=True,
     )
     cli_out = json.loads(proc.stdout)
-    for i, side in enumerate('AB'):
-        exp_v1 = judge.score(cli_run / side, cli_run / f'{side}-review',
-                             dict(saved_lanes[i], mode='legacy'))[0]
-        empty_v1 = judge.score(cli_run / side, cli_run / f'{side}-review', {'mode': 'legacy'})[0]
-        assert exp_v1 != empty_v1
-        assert cli_out[i]['v1_legacy_score'] == exp_v1, (side, cli_out[i]['v1_legacy_score'], exp_v1)
+    assert 'v1_legacy_score' not in cli_out[0] and 'v1_legacy_score' not in cli_out[1]
+    assert cli_out[0]['score'] == 100 and cli_out[0]['score_version'] == 2, cli_out[0]
+    assert cli_out[1]['applied_cap'] == 59 and cli_out[1]['score'] <= 59, cli_out[1]
 
 print('PASS')

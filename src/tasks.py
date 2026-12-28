@@ -1,7 +1,7 @@
 """Local task registry, definition validation and public metadata."""
 import json, re, sys
 from pathlib import Path
-import judge, judge_circuit, judge_relay, judge_usbc, judge_v2
+import judge_v2
 
 ROOT = Path(__file__).resolve().parent.parent
 TASK_ROOT = ROOT/'task'
@@ -9,41 +9,32 @@ DEFAULT_TASK_ID = 'led-chaser'
 ID_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 LEVEL_RE = re.compile(r'L[1-9]\d*')
 PROJECT_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
-DEFAULT_JUDGE_KEY = 'led_chaser_v1'
-V2_CHASER_JUDGE_KEY = 'led_chaser_v2'
-JUDGES = {DEFAULT_JUDGE_KEY: judge,
-          V2_CHASER_JUDGE_KEY: judge_v2.JUDGE,
-          'led_indicator_v1': judge_circuit.INDICATOR,
-          'timer_led_v1': judge_circuit.TIMER,
-          'open_led_v1': judge_circuit.OPEN_LED,
-          'usb_c_sink_v1': judge_usbc.JUDGE,
-          'relay_driver_v1': judge_relay.JUDGE}
-CHASER_JUDGE_KEYS = {1: DEFAULT_JUDGE_KEY, 2: V2_CHASER_JUDGE_KEY}
+JUDGES = dict(judge_v2.JUDGES)
 PUBLIC_FIELDS = ('id','title','summary','difficulty','level','limit','parts','nets','version','task_version','score_version','project')
 TRIO_EXTS = ('pro','sch','pcb')
 
 # Paths are relative to TASK_ROOT; judge names a key in JUDGES, never a script or command.
 DEFINITIONS = (
     dict(id='led-chaser', difficulty='中等', level='L3', limit=45*60, parts=20, nets=17,
-         version=1, score_version=2, project='Chase', judge=V2_CHASER_JUDGE_KEY,
+         version=1, score_version=2, project='Chase', judge='led_chaser_v2',
          meta='task.json', brief='brief.txt', starter='Starter'),
     dict(id='led-indicator', difficulty='入门', level='L1', limit=900, parts=3, nets=3,
-         version=1, score_version=1, project='Indicator', judge='led_indicator_v1',
+         version=1, score_version=2, project='Indicator', judge='led_indicator_v2',
          meta='led-indicator/task.json', brief='led-indicator/brief.txt', starter='led-indicator/Starter'),
     dict(id='timer-led', difficulty='简单', level='L2', limit=1500, parts=9, nets=7,
-         version=1, score_version=1, project='Timer', judge='timer_led_v1',
+         version=1, score_version=2, project='Timer', judge='timer_led_v2',
          meta='timer-led/task.json', brief='timer-led/brief.txt', starter='timer-led/Starter'),
     dict(id='repair-led', difficulty='简单', level='L2', limit=900, parts=3, nets=3,
-         version=1, score_version=1, project='Indicator', judge='led_indicator_v1',
+         version=1, score_version=2, project='Indicator', judge='repair_led_v2',
          meta='repair-led/task.json', brief='repair-led/brief.txt', starter='repair-led/Starter'),
     dict(id='open-led', difficulty='简单', level='L2', limit=1200, parts=3, nets=3,
-         version=1, score_version=1, project='Indicator', judge='open_led_v1',
+         version=1, score_version=2, project='Indicator', judge='open_led_v2',
          meta='open-led/task.json', brief='open-led/brief.txt', starter='led-indicator/Starter'),
     dict(id='usb-c-sink', difficulty='困难', level='L4', limit=4500, parts=11, nets=9,
-         version=1, score_version=1, project='UsbSink', judge='usb_c_sink_v1',
+         version=1, score_version=2, project='UsbSink', judge='usb_c_sink_v2',
          meta='usb-c-sink/task.json', brief='usb-c-sink/brief.txt', starter='usb-c-sink/Starter'),
     dict(id='relay-driver', difficulty='困难', level='L4', limit=4500, parts=11, nets=9,
-         version=1, score_version=1, project='RelayDriver', judge='relay_driver_v1',
+         version=1, score_version=2, project='RelayDriver', judge='relay_driver_v2',
          meta='relay-driver/task.json', brief='relay-driver/brief.txt', starter='relay-driver/Starter'),
 )
 
@@ -83,12 +74,18 @@ def validate_task(defn, task_root=None):
     if not isinstance(level, str) or not LEVEL_RE.fullmatch(level):
         raise ValueError(f'非法难度等级: {level!r}')
     difficulty = _text(defn.get('difficulty'), '难度')
-    for key in ('limit', 'parts', 'nets', 'version', 'score_version'):
+    for key in ('limit', 'parts', 'nets', 'version'):
         if not _pos_int(defn.get(key)):
             raise ValueError(f'{key} 须为正整数')
+    if type(defn.get('score_version')) is not int or defn['score_version'] != 2:
+        raise ValueError('仅支持 score_version=2')
     judge_key = defn.get('judge')
     if not isinstance(judge_key, str) or judge_key not in JUDGES:
         raise ValueError(f'未注册的裁判标识: {judge_key!r}')
+    judge_obj = JUDGES[judge_key]
+    if (getattr(judge_obj, 'task_id', None) != tid or getattr(judge_obj, 'task_version', None) != defn['version']
+            or getattr(judge_obj, 'score_version', None) != 2):
+        raise ValueError(f'裁判 {judge_key!r} 与赛题 {tid!r} 不匹配')
 
     base = Path(TASK_ROOT if task_root is None else task_root).resolve()
     if not base.is_dir():

@@ -46,7 +46,7 @@ def fp_for(ref):
 def make_root(groups, namer=None, omit_names=False, omit_pins=(), extra_nodes=None):
     root = ET.Element('export')
     comps = ET.SubElement(root, 'components')
-    for ref, val in judge.VALUES.items():
+    for ref, val in judge_v2.CHASER_VALUES.items():
         c = ET.SubElement(comps, 'comp', ref=ref)
         ET.SubElement(c, 'value').text = val
         ET.SubElement(c, 'footprint').text = fp_for(ref)
@@ -116,14 +116,14 @@ def by_rule(res):
     return out
 
 
-# Baseline synthetic fixture is V1-valid.
+# Baseline synthetic fixture is topology-valid.
 base_root = make_root(BASE_GROUPS)
-v1_base = judge.check(base_root)
-assert v1_base['wiring'] and v1_base['nets'] == 17 and v1_base['bom']
+net_base = judge_v2._chaser_netlist_check(base_root)
+assert net_base['wiring'] and net_base['nets'] == 17 and net_base['bom']
 
 # 1. Full pin connectivity passes all functional checks and five-step deduction.
 res = judge_v2.check_functional(base_root)
-assert res['available'] is True and res['matched_nets'] == 17 and res['v1']['wiring'] is True
+assert res['available'] is True and res['matched_nets'] == 17 and res['netlist_check']['wiring'] is True
 rules = by_rule(res)
 assert len(rules) == 11, list(rules)
 assert all(r['status'] == 'pass' for r in rules.values()), {k: (r['status'], r['actual']) for k, r in rules.items()}
@@ -158,8 +158,8 @@ assert no_names['cycle']['status'] == 'pass' and no_names['matched_nets'] == 17
 
 # 3. B-style topology: RESET (U2.15) grounded, Q5 (U2.1) left unconnected, other 4017 branches intact.
 b_groups = move_pin(BASE_GROUPS, 'U2.15', 1)
-v1_b = judge.check(make_root(b_groups))
-assert not v1_b['wiring'] and v1_b['nets'] == 15
+net_b = judge_v2._chaser_netlist_check(make_root(b_groups))
+assert not net_b['wiring'] and net_b['nets'] == 15
 res_b = judge_v2.check_functional(make_root(b_groups))
 rb = by_rule(res_b)
 assert rb['enable_ground']['status'] == 'pass'

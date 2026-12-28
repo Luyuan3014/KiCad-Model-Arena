@@ -107,7 +107,7 @@ with tempfile.TemporaryDirectory() as td:
     write_netlist(r_b, gb)
     write_reports(r_b)
 
-    def fake_v1_audit(cli, folder, review, state, project='Chase'):
+    def fake_v1_audit(cli, folder, review, state, project='Chase', check_fn=None):
         # Reports already present (simulating CLI export done); V1 audit says wiring/passed state.
         state.update(nets=15, erc=0, drc=0, open=0, parity=0, bom=True, wiring=False, passed=True)
 
