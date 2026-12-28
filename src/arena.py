@@ -106,30 +106,9 @@ def _install_runtime(env):
 
 _install_runtime(_read_disk_runtime())
 
-from arena_tools import DEFAULT_MODE, LEGACY_TOOLS, MODE_IDS, MODES, MODE_TOOLS, mcp_environment
-TOOLS=LEGACY_TOOLS
+from arena_tools import TOOLS, mcp_environment
 REPEAT_ROUNDS=(1,3,5)
 PREFLIGHT_TIMEOUT=60
-
-def valid_mode(v):
-    return isinstance(v,str) and v in MODE_TOOLS
-
-def lane_mode(s):
-    if not isinstance(s,dict) or 'mode' not in s:return 'legacy'
-    v=s['mode']
-    return v if valid_mode(v) else None
-
-def task_mode_allowed(task_id,mode):
-    if not valid_mode(mode) or not isinstance(task_id,str):return False
-    if task_id=='open-led':return mode=='engineer'
-    return mode in ('legacy','standard','full')
-
-def allowed_modes_for_task(task_id):
-    return [m for m in MODE_IDS if task_mode_allowed(task_id,m)]
-
-def mode_tools(mode):
-    if not valid_mode(mode):raise ValueError('未知运行模式')
-    return list(MODE_TOOLS[mode])
 
 _DEP_CACHE=None
 _DEP_CACHE_KEY=None
@@ -164,32 +143,19 @@ def dependency_status():
     _DEP_CACHE_AT=now
     return _DEP_CACHE
 
-def mode_public_info():
-    deps=dependency_status()
-    ng_ok=deps['ngspice']['available']
-    return {m:{'id':m,'label':MODES[m]['label'],'description':MODES[m]['desc'],'tools':len(MODE_TOOLS[m]),
-               'features':{'pcb_delete':m!='legacy','transaction_rollback':m!='legacy','sch_rollback':m!='legacy',
-                           'simulation':m in ('full','engineer'),'routing':m in ('full','engineer'),'analysis':m in ('full','engineer')},
-               'sim_hint':((('ngspice 可用：仿真配置/运行与网表导出可用' if ng_ok else
-                             'ngspice 缺失：仅仿真配置与网表导出可用（open-led 裁判另有 DLL 双工况验算）'))
-                            if m in ('full','engineer') else None),
-               'dependencies':({'freerouting':deps['freerouting']['available'],'ngspice':deps['ngspice']['available']}
-                               if m in ('full','engineer') else {})}
-            for m in MODE_IDS}
-
-def lane_catalog_entry(model,mode,models=None):
+def lane_catalog_entry(model,models=None):
     mdl=MODELS if models is None else models
     entry=dict(mdl[model],supports_search_tool=False)
     policy=entry.get('truncation_policy')
     # Detailed routing and DRC results often exceed the catalog's 10 KB default.
-    if (mode in ('full','engineer') and isinstance(policy,dict) and policy.get('mode')=='bytes'
+    if (isinstance(policy,dict) and policy.get('mode')=='bytes'
             and type(policy.get('limit')) is int and 0<policy['limit']<32768
             and type(entry.get('context_window')) is int and entry['context_window']>=128000):
         entry['truncation_policy']=dict(policy,limit=32768)
     return entry
 
-def command(folder,model,effort,mode=DEFAULT_MODE):
-    tools=mode_tools(mode)
+def command(folder,model,effort):
+    tools=list(TOOLS)
     args=[CODEX,'exec','--json','--ephemeral','--skip-git-repo-check','--no-read-memories','--no-subagents',
           '--web-search','disabled','-m',model,'--effort',effort,'-s','read-only','--color','never']
     for feat in ['plugins','apps','mcp_connection_sharing','mcp_lazy_stdio_startup','shell_tool']:
@@ -200,10 +166,10 @@ def command(folder,model,effort,mode=DEFAULT_MODE):
     args+=['-c',prefix+'enabled_tools='+json.dumps(tools)]
     for tool in tools:
         args+=['-c',prefix+'tools.'+tool+'.approval_mode="approve"']
-    env=mcp_environment(folder,mode)
+    env=mcp_environment(folder)
     for key,value in env.items():
         args+=['-c',prefix+'env.'+key+'='+json.dumps(value,ensure_ascii=False)]
-    catalog=dict(CATALOG,models=[lane_catalog_entry(model,mode)])
+    catalog=dict(CATALOG,models=[lane_catalog_entry(model)])
     target=folder.parent/(folder.name+'.catalog.json')
     target.write_text(json.dumps(catalog),encoding='utf8')
     args+=['-c','model_catalog_json='+json.dumps(str(target),ensure_ascii=False)]
@@ -310,8 +276,6 @@ def clean_evidence_stats(s):
 def clean_preflight_info(v):
     if not isinstance(v,dict):return None
     out={'ok':v.get('ok') is True}
-    m=v.get('mode')
-    if isinstance(m,str) and m in MODE_IDS:out['mode']=m
     st=v.get('stage')
     if isinstance(st,str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,80}',st):out['stage']=st
     raw=v.get('missing')
@@ -329,8 +293,7 @@ def clean_preflight_info(v):
         out['unavailable_optional']=[n for n in uo[:200] if isinstance(n,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,80}',n)]
     return out
 
-def fresh(choices=None,mode=DEFAULT_MODE,options=None,models=None):
-    if not valid_mode(mode):raise ValueError('未知运行模式')
+def fresh(choices=None,options=None,models=None):
     opts=OPTIONS if options is None else options
     mdl=MODELS if models is None else models
     placeholder=False
@@ -352,9 +315,9 @@ def fresh(choices=None,mode=DEFAULT_MODE,options=None,models=None):
         if not (placeholder and model=='' and effort==''):
             if not _valid_token(model) or model not in opts:raise ValueError('请选择本机可用的模型')
             if not _valid_token(effort) or effort not in opts[model].get('efforts',[]):raise ValueError('所选模型不支持该思考强度')
-        entry=lane_catalog_entry(model,mode,models=mdl) if model in mdl else {}
+        entry=lane_catalog_entry(model,models=mdl) if model in mdl else {}
         window=entry.get('context_window')
-        result.append(dict(model=model,effort=effort,mode=mode,status='等待开赛',calls=0,events=[],seconds=0,sch=0,pcb=0,usage={},
+        result.append(dict(model=model,effort=effort,status='等待开赛',calls=0,events=[],seconds=0,sch=0,pcb=0,usage={},
                            truncation_policy=entry.get('truncation_policy'),context_window=window if _valid_tok_num(window) and window else None,
                            score=None,score_detail=[],audit_status='pending',tool_failures=0,tool_failure_kinds={},truncated_evidence=0))
     return result
@@ -406,7 +369,7 @@ def _check_output_dir(runs):
             try:shutil.rmtree(probe,ignore_errors=True)
             except Exception:pass
 
-def _build_preflight(env,choices=None,task_id=None,mode=None):
+def _build_preflight(env,choices=None,task_id=None):
     items=[]
     def add(name,fn):
         try:status,message=fn()
@@ -468,7 +431,6 @@ def _build_preflight(env,choices=None,task_id=None,mode=None):
     def check_task():
         tid=task_id if isinstance(task_id,str) and task_id else tasks.DEFAULT_TASK_ID
         if not isinstance(tid,str) or not tasks.ID_RE.fullmatch(tid):return 'error','赛题 ID 无效'
-        if mode is not None and not task_mode_allowed(tid,mode):return 'error',f'赛题 {tid} 不支持所选运行模式'
         t=tasks.get_task(tid)
         if not t:return 'error',f'赛题未注册或启动时校验未通过（{tid}）；恢复题目文件后若仍未识别请重启服务'
         try:
@@ -897,13 +859,6 @@ def round_project(folder,lanes_data=None):
     p=round_task(folder,lanes_data).get('project')
     return p if isinstance(p,str) and tasks.PROJECT_RE.fullmatch(p) else None
 
-def round_mode(folder,lanes_data=None):
-    d=_load_snapshot_doc(folder)
-    if d and 'mode' in d:return d['mode'] if valid_mode(d['mode']) else None
-    ls=_round_lanes(folder,lanes_data)
-    if ls and isinstance(ls[0],dict):return lane_mode(ls[0])
-    return DEFAULT_MODE if folder is None else 'legacy'
-
 def _clean_series(v):
     if not isinstance(v,dict):return None
     sid,idx,total=v.get('id'),v.get('index'),v.get('total')
@@ -1005,7 +960,7 @@ def ensure_score(folder,side,s):
         except OSError:sig.append(0)
     starter_dir=getattr(getattr(j,'spec',{}),'get',lambda *_:None)('starter_dir')
     sig=tuple(sig+[_dru_signature(folder/side),_dru_signature(starter_dir) if starter_dir else ()])
-    key=(str(folder),side,lane_task_id(s),s.get('task_version'),s.get('score_version'),lane_mode(s),project,
+    key=(str(folder),side,lane_task_id(s),s.get('task_version'),s.get('score_version'),project,
          str(starter_dir) if starter_dir else '')
     hit=score_cache.get(key)
     if hit and hit[0]==sig:
@@ -1058,7 +1013,7 @@ def restore_tool_events(folder,side,s):
     path=_round_file(folder,f'{side}-review/events.txt')
     try:
         if not path or path.stat().st_size>4*1024*1024:return
-        names=set(MODE_TOOLS.get(lane_mode(s),()))|{'read_mcp_resource','list_mcp_resources','list_mcp_resource_templates'}
+        names=set(TOOLS)|{'read_mcp_resource','list_mcp_resources','list_mcp_resource_templates'}
         rows=[f'{int(sec)//60:02}:{int(sec)%60:02}  {tool}' for sec,tool in
               re.findall(r'^(\d{1,6}) (\w{1,100})$',path.read_text(encoding='utf-8'),re.M) if tool in names]
     except (OSError,UnicodeError):return
@@ -1078,7 +1033,6 @@ def latest():
             if isinstance(saved,list) and len(saved)==2 and all(map(valid_result,saved)):
                 for side,s in zip('AB',saved):
                     s.setdefault('effort','high')  # Older rounds always used high.
-                    s.setdefault('mode','legacy')  # Older records predate mode field.
                     s.setdefault('usage',{})
                     restore_tool_events(f.parent,side,s)
                     if lane_judge(s) is not None:
@@ -1513,7 +1467,7 @@ def _replay_tool_event(review,s,t,i):
     try:
         with _REPLAY_LOCK:
             tool=i.get('tool') if isinstance(i.get('tool'),str) else ''
-            if tool not in (MODE_TOOLS.get(lane_mode(s)) or ()):return
+            if tool not in TOOLS:return
             st=_replay_round_state(review)
             sst=_replay_side_state(st,review)
             now_mono=time.monotonic()
@@ -1792,7 +1746,6 @@ def lane(index,barrier):
     project=lane_project(s)
     limit=lane_limit(s)
     j=lane_judge(s)
-    mode=lane_mode(s)
     proc=api=renderer=None
     done=threading.Event()
     audit_ok=False
@@ -1805,7 +1758,7 @@ def lane(index,barrier):
         for ext,data in trio.items():
             (folder/f'{project}.kicad_{ext}').write_bytes(data)
         stamp_title_block(folder/f'{project}.kicad_sch',s['model'],s['effort'])
-        args=command(folder,s['model'],s['effort'],mode)
+        args=command(folder,s['model'],s['effort'])
         api=subprocess.Popen([CLI,'api-server','--socket',folder/'api.sock',folder/f'{project}.kicad_pcb'],
                              cwd=folder,creationflags=HIDE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         for _ in range(80):
@@ -1817,7 +1770,7 @@ def lane(index,barrier):
         pf_path=review/'preflight.json'
         pf_info=None
         try:
-            cp=subprocess.run([KIPY,SRC/'preflight.py',folder,project,mode],cwd=folder,timeout=PREFLIGHT_TIMEOUT,
+            cp=subprocess.run([KIPY,SRC/'preflight.py',folder,project],cwd=folder,timeout=PREFLIGHT_TIMEOUT,
                               check=True,capture_output=True,creationflags=HIDE)
             if not pf_path.is_file() or pf_path.is_symlink():raise ValueError('缺少 preflight.json')
             raw=json.loads(pf_path.read_text('utf-8'))
@@ -1825,7 +1778,6 @@ def lane(index,barrier):
             pf_info=clean_preflight_info(raw)
             s['preflight']=pf_info
             if raw.get('ok') is not True:raise RuntimeError('preflight ok 非 True')
-            if raw.get('mode')!=mode:raise RuntimeError('preflight 模式不符')
             if getattr(cp,'returncode',0):raise RuntimeError('preflight 退出码非 0')
         except Exception:
             if pf_info is None:
@@ -1835,7 +1787,6 @@ def lane(index,barrier):
                         pf_info=clean_preflight_info(raw) if isinstance(raw,dict) else None
                 except (OSError,ValueError):pf_info=None
             info=dict(pf_info or {},ok=False)
-            info.setdefault('mode',mode)
             s['preflight']=info
             round_abort.set()
             series_abort.set()
@@ -1849,11 +1800,10 @@ def lane(index,barrier):
             return
         prompt=brief+'\n本轮唯一工程目录为 '+str(folder)
         prompt+=f'\n原理图标题栏（title_block）的 Comment 4 已写入本侧模型与思考强度（Model: {s["model"]} | Effort: {s["effort"]}），请保留，不要覆盖。'
-        if mode in ('full','engineer'):
-            if not dependency_status()['ngspice']['available']:
-                prompt+='\n仿真环境：本机未检测到 ngspice CLI，sim_run_* 与 sim_check_stability 不可用；仅可配置仿真模型/指令并用 export_spice_netlist 导出网表。'
-            if mode=='engineer':
-                prompt+='\n评分说明：open-led 裁判另有 DLL 双工况独立验算。'
+        if not dependency_status()['ngspice']['available']:
+            prompt+='\n仿真环境：本机未检测到 ngspice CLI，sim_run_* 与 sim_check_stability 不可用；仅可配置仿真模型/指令并用 export_spice_netlist 导出网表。'
+        if lane_task_id(s)=='open-led':
+            prompt+='\n评分说明：open-led 裁判另有 DLL 双工况独立验算。'
         s['status']='就绪'
         barrier.wait(timeout=45)
         if stop.is_set() or round_abort.is_set():
@@ -1943,7 +1893,7 @@ def lane(index,barrier):
             for file in [folder/f'~{project}.kicad_pro.lck',folder.parent/(folder.name+'.catalog.json')]:
                 file.unlink(missing_ok=True)
 
-def _create_round_dir(meta,brief_text,mode,total,index=1,series_id=None,pricing_snap=None):
+def _create_round_dir(meta,brief_text,total,index=1,series_id=None,pricing_snap=None):
     root=Path(RUNS)
     root_existed=root.exists()
     root.mkdir(parents=True,exist_ok=True)
@@ -1957,7 +1907,7 @@ def _create_round_dir(meta,brief_text,mode,total,index=1,series_id=None,pricing_
     try:
         staging.mkdir()
         created=True
-        doc={'task':meta,'brief':brief_text,'mode':mode,'series':dict(id=sid,index=index,total=total)}
+        doc={'task':meta,'brief':brief_text,'series':dict(id=sid,index=index,total=total)}
         if pricing_snap is not None:doc['pricing']=pricing_snap
         (staging/'task.json').write_text(json.dumps(doc,ensure_ascii=False,indent=2),encoding='utf-8')
         os.replace(staging,folder)
@@ -1975,13 +1925,13 @@ def _create_round_dir(meta,brief_text,mode,total,index=1,series_id=None,pricing_
 def _prepare_next_round(spec,index,cur_pricing=None):
     global run_dir,lanes,round_ctx,start_time
     meta=spec['meta']
-    next_lanes=fresh(spec['choices'],mode=spec['mode'])
+    next_lanes=fresh(spec['choices'])
     for s in next_lanes:
         s.update(task_id=meta['id'],task_version=meta.get('task_version',meta.get('version',1)),
                  score_version=meta['score_version'],limit=meta['limit'],project=meta['project'])
     ps_round=prepare_lane_start_pricing(next_lanes,cur_pricing)
-    folder,_=_create_round_dir(meta,spec['brief_text'],spec['mode'],spec['total'],index=index,series_id=spec['series_id'],pricing_snap=ps_round)
-    next_ctx={'dir':folder,'task':meta,'brief':spec['brief_text'],'trio':spec['trio'],'mode':spec['mode']}
+    folder,_=_create_round_dir(meta,spec['brief_text'],spec['total'],index=index,series_id=spec['series_id'],pricing_snap=ps_round)
+    next_ctx={'dir':folder,'task':meta,'brief':spec['brief_text'],'trio':spec['trio']}
     with publish_lock:
         run_dir=folder
         lanes=next_lanes
@@ -2290,7 +2240,7 @@ def state_lane(s,pricing,review=None):
     out=dict(s,task_id=lane_task_id(s),limit=lane_limit(s),score=score,
              raw_score=None if archive else _clean_score(s.get('raw_score')),audit_status=audit,tokens=t,
              usage_state=ustate,usage_complete=ustate=='complete',usage_reason=ureason,
-             mode=lane_mode(s),preflight=clean_preflight_info(s.get('preflight')),
+             preflight=clean_preflight_info(s.get('preflight')),
              score_detail=[] if archive else (s.get('score_detail') if isinstance(s.get('score_detail'),list) else []),
              groups=groups_of(s.get('score_detail'),None if archive else 2),
              score_caps=[] if archive else (s.get('score_caps') if isinstance(s.get('score_caps'),list) else []),
@@ -2302,6 +2252,7 @@ def state_lane(s,pricing,review=None):
              archive_only=archive,score_counted=bool(not archive and audit=='complete' and s.get('status')=='已交卷' and _valid_score(score)),
              archive_reason=('旧版/无版本/非法评分版本，仅作不可计分历史档案' if archive else None),
              **clean_evidence_stats(s))
+    out.pop('mode',None)
     out.update(_cost_fields(s,t,ustate,ureason,pricing,lane_snap))
     out.pop('usage_meta',None)
     views=_load_preview_views(review) if review else {}
@@ -2342,7 +2293,7 @@ def history_lane(folder,side,s,pricing):
                 passed=None if archive else (s.get('passed') if isinstance(s.get('passed'),bool) else None),audit_status=audit,
                 seconds=s.get('seconds') or 0,calls=s.get('calls') or 0,
                 nets=s.get('nets'),erc=s.get('erc'),drc=s.get('drc'),open=s.get('open'),parity=s.get('parity'),
-                mode=lane_mode(s),preflight=clean_preflight_info(s.get('preflight')),
+                preflight=clean_preflight_info(s.get('preflight')),
                 tokens=t,usage_state=ustate,usage_complete=ustate=='complete',usage_reason=ureason,
                 archive_only=archive,score_counted=bool(not archive and audit=='complete' and s.get('status')=='已交卷' and _valid_score(sc)),
                 archive_reason=('旧版/无版本/非法评分版本，仅作不可计分历史档案' if archive else None),
@@ -2373,13 +2324,9 @@ def round_outcome(views):
     tv_mismatch=tv_a is None or tv_b is None or tv_a!=tv_b
     sv_mismatch=sv_a!=2 or sv_b!=2 or sv_a!=sv_b
     lim_mismatch=lane_limit(a)!=lane_limit(b)
-    ma,mb=lane_mode(a),lane_mode(b)
-    mode_invalid=ma is None or mb is None
-    mode_mismatch=ma!=mb
-    if invalid or task_invalid or id_mismatch or tv_mismatch or sv_mismatch or lim_mismatch or mode_mismatch or mode_invalid:
+    if invalid or task_invalid or id_mismatch or tv_mismatch or sv_mismatch or lim_mismatch:
         detail=('赛题未注册或版本/裁判不匹配' if task_invalid else '两侧赛题不一致' if id_mismatch else '两侧赛题版本不一致' if tv_mismatch else
                 '两侧评分版本不一致' if sv_mismatch else '两侧时限不一致' if lim_mismatch else
-                '两侧运行模式未知' if mode_invalid else '两侧运行模式不一致' if mode_mismatch else
                 f"{invalid[0]} 组复核证据缺失或分数无效")
         return make('unverified',None,None,False,f'复核不完整，无法判胜（{detail}），不计正式胜负')
     if mirror:return make('mirror',None,None,False,'镜像测试，仅作对照，不计正式胜负')
@@ -2422,8 +2369,6 @@ def _read_round_snapshot(folder):
     except (OSError,UnicodeError,ValueError):raise RoundReviewError('题目快照损坏（task.json 无法解析）',422)
     if _snapshot_parts(doc) is None:
         raise RoundReviewError('题目快照损坏（task.json 缺少有效题目或题面）',422)
-    if 'mode' in doc and not valid_mode(doc['mode']):
-        raise RoundReviewError('题目快照损坏（运行模式无效）',422)
     if doc.get('series') is not None and _clean_series(doc.get('series')) is None:
         raise RoundReviewError('题目快照损坏（重复对测信息无效）',422)
     return doc
@@ -2491,14 +2436,10 @@ def round_review(run):
         outcome=dict(outcome_version=OUTCOME_VERSION,reason='pending',winner=None,leader=None,counted=False,
                      mirror=mirror,note='复核未结束，暂不判胜')
     tmeta=round_task(folder,saved)
-    rmode=round_mode(folder,saved)
-    minfo=MODES.get(rmode) if isinstance(rmode,str) else None
     neighbors=_round_neighbors(run)
     used={v['model'] for v in views if isinstance(v.get('model'),str)}
     models={k:OPTIONS[k] for k in used if k in OPTIONS}
     out=dict(run=run,task=tmeta,brief=snapshot['brief'] if snapshot else None,snapshot=snapshot is not None,
-                mode=dict(id=rmode,label=minfo['label'] if minfo else ('未知模式' if rmode is None else str(rmode)),
-                          description=minfo['desc'] if minfo else ''),
                 series=round_series(folder),legacy=any(v.get('archive_only') for v in views),
                 archive_only=any(v.get('archive_only') for v in views),
                 lanes=views,outcome=outcome,models=models,neighbors=neighbors)
@@ -2529,7 +2470,7 @@ def round_drc_report(run,side):
 
 REPLAY_MAX_FRAME=999999
 _REPLAY_INDEX_MAX_BYTES=32*1024*1024
-_REPLAY_TOOL_SET=frozenset(t for lst in MODE_TOOLS.values() for t in lst)
+_REPLAY_TOOL_SET=frozenset(TOOLS)
 _REPLAY_MILESTONES=frozenset(('first_drc_call','first_drc_pass','submit','stop','timeout'))
 
 def _replay_round_and_dirs(run,side):
@@ -2772,24 +2713,19 @@ def _build_history_uncached():
         else:
             tmeta=round_task(folder,saved)
         if type(views[0].get('score_version')) is int:tmeta['score_version']=views[0]['score_version']
-        if snap_doc and 'mode' in snap_doc:
-            rmode=snap_doc['mode'] if valid_mode(snap_doc['mode']) else None
-        else:
-            rmode=lane_mode(saved[0])
         rseries=_clean_series(snap_doc.get('series')) if snap_doc else None
         rounds.append(dict(run=folder.name,lanes=views,**outcome,
                            manual=(folder/'赛后评审.md').is_file(),
                            legacy=archive_round,archive_only=archive_round,
-                           mode=rmode,series=rseries,
+                           series=rseries,
                            task_id=views[0]['task_id'],task_version=views[0]['task_version'],
                            score_version=views[0]['score_version'],
                            task_title=tmeta.get('title'),task_difficulty=tmeta.get('difficulty') or '',
                            task_level=tmeta.get('level') or ''))
         for i,v in enumerate(views):
             if archive_round:continue
-            if v['mode'] not in MODE_IDS:continue
-            key=(v['task_id'],v['task_version'],v['score_version'],v['limit'],v['mode'],v['model'],v['effort'])
-            st=agg.setdefault(key,dict(model=v['model'],effort=v['effort'],mode=v['mode'],task_id=v['task_id'],
+            key=(v['task_id'],v['task_version'],v['score_version'],v['limit'],v['model'],v['effort'])
+            st=agg.setdefault(key,dict(model=v['model'],effort=v['effort'],task_id=v['task_id'],
                 task_version=v['task_version'],score_version=v['score_version'],limit=v['limit'],
                 task_title=tmeta.get('title'),task_difficulty=tmeta.get('difficulty') or '',task_level=tmeta.get('level') or '',
                 rounds=0,valid_lanes=0,passes=0,wins=0,losses=0,draws=0,timeouts=0,errors=0,
@@ -2836,7 +2772,7 @@ def _build_history_uncached():
     for st in agg.values():
         games=st['wins']+st['losses']+st['draws'];m=st['metered'];vl=st['valid_lanes']
         stats.append(dict(model=st['model'],effort=st['effort'],name=OPTIONS.get(st['model'],{}).get('name') or st['model'],
-            mode=st['mode'],task_id=st['task_id'],task_version=st['task_version'],score_version=st['score_version'],limit=st['limit'],
+            task_id=st['task_id'],task_version=st['task_version'],score_version=st['score_version'],limit=st['limit'],
             task_title=st['task_title'],task_difficulty=st['task_difficulty'],task_level=st['task_level'],
             rounds=st['rounds'],valid_lanes=vl,passes=st['passes'],wins=st['wins'],losses=st['losses'],draws=st['draws'],games=games,
             timeouts=st['timeouts'],timeout_rate=round(st['timeouts']/st['rounds'],4) if st['rounds'] else None,
@@ -2883,14 +2819,11 @@ def _build_history_uncached():
                 sc_cur_sums[cur]=sc_cur_sums.get(cur,0.0)+v['cost_at_start']
     totals['cost_at_start_by_currency']={k:round(v,6) for k,v in sorted(sc_cur_sums.items())}
     totals['cache_hit']=round(totals['cached']/totals['input'],4) if totals['input'] else None
-    return dict(rounds=rounds,stats=stats,boards={m:[s for s in stats if s['mode']==m] for m in MODE_IDS},
-                modes=mode_public_info(),totals=totals,pricing=pricing)
+    return dict(rounds=rounds,stats=stats,totals=totals,pricing=pricing)
 
 def write_report(folder,lanes):
     pricing=load_pricing();cur=pricing['currency']
     meta=round_task(folder,lanes)
-    rmode=round_mode(folder,lanes)
-    minfo=mode_public_info()[rmode]
     rseries=round_series(folder)
     deps=dependency_status()
     views=[history_lane(folder,side,s,pricing) for side,s in zip('AB',lanes)]
@@ -2915,7 +2848,7 @@ def write_report(folder,lanes):
     note_line='> 本报告按统一 V2 规则生成，保留独立的人工评审记录。六项合计为原始分（raw_score），最终分（score）取原始分与适用上限的最小值；passed 硬门槛独立判定，分数不能替代硬门槛。旧版历史档案不补算、不计分、不覆盖。'
     lines=[f'# 自动评分报告 · {meta["title"]} · {folder.name}','',note_line,'',
            f"- 赛题：{md(meta['title'])}（ID {md(meta['id'])}，题目版本 {meta.get('task_version',meta.get('version',1))}，评分版本 {views[0].get('score_version')}，限时 {meta.get('limit')} 秒）",
-           f"- 运行模式：{md(minfo['label'])}（{rmode}，工具白名单 {minfo['tools']} 项）",
+           f"- 工具集：完整工具集（白名单 {len(TOOLS)} 项）",
            (f"- 重复对测：第 {rseries['index']} / {rseries['total']} 轮（系列 {rseries['id']}）" if rseries else '- 重复对测：单轮'),'',
            f'- **胜负结论**：{outcome["note"]}',
            f'- **判定标识**：outcome_version={outcome["outcome_version"]}，reason={outcome["reason"]}，正式胜方 {wtext}'+('（计入正式战绩）' if outcome['counted'] else '（不计入正式战绩）'),
@@ -2933,8 +2866,7 @@ def write_report(folder,lanes):
              fmt_cost(v['cost'],bool(t)),v['tool_failures'] if v['tool_failures'] is not None else '—',
              v['truncated_evidence'] if v['truncated_evidence'] is not None else '—']
         lines.append('| '+' | '.join(map(str,row))+' |')
-    lines+=['','## 运行模式、赛前预检与脱敏统计','',
-            f"- 模式说明：{md(minfo['description'])}",
+    lines+=['','## 赛前预检与脱敏统计','',
             f"- 本机依赖：FreeRouting（{'可用' if deps['freerouting']['available'] else '不可用'}）；ngspice（{'可用' if deps['ngspice']['available'] else '未检测到 CLI，仅仿真配置与网表导出可用（open-led 裁判另有 DLL 双工况验算）'}）。"]
     for side,v in zip('AB',views):
         pf=v.get('preflight')
@@ -3184,8 +3116,6 @@ class Handler(BaseHTTPRequestHandler):
             qs=parse_qs(split.query,keep_blank_values=True)
             tids=qs.get('task_id',[])
             tid=tids[0] if len(tids)==1 else None
-            mds=qs.get('mode',[])
-            md=mds[0] if len(mds)==1 else None
             choices=None
             if 'lanes' in qs:
                 vals=qs['lanes']
@@ -3193,7 +3123,7 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError,TypeError):choices=None
                 if choices is None:choices=[{},{}]
             env_rt=_read_disk_runtime()
-            report=_build_preflight(env_rt,choices=choices,task_id=tid,mode=md)
+            report=_build_preflight(env_rt,choices=choices,task_id=tid)
             if not env_rt.get('conf_error') and not env_rt.get('catalog_error'):
                 with publish_lock:
                     if not busy:_install_runtime(env_rt)
@@ -3214,16 +3144,13 @@ class Handler(BaseHTTPRequestHandler):
                 cur_series_running=bool(cur_busy and series_state and series_state.get('total',1)>1)
                 cur_series_completed=series_state.get('completed') if (cur_busy and series_state) else None
                 meta=round_task(cur_dir,cur_lanes)
-                rmode=round_mode(cur_dir,cur_lanes) if cur_dir else DEFAULT_MODE
                 rseries=round_series(cur_dir) if cur_dir else None
                 fresh_lanes=[dict(model=s['model'],effort=s['effort']) for s in fresh(options=cur_models)]
             views=[state_lane(s,pricing,(cur_dir/(side+'-review')) if cur_dir else None) for side,s in zip('AB',cur_lanes)]
             return self.reply(json.dumps(dict(busy=cur_busy,lanes=views,outcome=round_outcome(views) if cur_dir and not cur_busy else None,models=cur_models,
                                               pricing=pricing,run=cur_dir.name if cur_dir else '',limit=meta.get('limit',DEFAULT_LIMIT),task=meta,
-                                              default_task=tasks.DEFAULT_TASK_ID,mode=rmode,
-                                              default_mode=DEFAULT_MODE,modes=mode_public_info(),
+                                              default_task=tasks.DEFAULT_TASK_ID,
                                               fresh_lanes=fresh_lanes,
-                                              task_modes={tid:allowed_modes_for_task(tid) for tid in tasks.REGISTRY},
                                               dependencies=dependency_status(),series=rseries,
                                               series_running=cur_series_running,series_completed=cur_series_completed,
                                               series_stop_reason=series_stop_reason,budget=clean_budget_state(budget_state)),
@@ -3265,15 +3192,13 @@ class Handler(BaseHTTPRequestHandler):
                     if body is None:raise ValueError
                 except (ValueError,TypeError):return self.reply('参赛设置格式错误',code=400)
                 if isinstance(body,list):
-                    task_id,choices,mode,rounds=tasks.DEFAULT_TASK_ID,body,DEFAULT_MODE,1
+                    task_id,choices,rounds=tasks.DEFAULT_TASK_ID,body,1
                 elif isinstance(body,dict):
-                    if not {'task_id','lanes'}<=set(body)<={'task_id','lanes','mode','rounds','budget'} or not isinstance(body['task_id'],str) \
+                    if not {'task_id','lanes'}<=set(body)<={'task_id','lanes','rounds','budget'} or not isinstance(body['task_id'],str) \
                             or not isinstance(body['lanes'],list) or len(body['lanes'])!=2:
                         return self.reply('赛题或参赛设置无效',code=400)
                     task_id,choices=body['task_id'],body['lanes']
-                    mode=body.get('mode',DEFAULT_MODE)
                     rounds=body.get('rounds',1)
-                    if not valid_mode(mode):return self.reply('未知运行模式',code=400)
                     if type(rounds) is not int or rounds not in REPEAT_ROUNDS:return self.reply('重复对测轮数须为 1、3 或 5',code=400)
                 else:return self.reply('参赛设置格式错误',code=400)
                 raw_budget=(body.get('budget') if isinstance(body,dict) else None)
@@ -3284,7 +3209,6 @@ class Handler(BaseHTTPRequestHandler):
                     budget_limit=_clean_num(raw_budget)
                 t=tasks.get_task(task_id)
                 if not t:return self.reply('未知或未注册的赛题 ID',code=400)
-                if not task_mode_allowed(t['id'],mode):return self.reply('运行模式与赛题不匹配：open-led 仅限 engineer，且 engineer 仅用于 open-led',code=400)
                 try:
                     t=tasks.revalidate(t)
                     brief_bytes=tasks.read_brief(t)
@@ -3294,9 +3218,9 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError,OSError,KeyError):return self.reply('赛题定义、题面或初始工程无效',code=400)
                 env_rt=_read_disk_runtime()
                 next_lanes=None;choice_err=None
-                try:next_lanes=fresh(choices,mode=mode,options=env_rt['options'],models=env_rt['models'])
+                try:next_lanes=fresh(choices,options=env_rt['options'],models=env_rt['models'])
                 except ValueError as e:choice_err=str(e)
-                pf=_build_preflight(env_rt,task_id=task_id,mode=mode)
+                pf=_build_preflight(env_rt,task_id=task_id)
                 if not pf['ready']:
                     bad=[x for x in pf['checks'] if x['status']=='error']
                     detail='；'.join(f"{x['name']}：{x['message']}" for x in bad[:4])
@@ -3320,9 +3244,9 @@ class Handler(BaseHTTPRequestHandler):
                 prev=(run_dir,lanes,round_ctx,series_plan,series_state,series_stop_reason,busy,budget_state)
                 try:
                     ps_round=prepare_lane_start_pricing(next_lanes,cur_pricing)
-                    new_dir,series_id=_create_round_dir(meta,brief_text,mode,rounds,index=1,pricing_snap=ps_round)
-                    next_ctx={'dir':new_dir,'task':meta,'brief':brief_text,'trio':trio,'mode':mode}
-                    next_plan={'total':rounds,'meta':meta,'brief_text':brief_text,'trio':trio,'mode':mode,
+                    new_dir,series_id=_create_round_dir(meta,brief_text,rounds,index=1,pricing_snap=ps_round)
+                    next_ctx={'dir':new_dir,'task':meta,'brief':brief_text,'trio':trio}
+                    next_plan={'total':rounds,'meta':meta,'brief_text':brief_text,'trio':trio,
                                'choices':[{'model':s['model'],'effort':s['effort']} for s in next_lanes],'series_id':series_id}
                     next_state={'index':1,'total':rounds,'completed':0}
                     next_budget=None

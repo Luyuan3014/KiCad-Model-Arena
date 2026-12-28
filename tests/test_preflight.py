@@ -252,7 +252,7 @@ def run_http_cases():
                     reset_old()
                     before = dirs_now()
                     code, raw, _ = http_request(server, 'POST', '/start', {
-                        'task_id': 'led-chaser', 'lanes': env['choices'], 'mode': 'standard', 'rounds': 1})
+                        'task_id': 'led-chaser', 'lanes': env['choices'], 'rounds': 1})
                     assert code >= 400, (label, code, raw)
                     assert arena.run_dir == old_dir and arena.busy is False, (label, arena.run_dir, arena.busy)
                     assert dirs_now() == before, (label, 'leftover dirs', dirs_now(), before)
@@ -281,7 +281,7 @@ def run_http_cases():
 
                 reset_old()
                 code, raw, _ = http_request(server, 'POST', '/start', {
-                    'task_id': 'led-chaser', 'lanes': env['choices'], 'mode': 'standard', 'rounds': 1})
+                    'task_id': 'led-chaser', 'lanes': env['choices'], 'rounds': 1})
                 assert code == 200, (code, raw)
                 assert arena.run_dir != old_dir and (arena.run_dir/'task.json').is_file()
                 import time as _time
@@ -372,7 +372,7 @@ def run_http_cases():
                 cat2 = copy.deepcopy(env['catalog'])
                 cat2['models'][1]['supported_reasoning_levels'] = [{'effort': 'medium'}]
                 env['catalog_path'].write_text(json.dumps(cat2), encoding='utf-8')
-                q = urlencode({'task_id': 'led-chaser', 'mode': 'standard', 'lanes': json.dumps(env['choices'])})
+                q = urlencode({'task_id': 'led-chaser', 'lanes': json.dumps(env['choices'])})
                 pf_eff = json.loads(http_request(server, 'GET', '/preflight?'+q)[1])
                 assert pf_eff['ready'] is False and any(
                     ('档位' in x['message'] or '强度' in x['message'] or '思考' in x['message'])
@@ -381,7 +381,7 @@ def run_http_cases():
                 assert st_eff['models']['m-beta']['efforts'] == ['medium'], st_eff['models']
                 assert_blocked('unsupported effort after page check')
                 code_bad_eff, _, _ = http_request(server, 'POST', '/start', {
-                    'task_id': 'led-chaser', 'lanes': env['choices'], 'mode': 'standard', 'rounds': 1})
+                    'task_id': 'led-chaser', 'lanes': env['choices'], 'rounds': 1})
                 assert code_bad_eff == 400, code_bad_eff
                 env['catalog_path'].write_text(cat_text, encoding='utf-8')
                 pf_back = json.loads(http_request(server, 'GET', '/preflight')[1])
@@ -404,7 +404,7 @@ def run_http_cases():
                 for bad_choice in (dict(model='', effort='high'), dict(model='m-blank-eff', effort=''),
                                    dict(model='m-clean', effort=' '), dict(model='  ', effort='low')):
                     code_bc, _, _ = http_request(server, 'POST', '/start', {
-                        'task_id': 'led-chaser', 'lanes': [clean_lane, bad_choice], 'mode': 'standard', 'rounds': 1})
+                        'task_id': 'led-chaser', 'lanes': [clean_lane, bad_choice], 'rounds': 1})
                     assert code_bc == 400, (bad_choice, code_bc)
                     assert arena.run_dir == old_dir and dirs_now() == before_bc and not race_calls
                 only_bad = {'models': bad_tokens['models'][:3]}
@@ -429,7 +429,7 @@ def run_http_cases():
                 code_g, raw_g, _ = http_request(server, 'POST', '/start', {
                     'task_id': 'led-chaser',
                     'lanes': [{'model': 'm-gamma', 'effort': 'medium'}, env['choices'][1]],
-                    'mode': 'standard', 'rounds': 1})
+                    'rounds': 1})
                 assert code_g == 200, (code_g, raw_g)
                 env['catalog_path'].write_text(cat_text, encoding='utf-8')
                 reset_old()
@@ -457,7 +457,7 @@ def run_http_cases():
                     reset_old()
                     before = dirs_now()
                     code, _, _ = http_request(server, 'POST', '/start', {
-                        'task_id': 'pf-broken-task', 'lanes': env['choices'], 'mode': 'standard', 'rounds': 1})
+                        'task_id': 'pf-broken-task', 'lanes': env['choices'], 'rounds': 1})
                     assert code >= 400 and arena.run_dir == old_dir and dirs_now() == before and not race_calls
                 with patch.object(tasks, 'DEFAULT_TASK_ID', 'missing-default-task'):
                     assert json.loads(http_request(server, 'GET', '/preflight')[1])['ready'] is False
@@ -499,7 +499,7 @@ def run_http_cases():
                     return real_write_text(self, *a, **kw)
                 with patch.object(Path, 'write_text', deny_task_json):
                     code, raw, _ = http_request(server, 'POST', '/start', {
-                        'task_id': 'led-chaser', 'lanes': env['choices'], 'mode': 'standard', 'rounds': 1})
+                        'task_id': 'led-chaser', 'lanes': env['choices'], 'rounds': 1})
                     assert code >= 400, (code, raw)
                 assert arena.run_dir == old_dir and arena.busy is False and dirs_now() == before, (arena.run_dir, dirs_now(), before)
                 assert not race_calls
@@ -512,7 +512,7 @@ def run_http_cases():
                     return real_path_mkdir(self, *a, **kw)
                 with patch.object(Path, 'mkdir', deny_staging_mkdir):
                     code, raw, _ = http_request(server, 'POST', '/start', {
-                        'task_id': 'led-chaser', 'lanes': env['choices'], 'mode': 'standard', 'rounds': 1})
+                        'task_id': 'led-chaser', 'lanes': env['choices'], 'rounds': 1})
                     assert code >= 400, (code, raw)
                 assert arena.run_dir == old_dir and arena.busy is False and dirs_now() == before
                 assert not race_calls
@@ -520,7 +520,7 @@ def run_http_cases():
 
                 # 10b. _prepare_next_round failure keeps previous round and leaves no partial directory.
                 spec = dict(meta=tasks.public_task(tasks.get_task('led-chaser')), brief_text='题面',
-                            trio={'pro': b'p', 'sch': b's', 'pcb': b'b'}, mode='standard', series_id=rid,
+                            trio={'pro': b'p', 'sch': b's', 'pcb': b'b'}, series_id=rid,
                             choices=env['choices'], total=3)
                 with patch.object(Path, 'write_text', deny_task_json):
                     try:
@@ -539,7 +539,7 @@ def run_http_cases():
                 with patch.multiple(arena, CONF={}, CLI=None), patch.object(arena, '_DEP_CACHE', None):
                     deps = arena.dependency_status()
                     assert deps['freerouting']['available'] is False and deps['ngspice']['available'] is False
-                    assert arena.mode_public_info()
+                    assert arena.TOOLS
                     assert http_request(server, 'GET', '/state')[0] == 200
                 pricing_file.write_text(json.dumps({'currency': '¥', 'default': {'input': 1, 'output': 2}}), encoding='utf-8')
                 pf_p = json.loads(http_request(server, 'GET', '/preflight')[1])
@@ -603,7 +603,7 @@ def run_direct_catalog_post_case():
             # Unit-level fresh with explicit snapshot must not consult stale global MODELS.
             snap = arena._read_disk_runtime()
             direct_fresh = arena.fresh([{'model': 'probe-new', 'effort': 'low'}, {'model': 'm-alpha', 'effort': 'low'}],
-                                       mode='full', options=snap['options'], models=snap['models'])
+                                       options=snap['options'], models=snap['models'])
             assert direct_fresh[0]['truncation_policy']['limit'] == 32768, direct_fresh[0]
             assert direct_fresh[1]['truncation_policy']['limit'] == 64000, direct_fresh[1]
             # Restore stale globals to pre-edit state, then POST /start directly WITHOUT a prior GET /preflight.
@@ -613,10 +613,10 @@ def run_direct_catalog_post_case():
             arena.busy = False
             choices = [{'model': 'probe-new', 'effort': 'low'}, {'model': 'm-alpha', 'effort': 'high'}]
             code, raw, _ = http_request(server, 'POST', '/start', {
-                'task_id': 'led-chaser', 'lanes': choices, 'mode': 'standard', 'rounds': 1})
+                'task_id': 'led-chaser', 'lanes': choices, 'rounds': 1})
             assert code == 200, (code, raw)
             assert arena.lanes[0]['model'] == 'probe-new'
-            assert arena.lanes[0]['truncation_policy']['limit'] == 10000, arena.lanes[0]
+            assert arena.lanes[0]['truncation_policy']['limit'] == 32768, arena.lanes[0]
             assert arena.lanes[1]['truncation_policy']['limit'] == 64000, arena.lanes[1]
             assert (old_dir/'results.json').read_bytes() == json.dumps(old_lanes, ensure_ascii=False).encode('utf-8')
         finally:

@@ -38,7 +38,7 @@ def main():
         real_popen = subprocess.Popen
         allowed_exes = {Path(p).resolve() for p in (arena.CLI, arena.KIPY, sys.executable)}
 
-        def fake_command(folder, model, effort, mode=arena.DEFAULT_MODE):
+        def fake_command(folder, model, effort):
             return [sys.executable, '-B', str(Path(__file__).resolve()), 'fixture', current['case']]
 
         def guarded_popen(popen_args, *a, **kw):
@@ -78,7 +78,7 @@ def main():
                 for idx, case in enumerate(('submit', 'stop', 'fault'), start=1):
                     current['case'] = case
                     pair = [{'model': s['model'], 'effort': s['effort']} for s in arena.fresh()]
-                    request('POST', '/start', {'task_id': 'led-chaser', 'mode': 'standard', 'lanes': pair})
+                    request('POST', '/start', {'task_id': 'led-chaser', 'lanes': pair})
                     folder = arena.run_dir
                     assert folder is not None and folder.parent.resolve() == (root/'Runs').resolve()
                     assert folder.resolve().is_relative_to((root/'Runs').resolve()) and (folder/'task.json').is_file()

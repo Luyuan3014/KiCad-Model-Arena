@@ -1,6 +1,6 @@
-"""Tool allowlists and per-board environment shared by the arena and the KiCad probe."""
+"""Fixed KiCad MCP tool allowlist and per-board environment."""
 
-LEGACY_TOOLS="""kicad_get_version kicad_get_project_info project_get_next_action lib_get_symbol_info lib_get_footprint_info
+TOOLS=list(dict.fromkeys("""kicad_get_version kicad_get_project_info project_get_next_action lib_get_symbol_info lib_get_footprint_info
 lib_search_symbols lib_search_footprints sch_add_symbol sch_add_component sch_add_wire sch_add_power_symbol
 sch_add_no_connect sch_add_label sch_add_labels sch_add_missing_junctions sch_apply_plan sch_preview_plan
 sch_build_circuit sch_verify_plan sch_get_symbols sch_get_wires sch_get_pin_positions sch_get_bounding_boxes
@@ -13,18 +13,10 @@ export_netlist export_pcb_pdf pcb_sync_from_schematic pcb_get_board_summary pcb_
 pcb_get_tracks pcb_get_ratsnest pcb_get_design_rules pcb_auto_place_by_schematic pcb_auto_place_force_directed
 pcb_place_decoupling_caps pcb_align_footprints pcb_visual_qa pcb_get_live_edit_state get_unconnected_nets
 route_plan_between_pads route_apply_candidate route_plan_one_through_via route_apply_one_through_via_candidate
-pcb_transfer_quality_gate validate_footprints_vs_schematic pcb_save pcb_move_footprint pcb_add_track pcb_add_track_segment pcb_route_trace pcb_add_tracks_bulk pcb_add_text pcb_add_via pcb_add_zone pcb_refill_zones pcb_get_zones pcb_get_vias""".split()
-MODE_IDS=('legacy','standard','full','engineer')
-DEFAULT_MODE='standard'
-MODES={
-    'legacy':{'label':'传统模式','desc':'旧工具白名单（不含 PCB 删除、事务回滚与原理图回滚）'},
-    'standard':{'label':'标准模式','desc':'新增 PCB 删除、事务提交/回滚/回退、编辑组与原理图计划回滚'},
-    'full':{'label':'增强模式','desc':'在标准模式上增加 KiCad 仿真、布线与 SI/PDN/EMC/热分析工具'},
-    'engineer':{'label':'自主模式','desc':'标准能力加仿真、布线与分析工具；仅用于 open-led 自主题'},
-}
-STANDARD_EXTRA="""pcb_delete_items pcb_delete_object pcb_begin_commit pcb_push_commit pcb_drop_commit pcb_revert
-pcb_apply_edit_group sch_rollback_plan sch_plan_from_spec""".split()
-ENHANCED_EXTRA="""export_spice_netlist sim_add_spice_directive sim_assign_spice_model sim_check_stability
+pcb_transfer_quality_gate validate_footprints_vs_schematic pcb_save pcb_move_footprint pcb_add_track pcb_add_track_segment pcb_route_trace pcb_add_tracks_bulk pcb_add_text pcb_add_via pcb_add_zone pcb_refill_zones pcb_get_zones pcb_get_vias
+pcb_delete_items pcb_delete_object pcb_begin_commit pcb_push_commit pcb_drop_commit pcb_revert
+pcb_apply_edit_group sch_rollback_plan sch_plan_from_spec
+export_spice_netlist sim_add_spice_directive sim_assign_spice_model sim_check_stability
 sim_list_spice_libraries sim_remove_spice_library sim_validate_spice_setup sim_run_ac_analysis sim_run_dc_sweep
 sim_run_operating_point sim_run_transient route_plan_straight_differential_pair
 route_apply_straight_differential_pair_candidate route_plan_coupled_differential_pair
@@ -38,18 +30,12 @@ si_calculate_decoupling_placement si_calculate_trace_impedance si_calculate_trac
 si_analyze_high_speed_channel si_check_differential_pair_skew si_check_via_stub si_get_solver_capabilities
 lib_get_datasheet_url si_list_dielectric_materials si_validate_length_matching emc_check_decoupling_placement
 emc_check_differential_pair_symmetry emc_check_ground_plane_voids emc_check_high_speed_routing_rules
-emc_check_return_path_continuity emc_check_split_plane_crossing emc_check_via_stitching""".split()
-MODE_TOOLS={
-    'legacy':list(LEGACY_TOOLS),
-    'standard':list(dict.fromkeys(LEGACY_TOOLS+STANDARD_EXTRA)),
-    'full':list(dict.fromkeys(LEGACY_TOOLS+STANDARD_EXTRA+ENHANCED_EXTRA)),
-    'engineer':list(dict.fromkeys(LEGACY_TOOLS+STANDARD_EXTRA+ENHANCED_EXTRA)),
-}
+emc_check_return_path_continuity emc_check_split_plane_crossing emc_check_via_stitching""".split()))
 
 
-def mcp_environment(folder, mode):
+def mcp_environment(folder):
     sock='ipc://'+str(folder/'api.sock')
     return {'KICAD_MCP_PROJECT_DIR':str(folder),'KICAD_MCP_WORKSPACE_ROOT':str(folder),
          'KICAD_MCP_OUTPUT_DIR':str(folder/'output'),'KICAD_API_SOCKET':sock,'KICAD_MCP_KICAD_SOCKET_PATH':sock,
-         'KICAD_MCP_PROFILE':'full','KICAD_MCP_OPERATING_MODE':'write' if mode in ('legacy','standard') else 'experimental',
+         'KICAD_MCP_PROFILE':'full','KICAD_MCP_OPERATING_MODE':'experimental',
          'KICAD_MCP_FILTER_RUNTIME_TOOLS':'true'}

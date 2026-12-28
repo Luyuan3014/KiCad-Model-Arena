@@ -115,7 +115,7 @@ def main():
                         assert arena.token_info(dict(input_tokens=10, output_tokens=bad_v)) is None, bad_v
 
                     # consume usage integrity: multi-turn valid sum + reasoning subset.
-                    s_ok = arena.fresh(mode='standard')[0]
+                    s_ok = arena.fresh()[0]
                     run_consume(s_ok, [
                         turn_u(600, 200, 120, 50),
                         turn_u(400, 200, 80, 30),
@@ -126,21 +126,21 @@ def main():
                     assert st_ok['cost'] == 0.0128
 
                     # Missing one turn's usage in multi-turn -> partial, never silently treated as complete.
-                    s_part = arena.fresh(mode='standard')[0]
+                    s_part = arena.fresh()[0]
                     run_consume(s_part, [turn_u(600, 200, 120, 50), turn_u(omit_usage=True)], tmp / 'c2' / 'A')
                     st_part = arena.state_lane(s_part, pricing)
                     assert st_part['usage_state'] == 'partial' and st_part['usage_complete'] is False and st_part['usage_reason']
                     assert st_part['cost_complete'] is False and st_part['cost_reason']
 
                     # Missing turn.completed entirely -> missing usage, tokens/cost None (not 0).
-                    s_miss = arena.fresh(mode='standard')[0]
+                    s_miss = arena.fresh()[0]
                     run_consume(s_miss, [dict(type='item.started', item=dict(type='mcp_tool_call', tool='run_drc', id='t1'))], tmp / 'c3' / 'A')
                     st_miss = arena.state_lane(s_miss, pricing)
                     assert st_miss['usage_state'] == 'missing' and st_miss['tokens'] is None and st_miss['cost'] is None
                     assert st_miss['cost_reason']
 
                     # Bad values not added to sums: bool, negative, string, NaN.
-                    s_bad = arena.fresh(mode='standard')[0]
+                    s_bad = arena.fresh()[0]
                     run_consume(s_bad, [
                         turn_u(100, 40, 20),
                         turn_u(raw_usage={'input_tokens': -50, 'output_tokens': True, 'cached_input_tokens': 10}),
@@ -152,7 +152,7 @@ def main():
                     assert st_bad['usage_state'] == 'partial' and st_bad['cost_complete'] is False
 
                     # Known-zero reported usage is distinct from unreported: tokens=0 and cost=0 (not None).
-                    s_zero = arena.fresh(mode='standard')[0]
+                    s_zero = arena.fresh()[0]
                     run_consume(s_zero, [turn_u(0, 0, 0)], tmp / 'c5' / 'A')
                     st_zero = arena.state_lane(s_zero, pricing)
                     assert st_zero['usage_state'] == 'complete' and st_zero['tokens'] is not None and st_zero['tokens']['total'] == 0
@@ -160,7 +160,7 @@ def main():
 
                     # Snapshot creation at /start (task.json) and results.json via lanes; old protocol (no budget field) intact.
                     choices = [dict(model=s['model'], effort=s['effort']) for s in arena.fresh()]
-                    code_start, b_start = post_json(addr, '/start', {'task_id': 'led-chaser', 'mode': 'standard', 'lanes': choices})
+                    code_start, b_start = post_json(addr, '/start', {'task_id': 'led-chaser', 'lanes': choices})
                     assert code_start == 200, (code_start, b_start)
                     folder1 = arena.run_dir
                     assert folder1 is not None and folder1.parent.resolve() == runs.resolve()
@@ -310,7 +310,7 @@ def test_strict_per_turn_and_huge_int(tmp_base):
         ], '失败'),
     ]
     for name, evs, reason_kw in cases:
-        s = arena.fresh(mode='standard')[0]
+        s = arena.fresh()[0]
         d = tmp_base / name
         (d / 'A-review').mkdir(parents=True)
         raw = '\n'.join(json.dumps(e) for e in evs) + '\n'
@@ -322,7 +322,7 @@ def test_strict_per_turn_and_huge_int(tmp_base):
             assert reason_kw in st['usage_reason'], (name, st['usage_reason'])
 
     # Huge int token in one turn does not break consume, and later valid turn is still accumulated.
-    s_huge = arena.fresh(mode='standard')[0]
+    s_huge = arena.fresh()[0]
     dh = tmp_base / 'huge'
     (dh / 'A-review').mkdir(parents=True)
     huge_line = '{"type":"turn.completed","usage":{"input_tokens":' + str(10**400) + ',"cached_input_tokens":0,"output_tokens":10}}\n'
@@ -333,7 +333,7 @@ def test_strict_per_turn_and_huge_int(tmp_base):
     assert st_h['usage_state'] != 'complete' and st_h['usage_complete'] is False
 
     # Properly paired turn.started -> turn.completed IS complete.
-    s_pair = arena.fresh(mode='standard')[0]
+    s_pair = arena.fresh()[0]
     dp = tmp_base / 'paired'
     (dp / 'A-review').mkdir(parents=True)
     pair_evs = [
@@ -365,7 +365,7 @@ def test_zero_backfill_and_overflow(tmp_base):
         assert st['tokens'] is None and st['cost'] is None and st['cost_at_start'] is None, (bad_u, st['tokens'], st['cost'])
 
     # Cumulative overflow: two individually valid max-range turns sum above MAX_TOKEN_COUNT -> token_info None, not zero!
-    s_over = arena.fresh(mode='standard')[0]
+    s_over = arena.fresh()[0]
     s_over['pricing_snapshot'] = lsnap
     d_over = tmp_base / 'over'
     (d_over / 'A-review').mkdir(parents=True)
@@ -381,7 +381,7 @@ def test_zero_backfill_and_overflow(tmp_base):
     assert st_o['cost_complete'] is False and st_o['usage_reason']
 
     # Explicit integer zero pair still backfills as known zero.
-    s_z = arena.fresh(mode='standard')[0]
+    s_z = arena.fresh()[0]
     dz = tmp_base / 'zero'
     (dz / 'A-review').mkdir(parents=True)
     arena.consume(SimpleNamespace(stdout=io.StringIO(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 0, 'cached_input_tokens': 0, 'output_tokens': 0}}) + '\n')), s_z, dz / 'A-review')

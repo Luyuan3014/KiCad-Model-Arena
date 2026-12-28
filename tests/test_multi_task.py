@@ -99,7 +99,8 @@ def pf_ok_run(args, **kw):
         fdir = Path(sargs[2])
         review = fdir.parent / (fdir.name + '-review')
         review.mkdir(parents=True, exist_ok=True)
-        (review/'preflight.json').write_text(json.dumps({'mode': sargs[4], 'ok': True, 'stage': 'complete'}), encoding='utf-8')
+        assert len(sargs) == 4
+        (review/'preflight.json').write_text(json.dumps({'ok': True, 'stage': 'complete'}), encoding='utf-8')
     return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
 
 
@@ -134,19 +135,19 @@ def simulated_env(runs_dir, pricing_file, project, parts, nets, judge_obj=None):
             state['proc_order'].append(('verify', folder.name))
             return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
         if script == 'preflight.py':
-            mode = str(sargs[4])
+            assert len(sargs) == 4
             state['preflight_calls'].append(sargs)
             state['preflight_timeouts'].append(kw.get('timeout'))
             state['proc_order'].append(('preflight', folder.name))
             hook = state.get('preflight_hook')
             if hook is not None:
-                r = hook(folder, mode, kw)
+                r = hook(folder, kw)
                 if r is not None:
                     return r
                 return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
             review = folder.parent / (folder.name + '-review')
             review.mkdir(parents=True, exist_ok=True)
-            (review/'preflight.json').write_text(json.dumps({'mode': mode, 'ok': True, 'stage': 'complete'}), encoding='utf-8')
+            (review/'preflight.json').write_text(json.dumps({'ok': True, 'stage': 'complete'}), encoding='utf-8')
             return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
         raise AssertionError(f'unexpected subprocess.run: {sargs}')
     def fake_preview(cli, folder, review, kind, project='Chase'):
@@ -236,10 +237,7 @@ for kw in (dict(task_id='other-task'), dict(tv=2), dict(sv=1), dict(limit=1800))
     assert (o['reason'], o['winner'], o['counted']) in (('unverified', None, False), ('unscored', None, False)), (kw, o)
 for m_a, m_b in [('standard', 'legacy'), ('full', 'standard'), ('weird', 'legacy')]:
     o = arena.round_outcome([outcome_view(mode=m_a), outcome_view(score=70, passed=False, model='mB', mode=m_b)])
-    assert (o['reason'], o['counted']) == ('unverified', False), (m_a, m_b, o)
-o = arena.round_outcome([outcome_view(mode='weird'), outcome_view(mode='weird', score=70, passed=False, model='mB')])
-assert o['reason'] == 'unverified' and '模式未知' in o['note'] and not o['counted']
-assert arena.lane_mode({}) == 'legacy' and arena.lane_mode({'mode': None}) is None
+    assert (o['reason'], o['counted']) == ('only_pass', True), (m_a, m_b, o)
 
 # Project spoofing is rejected; cache keys separate different legal task judges/projects.
 with tempfile.TemporaryDirectory() as td:
@@ -364,11 +362,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 {'task_id': 'bad-path-task', 'lanes': choices},
                 {'task_id': 'broken-dir-task', 'lanes': choices},
             ]
-            bad_bodies += ([dict({'task_id': 'timer-lab', 'lanes': choices}, mode=m) for m in (None, 123, '', 'weird', 'STANDARD', True)]
-                + [dict({'task_id': 'timer-lab', 'lanes': choices}, rounds=r) for r in (None, 0, 2, 4, 6, -1, True, 1.5, '3')]
-                + [{'task_id': tid, 'lanes': choices, 'mode': md} for tid, md in (
-                    ('timer-lab', 'engineer'), ('led-chaser', 'engineer'), ('open-led', 'legacy'),
-                    ('open-led', 'standard'), ('open-led', 'full'), ('repair-led', 'engineer'))])
+            bad_bodies += ([dict({'task_id': 'timer-lab', 'lanes': choices}, mode=m) for m in (None, 123, '', 'weird', 'full', 'standard', 'STANDARD', True)]
+                + [dict({'task_id': 'timer-lab', 'lanes': choices}, rounds=r) for r in (None, 0, 2, 4, 6, -1, True, 1.5, '3')])
             for b in bad_bodies:
                 code, data = req('POST', '/start', b)
                 assert code == 400, (b, code, data)
@@ -421,7 +416,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 fdir = run_dir / side
                 assert (fdir/'Pulse.kicad_sch').is_file() and (fdir/'Pulse.kicad_pro').is_file() and (fdir/'Pulse.kicad_pcb').is_file()
                 for ext, expected_bytes in orig_trio.items():
-                    assert (fdir/f'Pulse.kicad_{ext}').read_bytes() == expected_bytes
+                    raw = (fdir/f'Pulse.kicad_{ext}').read_bytes()
+                    if ext == 'sch':
+                        assert raw.startswith(expected_bytes) and b'Model: ' in raw and b'Effort: ' in raw
+                    else:
+                        assert raw == expected_bytes
                 assert not (fdir/'extra-unvalidated.txt').exists() and not (fdir/'Chase.kicad_sch').exists()
                 assert not (fdir/'~Pulse.kicad_pro.lck').exists()
                 assert not (run_dir/f'{side}.catalog.json').exists()
@@ -429,13 +428,13 @@ with tempfile.TemporaryDirectory() as tmp:
             assert boards == ['Pulse.kicad_pcb', 'Pulse.kicad_pcb'], boards
             assert len(state['verify_calls']) == 2 and all(v[1:] and v[-1] == 'Pulse' for v in state['verify_calls'])
             assert all(v[1].endswith('verify.py') for v in state['verify_calls'])
-            assert len(state['preflight_calls']) == 2 and all(p[-1] == 'standard' for p in state['preflight_calls'])
+            assert len(state['preflight_calls']) == 2 and all(len(p) == 4 for p in state['preflight_calls'])
             assert all(Path(p[1]).name == 'preflight.py' for p in state['preflight_calls'])
             assert all(t is not None and t >= 40 for t in state['preflight_timeouts'])
             for side in 'AB':
                 assert state['proc_order'].index(('verify', side)) < state['proc_order'].index(('preflight', side)) < state['proc_order'].index(('codex', side))
-            assert all(l['mode'] == 'standard' and l['preflight']['ok'] is True for l in saved)
-            assert json.loads((run_dir/'task.json').read_text('utf-8'))['mode'] == 'standard'
+            assert all('mode' not in l and l['preflight']['ok'] is True for l in saved)
+            assert 'mode' not in json.loads((run_dir/'task.json').read_text('utf-8'))
             assert state['previews'] and all(p == 'Pulse' for _, _, p in state['previews'])
             assert state['netlists'] and all(p == 'Pulse' for _, p in state['netlists'])
             assert {s for s, p in state['audits']} == {'A', 'B'} and all(p == 'Pulse' for _, p in state['audits'])
@@ -450,7 +449,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert args[args.index('-m') + 1] == ch['model']
                 assert args[args.index('--effort') + 1] == ch['effort']
                 en = [a for a in args if a.startswith('mcp_servers.kicad-mcp-pro.enabled_tools=')][0].split('=', 1)[1]
-                assert json.loads(en) == arena.mode_tools('standard')
+                assert json.loads(en) == arena.TOOLS
             # Both lanes received identical frozen brief text and their own folder path.
             prompts = {Path(cwd).name: p.stdin.getvalue().decode('utf-8') for p, cwd in state['codex_procs']}
             assert set(prompts) == {'A', 'B'}
@@ -491,7 +490,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert req('GET', url + '%2e%2e%2ftask.json')[0] == 404
             rep = (run_dir/'自动评审.md').read_text('utf-8')
             assert '脉冲计时灯' in rep and 'timer-lab' in rep and '900' in rep
-            assert '运行模式' in rep and 'standard' in rep
+            assert '完整工具集' in rep and '运行模式' not in rep
 
             # Simulated restart: latest() restores round; frozen title, brief, limit and snapshot survive.
             arena.score_cache.clear()
@@ -658,16 +657,16 @@ with tempfile.TemporaryDirectory() as tmp:
             assert 'reason=unverified' in cross_rep and 'A 组胜' not in cross_rep
 
         # Preflight strict failure matrix: one lane fails -> both abort before any model process, series stops, report kept.
-        pf_scenarios = ('missing_file', 'corrupt_json', 'non_object_json', 'mode_mismatch', 'ok_false_details', 'bad_stage_sanitize')
+        pf_scenarios = ('missing_file', 'corrupt_json', 'non_object_json', 'ok_false_details', 'bad_stage_sanitize')
         for sc_name in pf_scenarios:
             runs_pf = tmp / f'runs-pf-{sc_name}'
             state_pf, ctxs_pf = simulated_env(runs_pf, tmp/f'pricing-pf-{sc_name}.json', 'Chase', 20, 17)
-            def pf_hook(folder, mode, kw, _sc=sc_name):
+            def pf_hook(folder, kw, _sc=sc_name):
                 review = folder.parent / (folder.name + '-review')
                 review.mkdir(parents=True, exist_ok=True)
                 pf_file = review / 'preflight.json'
                 if folder.name != 'A':
-                    pf_file.write_text(json.dumps({'mode': mode, 'ok': True, 'stage': 'complete'}), encoding='utf-8')
+                    pf_file.write_text(json.dumps({'ok': True, 'stage': 'complete'}), encoding='utf-8')
                     return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
                 if _sc == 'missing_file':
                     return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
@@ -677,21 +676,18 @@ with tempfile.TemporaryDirectory() as tmp:
                 if _sc == 'non_object_json':
                     pf_file.write_text('[1, 2]', encoding='utf-8')
                     return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
-                if _sc == 'mode_mismatch':
-                    pf_file.write_text(json.dumps({'mode': 'legacy', 'ok': True, 'stage': 'complete'}), encoding='utf-8')
-                    return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
                 if _sc == 'ok_false_details':
-                    pf_file.write_text(json.dumps({'mode': mode, 'ok': False, 'stage': 'pcb_delete_items',
+                    pf_file.write_text(json.dumps({'ok': False, 'stage': 'pcb_delete_items',
                         'missing': ['pcb_begin_commit', 'bad name;rm -rf', 'pcb_get_tracks'],
                         'raw_error': str(tmp/'pf-secret-path')}), encoding='utf-8')
                     return SimpleNamespace(returncode=1, stdout=b'', stderr=b'raw stderr secret')
-                pf_file.write_text(json.dumps({'mode': mode, 'ok': False, 'stage': 'C:\\evil\\stage',
+                pf_file.write_text(json.dumps({'ok': False, 'stage': 'C:\\evil\\stage',
                     'missing': ['pcb_drop_commit']}), encoding='utf-8')
                 return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
             state_pf['preflight_hook'] = pf_hook
             enter_all(ctxs_pf)
             try:
-                assert req('POST', '/start', {'task_id': 'led-chaser', 'mode': 'standard', 'rounds': 3, 'lanes': choices})[0] == 200
+                assert req('POST', '/start', {'task_id': 'led-chaser', 'rounds': 3, 'lanes': choices})[0] == 200
                 st_pf = wait_idle(req, 20)
                 assert len(state_pf['codex_procs']) == 0, (sc_name, 'model process started after preflight failure')
                 assert st_pf['series_stop_reason'] == 'preflight_failed', st_pf['series_stop_reason']
@@ -702,7 +698,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 saved_pf = json.loads((run_pf/'results.json').read_text('utf-8'))
                 assert all(s['status'] in ('启动或运行失败', '已停止') for s in saved_pf)
                 pa = saved_pf[0]['preflight']
-                assert pa['ok'] is False and pa.get('mode') in ('standard', 'legacy')
+                assert pa['ok'] is False and 'mode' not in pa
                 if sc_name == 'ok_false_details':
                     assert pa['stage'] == 'pcb_delete_items' and pa['missing'] == ['pcb_begin_commit', 'pcb_get_tracks'], pa
                 if sc_name == 'bad_stage_sanitize':
@@ -726,14 +722,14 @@ with tempfile.TemporaryDirectory() as tmp:
             state_rep, ctxs_rep = simulated_env(runs_rep, tmp/f'pricing-rep-{r_total}.json', 'Chase', 20, 17)
             enter_all(ctxs_rep)
             try:
-                assert req('POST', '/start', {'task_id': 'led-chaser', 'mode': 'standard', 'rounds': r_total, 'lanes': choices})[0] == 200
+                assert req('POST', '/start', {'task_id': 'led-chaser', 'rounds': r_total, 'lanes': choices})[0] == 200
                 deadline = time.monotonic() + 40
                 polls = 0
                 while True:
                     st_live = json.loads(req('GET', '/state')[1])
                     polls += 1
                     assert st_live['task']['id'] == st_live['lanes'][0]['task_id'] == st_live['lanes'][1]['task_id'], st_live['task']
-                    assert st_live['mode'] == st_live['lanes'][0]['mode'] == st_live['lanes'][1]['mode'], (st_live['mode'], st_live['lanes'])
+                    assert 'mode' not in st_live and all('mode' not in l for l in st_live['lanes'])
                     assert st_live['limit'] == st_live['lanes'][0]['limit'] and st_live['task']['project'] == st_live['lanes'][0]['project']
                     if not st_live['busy']:
                         break
@@ -745,19 +741,19 @@ with tempfile.TemporaryDirectory() as tmp:
                 idxs, sids = [], set()
                 for d in rep_dirs:
                     doc = json.loads((d/'task.json').read_text('utf-8'))
-                    assert doc['mode'] == 'standard' and doc['series']['total'] == r_total
+                    assert 'mode' not in doc and doc['series']['total'] == r_total
                     idxs.append(doc['series']['index']); sids.add(doc['series']['id'])
                     saved_rep = json.loads((d/'results.json').read_text('utf-8'))
-                    assert all(l['mode'] == 'standard' and l['status'] == '已交卷' for l in saved_rep)
+                    assert all('mode' not in l and l['status'] == '已交卷' for l in saved_rep)
                     assert (d/'自动评审.md').is_file()
                     rep_txt = (d/'自动评审.md').read_text('utf-8')
                     if r_total > 1:
                         assert f"第 {doc['series']['index']} / {r_total} 轮" in rep_txt
                 assert sorted(idxs) == list(range(1, r_total + 1)) and len(sids) == 1
                 h_rep = json.loads(req('GET', '/history')[1])
-                assert len(h_rep['rounds']) == r_total and all(r['mode'] == 'standard' and r['series']['total'] == r_total for r in h_rep['rounds'])
+                assert len(h_rep['rounds']) == r_total and all('mode' not in r and r['series']['total'] == r_total for r in h_rep['rounds'])
                 arena.run_dir, arena.lanes = arena.latest()
-                assert arena.run_dir in rep_dirs and all(l['mode'] == 'standard' for l in arena.lanes)
+                assert arena.run_dir in rep_dirs and all('mode' not in l for l in arena.lanes)
             finally:
                 exit_all(ctxs_rep)
 
@@ -768,7 +764,7 @@ with tempfile.TemporaryDirectory() as tmp:
         state_stop['gate'] = gate
         enter_all(ctxs_stop)
         try:
-            assert req('POST', '/start', {'task_id': 'led-chaser', 'mode': 'standard', 'rounds': 5, 'lanes': choices})[0] == 200
+            assert req('POST', '/start', {'task_id': 'led-chaser', 'rounds': 5, 'lanes': choices})[0] == 200
             deadline = time.monotonic() + 10
             while len(state_stop['codex_procs']) < 2:
                 assert time.monotonic() < deadline, 'round 1 models did not start'
@@ -797,7 +793,7 @@ with tempfile.TemporaryDirectory() as tmp:
         try:
             with patch.object(judge, 'audit', side_effect=RuntimeError('audit boom')), \
                  patch.object(judge_v2.JUDGE, 'audit', side_effect=RuntimeError('audit boom')):
-                assert req('POST', '/start', {'task_id': 'led-chaser', 'mode': 'standard', 'rounds': 3, 'lanes': choices})[0] == 200
+                assert req('POST', '/start', {'task_id': 'led-chaser', 'rounds': 3, 'lanes': choices})[0] == 200
                 st_af = wait_idle(req, 25)
             af_dirs = [p for p in runs_af.iterdir() if p.is_dir() and (p/'results.json').is_file()]
             assert len(af_dirs) == 1 and '复核失败' in st_af['series_stop_reason'], (af_dirs, st_af['series_stop_reason'])
@@ -806,7 +802,7 @@ with tempfile.TemporaryDirectory() as tmp:
         finally:
             exit_all(ctxs_af)
 
-        # open-led runs only in engineer end-to-end (simulated judge/MCP processes).
+        # open-led runs with the fixed full toolset end-to-end (simulated judge/MCP processes).
         t_open = tasks.get_task('open-led')
         assert t_open and arena.lane_judge({'task_id': 'open-led', 'score_version': 2}) is judge_v2.JUDGE_OPEN_LED
         runs_open = tmp / 'runs-open-led'
@@ -814,35 +810,34 @@ with tempfile.TemporaryDirectory() as tmp:
                                               judge_obj=judge_v2.JUDGE_OPEN_LED)
         enter_all(ctxs_open)
         try:
-            assert req('POST', '/start', {'task_id': 'open-led', 'mode': 'engineer', 'rounds': 1, 'lanes': choices})[0] == 200
+            assert req('POST', '/start', {'task_id': 'open-led', 'rounds': 1, 'lanes': choices})[0] == 200
             st_open = wait_idle(req, 20)
-            assert st_open['mode'] == 'engineer' and all(l['mode'] == 'engineer' and l['task_id'] == 'open-led' for l in st_open['lanes'])
-            assert all(p[-1] == 'engineer' for p in state_open['preflight_calls']) and len(state_open['preflight_calls']) == 2
+            assert 'mode' not in st_open and all('mode' not in l and l['task_id'] == 'open-led' for l in st_open['lanes'])
+            assert len(state_open['preflight_calls']) == 2 and all(len(p) == 4 for p in state_open['preflight_calls'])
             assert {s for s, _ in state_open['audits']} == {'A', 'B'} and all(p == 'Indicator' for _, p in state_open['audits'])
             codex_args = [(args, Path(cwd).name) for args, cwd in state_open['popen_args'] if 'api-server' not in args]
             for args, side in codex_args:
                 en = json.loads([a for a in args if a.startswith('mcp_servers.kicad-mcp-pro.enabled_tools=')][0].split('=', 1)[1])
-                assert en == arena.mode_tools('engineer') and 'lib_get_datasheet_url' in en and 'sim_run_transient' in en
+                assert en == arena.TOOLS and 'lib_get_datasheet_url' in en and 'sim_run_transient' in en
             prompts = {Path(cwd).name: p.stdin.getvalue().decode('utf-8') for p, cwd in state_open['codex_procs']}
             assert all('open-led 裁判另有 DLL 双工况独立验算' in pr for pr in prompts.values())
             if not arena.dependency_status()['ngspice']['available']:
                 assert all('仅可配置仿真模型/指令' in pr for pr in prompts.values())
                 assert st_open['dependencies']['ngspice']['available'] is False
-                assert 'ngspice' in st_open['modes']['engineer']['sim_hint'] and 'DLL' in st_open['modes']['engineer']['sim_hint']
+                assert 'DLL' in st_open['dependencies']['ngspice']['detail']
         finally:
             exit_all(ctxs_open)
 
-        # repair-led accepts legacy/standard/full, rejects engineer; no model invoked for metadata-only starts.
+        # Every task accepts the single fixed toolset; mode fields are rejected.
         runs_rm = tmp / 'runs-repair-modes'
         saved_rm = (arena.run_dir, arena.lanes)
         try:
             with patch.multiple(arena, RUNS=runs_rm, PRICING_FILE=tmp/'pricing-rm.json', race=lambda: None,
                                 run_dir=None, lanes=[], busy=False, round_ctx=None):
-                for md in ('legacy', 'standard', 'full'):
-                    assert req('POST', '/start', {'task_id': 'repair-led', 'mode': md, 'lanes': choices})[0] == 200
-                    arena.busy = False
-                    st_rm = json.loads(req('GET', '/state')[1])
-                    assert st_rm['mode'] == md and all(l['mode'] == md and l['task_id'] == 'repair-led' for l in st_rm['lanes'])
+                assert req('POST', '/start', {'task_id': 'repair-led', 'lanes': choices})[0] == 200
+                arena.busy = False
+                st_rm = json.loads(req('GET', '/state')[1])
+                assert 'mode' not in st_rm and all('mode' not in l and l['task_id'] == 'repair-led' for l in st_rm['lanes'])
                 assert req('POST', '/start', {'task_id': 'repair-led', 'mode': 'engineer', 'lanes': choices})[0] == 400
         finally:
             arena.busy = False

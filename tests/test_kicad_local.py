@@ -4,7 +4,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -13,26 +12,25 @@ import arena
 import tasks
 
 
-def probe(root, mode):
-    folder, review = root/mode, root/(mode+'-review')
+def probe(root):
+    folder, review = root/'project', root/'project-review'
     review.mkdir()
     task = tasks.get_task('repair-led')
     shutil.copytree(task['starter_dir'], folder)
     initial = {f.name:f.read_bytes() for f in folder.iterdir()}
-    cmd = [arena.KIPY, ROOT/'src/preflight.py', folder, task['project'], mode]
+    cmd = [arena.KIPY, ROOT/'src/preflight.py', folder, task['project']]
     run = subprocess.run(cmd, cwd=folder, capture_output=True, timeout=60)
     assert run.returncode == 0, run.stderr[-1600:]
     report = json.loads((review/'preflight.json').read_bytes())
-    assert report['ok'] and report['mode'] == mode and not report['missing'], report
+    assert report['ok'] and 'mode' not in report and not report['missing'], report
     assert {f.name:f.read_bytes() for f in folder.iterdir()} == initial
     print(report)
 
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        list(pool.map(lambda mode: probe(root, mode), ['standard','full','legacy','engineer']))
-    folder, review = root/'standard', root/'standard-review'
+    probe(root)
+    folder, review = root/'project', root/'project-review'
     judge = tasks.get_task('led-indicator')['judge']
     initial = judge.netlist(arena.CLI, folder, review)
     assert not initial['wiring'] and not initial['bom'] and initial['parts'] == 3
@@ -41,7 +39,7 @@ with tempfile.TemporaryDirectory() as tmp:
         '(at 127 76.2 0)', '(at 127 76.2 180)', 1), encoding='utf-8')
     fixed = judge.netlist(arena.CLI, folder, review)
     assert fixed['wiring'] and fixed['bom'], fixed
-    state = {'mode':'engineer'}
+    state = {}
     open_judge = tasks.get_task('open-led')['judge']
     open_judge.audit(arena.CLI, folder, review, state)
     assert not state['passed'] and state['wiring'] and state['bom']  # still no PCB

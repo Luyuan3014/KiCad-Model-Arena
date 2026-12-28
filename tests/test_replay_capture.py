@@ -359,7 +359,7 @@ def test_tool_whitelist_and_drc_milestones(base):
     for token in secrets:
         assert token in raw_in, f'fixture forgot to feed secret {token}'
 
-    s = arena.fresh(mode='standard')[0]
+    s = arena.fresh()[0]
     clock = [time.monotonic()]
     with patch.object(arena, 'start_time', clock[0] - 3.25), patch.object(arena.time, 'monotonic', lambda: clock[0]):
         arena.consume(SimpleNamespace(stdout=io.StringIO(raw_in)), s, review)
@@ -384,7 +384,7 @@ def test_tool_whitelist_and_drc_milestones(base):
     assert tms and all(v == 3250 for v in tms), tms
     for r in tool_records:
         assert set(r).issubset(allowed_keys['tool']) and set(r) >= {'t_ms', 'type', 'tool', 'status'}
-        assert r['tool'] in arena.MODE_TOOLS['standard'], r
+        assert r['tool'] in arena.TOOLS, r
         assert r['status'] in ('started', 'completed', 'failed')
         if r['status'] != 'started':
             assert type(r.get('duration_ms')) is int and r['duration_ms'] >= 0, r
@@ -408,7 +408,7 @@ def test_tool_whitelist_and_drc_milestones(base):
     # Both distinct visible notices fit and appear separately on a short first-call -> first-pass sequence.
     rev_short = base / 'Runs' / 'r-tools-drc-notice' / 'A-review'
     rev_short.mkdir(parents=True, exist_ok=True)
-    s_short = arena.fresh(mode='standard')[0]
+    s_short = arena.fresh()[0]
     short_in = '\n'.join(json.dumps(e) for e in [
         dict(type='item.started', item=dict(id='sd', type='mcp_tool_call', tool='run_drc')),
         dict(type='item.completed', item=dict(
@@ -418,18 +418,19 @@ def test_tool_whitelist_and_drc_milestones(base):
     joined_short = '\n'.join(s_short['events'])
     assert '首次调用 DRC' in joined_short and '首次通过' in joined_short, s_short['events']
 
-    # Strict per-mode tool whitelist: legacy mode excludes standard-only pcb_delete_items.
+    # Strict fixed tool whitelist: full tools are recorded, unknown shell tools are ignored.
     rev_leg = base / 'Runs' / 'r-tools' / 'B-review'
     rev_leg.mkdir(parents=True, exist_ok=True)
-    s_leg = arena.fresh(mode='legacy')[0]
+    s_leg = arena.fresh()[0]
     leg_in = '\n'.join(json.dumps(e) for e in [
         dict(type='item.started', item=dict(id='l1', type='mcp_tool_call', tool='pcb_delete_items')),
         dict(type='item.started', item=dict(id='l2', type='mcp_tool_call', tool='sch_add_wire')),
+        dict(type='item.started', item=dict(id='l3', type='mcp_tool_call', tool='exec_command')),
     ])
     arena.consume(SimpleNamespace(stdout=io.StringIO(leg_in)), s_leg, rev_leg)
     leg_recs, _ = arena.read_replay_jsonl(rev_leg / 'replay' / 'events.jsonl')
     leg_tools = {r['tool'] for r in leg_recs if r.get('type') == 'tool'}
-    assert 'sch_add_wire' in leg_tools and 'pcb_delete_items' not in leg_tools, leg_tools
+    assert {'sch_add_wire','pcb_delete_items'} <= leg_tools and 'exec_command' not in leg_tools, leg_tools
     print('ok: strict tool whitelist and separate first DRC call/pass milestones', flush=True)
 
 
@@ -743,7 +744,6 @@ def _run_simulated_race(base, case, watchdog_fn=None):
     runs = base / 'Runs'
     meta = {k: arena.DEFAULT_TASK[k] for k in arena.tasks.PUBLIC_FIELDS}
     limit = 60
-    mode = arena.DEFAULT_MODE
     brief_text = 'R1 离线模拟题面'
     real_popen = sp.Popen
     real_run = sp.run
@@ -753,13 +753,13 @@ def _run_simulated_race(base, case, watchdog_fn=None):
 
     with patch.object(arena, 'RUNS', runs):
         runs.mkdir(parents=True, exist_ok=True)
-        folder, _ = arena._create_round_dir(meta, brief_text, mode, 1)
+        folder, _ = arena._create_round_dir(meta, brief_text, 1)
     next_lanes = arena.fresh()
     for s in next_lanes:
         s.update(task_id=meta['id'], task_version=meta.get('task_version', meta.get('version', 1)),
                  score_version=meta['score_version'], limit=limit, project=meta['project'])
 
-    def fake_command(f, model, effort, m=arena.DEFAULT_MODE):
+    def fake_command(f, model, effort):
         return [sys.executable, '-B', str(Path(__file__).resolve()), 'replay-fixture', case, meta['project']]
 
     def guarded_popen(args, *a, **kw):
@@ -780,12 +780,12 @@ def _run_simulated_race(base, case, watchdog_fn=None):
         sargs = [str(x) for x in args]
         assert len(sargs) >= 4 and sargs[1].endswith(('verify.py', 'preflight.py')), f'Unexpected subprocess.run: {sargs}'
         if sargs[1].endswith('preflight.py'):
-            assert len(sargs) >= 5
+            assert len(sargs) == 4
             fdir = Path(sargs[2])
             rdir = fdir.parent / (fdir.name + '-review')
             rdir.mkdir(parents=True, exist_ok=True)
             (rdir / 'preflight.json').write_text(
-                json.dumps({'mode': sargs[4], 'ok': True, 'stage': 'complete'}), encoding='utf-8')
+                json.dumps({'ok': True, 'stage': 'complete'}), encoding='utf-8')
         return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
 
     def guarded_listdir(p):

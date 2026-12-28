@@ -83,7 +83,7 @@ def run_scenario(scenario, rounds=3, budget='DEFAULT', extra_body=None, omit_bud
                     addr = server.address
                     choices = [{'model': mA, 'effort': arena.OPTIONS[mA]['default']},
                                {'model': mB, 'effort': arena.OPTIONS[mB]['default']}]
-                    body = {'task_id': 'led-chaser', 'mode': 'standard', 'rounds': rounds, 'lanes': choices}
+                    body = {'task_id': 'led-chaser', 'rounds': rounds, 'lanes': choices}
                     if not omit_budget and budget != 'DEFAULT':
                         body['budget'] = budget
                     if extra_body is not None:

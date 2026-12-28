@@ -193,7 +193,8 @@ with tempfile.TemporaryDirectory() as tmp:
             folder = Path(parts[2])
             review = folder.parent/(folder.name+'-review')
             review.mkdir(parents=True, exist_ok=True)
-            (review/'preflight.json').write_text(json.dumps({'mode': parts[4], 'ok': True, 'stage': 'complete'}), encoding='utf-8')
+            assert len(parts) == 4
+            (review/'preflight.json').write_text(json.dumps({'ok': True, 'stage': 'complete'}), encoding='utf-8')
         return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
 
     trio = {'pro': b'(kicad_pro)\n', 'sch': b'(kicad_sch)\n',

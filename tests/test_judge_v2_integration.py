@@ -66,12 +66,12 @@ def base_lane_patches(run_dir, lanes_pair):
         if any(x.endswith('verify.py') for x in sargs):
             return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
         if any(x.endswith('preflight.py') for x in sargs):
+            assert len(sargs) == 4
             folder = Path(sargs[2])
-            mode = sargs[4]
             review = folder.parent / (folder.name + '-review')
             review.mkdir(parents=True, exist_ok=True)
             (review / 'preflight.json').write_text(json.dumps(
-                {'mode': mode, 'ok': True, 'stage': 'complete', 'available': 12}), encoding='utf-8')
+                {'ok': True, 'stage': 'complete', 'available': 12}), encoding='utf-8')
             return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
         return REAL_RUN(cmd, **kw)
 
@@ -264,23 +264,22 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
     try:
         with patch.multiple(arena, RUNS=tmp / 'runs_new', PRICING_FILE=tmp / 'pricing.json', race=lambda: None,
                             busy=False, run_dir=None, lanes=[], round_ctx=None, series_plan=None):
-            for mode in ('legacy', 'standard', 'full'):
-                code, body = req('POST', '/start', dict(task_id='led-chaser', mode=mode, lanes=choices))
-                assert code == 200, (mode, code, body)
-                st = json.loads(req('GET', '/state')[1])
-                assert all(l['score_version'] == 2 and l['task_version'] == 1 and l['mode'] == mode for l in st['lanes'])
-                assert all(arena.lane_judge(l) is judge_v2.JUDGE for l in arena.lanes)
-                assert st['task']['score_version'] == 2 and st['task']['task_version'] == 1
-                snap = json.loads((arena.run_dir / 'task.json').read_text('utf-8'))
-                assert snap['task']['score_version'] == 2 and snap['task']['task_version'] == 1
-                arena.busy = False
+            code, body = req('POST', '/start', dict(task_id='led-chaser', lanes=choices))
+            assert code == 200, (code, body)
+            st = json.loads(req('GET', '/state')[1])
+            assert all(l['score_version'] == 2 and l['task_version'] == 1 and 'mode' not in l for l in st['lanes'])
+            assert all(arena.lane_judge(l) is judge_v2.JUDGE for l in arena.lanes)
+            assert st['task']['score_version'] == 2 and st['task']['task_version'] == 1
+            snap = json.loads((arena.run_dir / 'task.json').read_text('utf-8'))
+            assert snap['task']['score_version'] == 2 and snap['task']['task_version'] == 1 and 'mode' not in snap
+            arena.busy = False
 
             code, _ = req('POST', '/start', json.dumps(choices))
             assert code == 200
             assert all(l['score_version'] == 2 for l in arena.lanes)
             arena.busy = False
 
-            code, _ = req('POST', '/start', dict(task_id='led-indicator', mode='standard', lanes=choices))
+            code, _ = req('POST', '/start', dict(task_id='led-indicator', lanes=choices))
             assert code == 200
             assert all(l['score_version'] == 2 for l in arena.lanes)
             assert all(arena.lane_judge(l) is tasks.JUDGES['led_indicator_v2'] for l in arena.lanes)
@@ -289,9 +288,9 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
         with patch.multiple(arena, RUNS=tmp / 'series_runs', busy=False, run_dir=None, lanes=[], round_ctx=None):
             meta = tasks.public_task(t_chase)
             spec = dict(meta=meta, brief_text='brief', trio={'pro': b'a', 'sch': b'b', 'pcb': b'c'},
-                        mode='legacy', series_id='s1', choices=choices, total=3)
+                        series_id='s1', choices=choices, total=3)
             arena._prepare_next_round(spec, 2)
-            assert all(l['score_version'] == 2 and l['task_version'] == 1 and l['mode'] == 'legacy' for l in arena.lanes)
+            assert all(l['score_version'] == 2 and l['task_version'] == 1 and 'mode' not in l for l in arena.lanes)
     finally:
         arena.busy = False
         server.shutdown()
@@ -616,7 +615,8 @@ with tempfile.TemporaryDirectory() as td_h:
         assert rmap[d5.name]['reason'] == 'unscored' and rmap[d5.name]['winner'] is None and rmap[d5.name]['counted'] is False
 
         st1 = [s for s in h['stats'] if s['model'] == 'mStat' and s['score_version'] == 1]
-        st2 = [s for s in h['stats'] if s['model'] == 'mStat' and s['score_version'] == 2 and s['mode'] == 'legacy']
+        st2 = [s for s in h['stats'] if s['model'] == 'mStat' and s['score_version'] == 2]
+        assert all('mode' not in s for s in h['stats'])
         assert st1 == [], st1
         assert len(st2) == 1 and st2[0]['rounds'] == 2 and st2[0]['avg_score'] == 70.0, st2
 

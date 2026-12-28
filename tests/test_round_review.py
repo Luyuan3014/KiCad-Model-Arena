@@ -223,7 +223,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             data = extract_round_data(html)
             assert data['run'] == older_id
             assert data['task']['title'] == tasks.get_task('led-chaser')['title']
-            assert data['mode']['id'] == 'standard' and data['mode']['label'] == '标准模式'
+            assert 'mode' not in data
             assert data['series'] == {'id': older_id, 'index': 1, 'total': 2}
             assert data['neighbors'] == {'older': old_id, 'newer': middle_id}
             assert data['snapshot'] is True and data['legacy'] is False
@@ -272,7 +272,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
             old_data = extract_round_data(body.decode('utf-8'))
             assert code == 200
             assert old_data['snapshot'] is False and old_data['brief'] is None and old_data['legacy'] is True
-            assert old_data['mode']['id'] == 'legacy' and old_data['lanes'][0]['effort'] == 'high'
+            assert 'mode' not in old_data and old_data['lanes'][0]['effort'] == 'high'
             assert old_data['lanes'][0]['audit_status'] == 'archive' and old_data['lanes'][0]['archive_only'] is True
             assert old_data['lanes'][0]['score_counted'] is False
             assert old_data['lanes'][0]['previews']['sch'] == {'available': True, 'meta': None}
@@ -369,7 +369,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.goto(base_url + f'/rounds/{older_id}', wait_until='domcontentloaded')
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
                     expect(page.locator('#roundTitle')).to_have_text(tasks.get_task('led-chaser')['title'])
-                    expect(page.locator('#roundMeta')).to_contain_text('标准模式')
+                    assert '模式' not in page.locator('#roundMeta').text_content()
                     expect(page.locator('#roundMeta')).to_contain_text('第 1 / 2 轮')
                     expect(page.locator('#roundVerdictText')).to_have_text('A 组胜')
                     expect(page.locator('#compareFormalVerdict')).to_have_text('正式判定：A 组胜')
@@ -401,7 +401,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page).to_have_url(base_url + f'/rounds/{middle_id}')
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
                     expect(page.locator('#roundTitle')).to_have_text(tasks.get_task('timer-led')['title'])
-                    expect(page.locator('#roundMeta')).to_contain_text('增强模式')
+                    assert '模式' not in page.locator('#roundMeta').text_content()
                     expect(page.locator('#roundVerdictText')).to_have_text('B 组胜')
                     expect(page.locator('.round-lane[data-side="A"]')).to_contain_text('88')
                     page.locator('#roundPrev').click()
