@@ -1,5 +1,5 @@
 """Shared physical checks. No task IDs, fixed reference designators or absolute board coordinates."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import math
 import re
 
@@ -102,3 +102,89 @@ def silk(pcb, power):
     if labels:
         return int(plus) + 2*sum(labels)/len(labels), note + f'，多针接口就近网名 {sum(labels)}/{len(labels)}'
     return 3*int(plus), note
+
+
+def _span(points):
+    # Prim's Euclidean minimum spanning tree is independent of track segmentation.
+    rest = sorted(set(points))
+    if not rest:
+        return 0
+    start = rest.pop()
+    costs = {p: math.dist(start, p) for p in rest}
+    total = 0
+    while costs:
+        p = min(costs, key=costs.get)
+        total += costs.pop(p)
+        for q in costs:
+            costs[q] = min(costs[q], math.dist(p, q))
+    return total
+
+
+def _pairs(spans, fps, root):
+    groups = defaultdict(dict)
+    def add(ref, label, net):
+        match = re.fullmatch(r'(.+?)([+-]|_P|_N)', label)
+        if match and net in spans:
+            groups[ref, match[1]][match[2] in ('+', '_P')] = net
+
+    for n in sorted(spans):
+        add('', n, n)
+    if root is not None:
+        for node in root.findall('./nets/net/node'):
+            ref, pin = node.get('ref', ''), node.get('pin', '')
+            label = node.get('pinfunction', '').removesuffix('_' + pin)
+            if ref and pin and label:
+                add(ref, label, anchor_net(fps, f'{ref}.{pin}'))
+    return sorted({(g[True],g[False]) for g in groups.values() if len(g) == 2 and g[True] != g[False]})
+
+
+def routing(tree, fps, ground, net_name, root=None):
+    aliases = {n[1]: n[2] for n in judge._kids(tree, 'net') if len(n) > 2 and n[2]}
+    for f in judge._kids(tree, 'footprint'):
+        for p in judge._kids(f, 'pad'):
+            net = judge._kid(p, 'net')
+            if net and len(net) > 2 and net[2]:
+                aliases[net[1]] = net[2]
+    points = defaultdict(set)
+    for fp in fps.values():
+        for _, x, y, n in fp['pads']:
+            if n:
+                points[aliases.get(n, n)].add((x,y))
+    ground = aliases.get(ground, ground)
+    length, vias = Counter(), Counter()
+    for kind in ('segment', 'arc', 'via'):
+        for obj in judge._kids(tree, kind):
+            net = net_name(obj)
+            net = aliases.get(net, net)
+            if kind == 'via':
+                vias[net] += 1
+                continue
+            pts = [judge._xy(judge._kid(obj, k)) for k in (('start','mid','end') if kind == 'arc' else ('start','end'))]
+            if not all(pts):
+                return 0, '走线坐标缺失'
+            length[net] += sum(math.dist(a,b) for a,b in zip(pts, pts[1:]))
+    spans = {n: _span(ps) for n, ps in points.items() if len(ps) > 1}
+    base = sum(s for n,s in spans.items() if n != ground)
+    if not base or not any(length[n] > 0 for n in spans if n != ground):
+        return 0, '缺少可量测的多焊盘网络或走线'
+    ratio = sum(v for n,v in length.items() if n != ground) / base
+    count = sum(v for n,v in vias.items() if n != ground)
+    links = sum(len(points[n])-1 for n in spans if n != ground)
+    def grade(value, good, bad):
+        return max(0, min(1, (bad-value)/(bad-good)))
+    grades = [grade(ratio, 1.45, 2.25), grade(count/links, 0.25, 1)]
+    notes = [f'非地线长/焊盘最小生成树 {ratio:.2f}', f'非地过孔 {count}/{links} 条基准连接']
+    if ground in spans:
+        g = length[ground]/spans[ground]
+        filled = any(aliases.get(net_name(z), net_name(z)) == ground and judge._kid(z, 'filled_polygon')
+                     for z in judge._kids(tree, 'zone'))
+        grades.append(grade(g, 1.3, 2) if g or filled else 0)
+        notes.append(f'地线长/基准 {g:.2f}，{"有" if filled else "无"}已填充地铜')
+    for n, other in _pairs(spans, fps, root):
+        a, b = length[n], length[other]
+        if not a and not b:
+            continue
+        skew = abs(a-b)/max(a,b)
+        grades.append(min(grade(skew, .03, .15), grade(max(vias[n], vias[other]), 1, 4)))
+        notes.append(f'{n} 与 {other} 整网线长差 {skew:.1%}，过孔 {vias[n]}/{vias[other]}')
+    return round(5*sum(grades)/len(grades), 1), '；'.join(notes)

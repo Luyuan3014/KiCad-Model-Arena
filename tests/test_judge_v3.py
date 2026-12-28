@@ -204,4 +204,23 @@ fps.update(U7=dict(pads=[('9',0,1,'VIN')]), C8=dict(pads=[('1',4,1,'VIN'),('2',4
 root = judge.ET.fromstring('<export><nets><net><node ref="U7" pin="9" pintype="power_in"/></net></nets></export>')
 assert engineering.power_distances(fps, root, 'REF') == [('U7.9', 4)]
 assert not engineering.power_distances(fps, root, 'OTHER')
+root = judge.ET.fromstring('<export><nets><net><node ref="X7" pin="1" pinfunction="TX+_1"/>'
+                           '<node ref="X7" pin="2" pinfunction="TX-_2"/></net></nets></export>')
+assert engineering._pairs({'VIN','REF'}, fps, root) == [('VIN','REF')]
+
+
+def quality(extra='', split=False):
+    nets = ['CLK_P','CLK_N','REF']
+    endpoints = {str(x): dict(pads=[(str(y),x,y,n) for y,n in enumerate(nets)]) for x in (0,10)}
+    pieces = [(0,4), (4,10)] if split else [(0,10)]
+    traces = ''.join(f'(segment (net "{n}") (start {a} {y}) (end {b} {y}))'
+                     for y,n in enumerate(nets) for a,b in pieces)
+    return engineering.routing(judge.sexp(f'(kicad_pcb {traces} {extra})'), endpoints, 'REF', judge_v2._node_net_name)[0]
+
+
+assert quality() == quality(split=True) == 5
+assert quality('(segment (net "REF") (start 0 2) (end 30 2))') < 5
+assert quality('(segment (net "CLK_P") (start 0 0) (end 2 0))') < 5
+assert quality('(via (net "CLK_N") (at 2 1))'*3) < 5
+assert quality('(via (net "REF") (at 2 2))'*5) == 5
 print('PASS')
