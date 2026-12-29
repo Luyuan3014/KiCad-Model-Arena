@@ -730,6 +730,11 @@ def groups_of(items,score_version=SCORE_VERSION):
 def _valid_score(v):
     return isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and 0<=v<=100
 
+def _valid_seconds(sec):
+    if isinstance(sec,bool) or not isinstance(sec,(int,float)):return None
+    try:return sec if math.isfinite(sec) and sec>0 else None
+    except OverflowError:return None
+
 score_cache={}
 history_cache={'key':None,'data':None}
 history_cache_lock=threading.Lock()
@@ -2751,7 +2756,8 @@ def _build_history_uncached():
                 task_version=v['task_version'],score_version=v['score_version'],limit=v['limit'],
                 task_title=tmeta.get('title'),task_difficulty=tmeta.get('difficulty') or '',task_level=tmeta.get('level') or '',
                 rounds=0,valid_lanes=0,passes=0,wins=0,losses=0,draws=0,timeouts=0,errors=0,
-                pass_scores=[],pass_seconds=[],score_sum=0.0,score_n=0,best_score=None,
+                attr=dict(passed=0,hard_gate_failed=0,timeouts=0,stopped=0,errors=0,audit_incomplete=0,other=0),
+                pass_scores=[],pass_seconds=[],
                 in_sum=0,cached_sum=0,out_sum=0,metered=0,
                 cost_sum=0.0,cost_lanes=0,unpriced_lanes=0,unmetered_lanes=0,tool_fail_sum=0,trunc_sum=0,evid_n=0))
             if 'cpp_now' not in st:st['cpp_now']=[];st['cpp_bands']={};st['miss_snap']=0
@@ -2765,13 +2771,19 @@ def _build_history_uncached():
                 st['valid_lanes']+=1
                 if v['passed'] is True:
                     st['passes']+=1
-                    st['pass_scores'].append(v['score'])
-                    st['pass_seconds'].append(v.get('seconds') or 0)
+                    if _valid_score(v.get('score')):
+                        st['pass_scores'].append(v['score'])
+                    sec=_valid_seconds(v.get('seconds'))
+                    if sec is not None:st['pass_seconds'].append(sec)
+            if verified_sub and v['passed'] is True:st['attr']['passed']+=1
+            elif verified_sub:st['attr']['hard_gate_failed']+=1
+            elif v['status']=='已超时':st['attr']['timeouts']+=1
+            elif v['status']=='已停止':st['attr']['stopped']+=1
+            elif v['status'] in EXCEPTION_STATUS:st['attr']['errors']+=1
+            elif v.get('audit_status')!='complete':st['attr']['audit_incomplete']+=1
+            else:st['attr']['other']+=1
             if v['status']=='已超时':st['timeouts']+=1
             if v['status'] in EXCEPTION_STATUS:st['errors']+=1
-            if isinstance(v['score'],(int,float)):
-                st['score_sum']+=v['score'];st['score_n']+=1
-                st['best_score']=v['score'] if st['best_score'] is None else max(st['best_score'],v['score'])
             t=v['tokens']
             if t:
                 st['in_sum']+=t['input'];st['cached_sum']+=t['cached'];st['out_sum']+=t['output'];st['metered']+=1
@@ -2805,7 +2817,7 @@ def _build_history_uncached():
                 task_id=v.get('task_id'),task_version=v.get('task_version'),score_version=v.get('score_version'),limit=v.get('limit'),
                 task_title=r.get('task_title'),task_difficulty=r.get('task_difficulty'),task_level=r.get('task_level'),
                 score=clean_attempt_num(v.get('score')),passed=v.get('passed') if isinstance(v.get('passed'),bool) else None,
-                seconds=clean_attempt_num(v.get('seconds')),cost=clean_attempt_num(v.get('cost'))))
+                seconds=_valid_seconds(v.get('seconds')),cost=clean_attempt_num(v.get('cost')),rank=None))
     def group_part(v):
         if v is None:return (True,0,'')
         if isinstance(v,(int,float)) and not isinstance(v,bool):return (False,0,v)
@@ -2816,6 +2828,17 @@ def _build_history_uncached():
     attempts.sort(key=lambda a:a['score'] if a['score'] is not None else -float('inf'),reverse=True)
     attempts.sort(key=lambda a:a['passed'] is not True)
     attempts.sort(key=lambda a:tuple(group_part(a[k]) for k in ('task_id','task_version','score_version','limit')))
+    a_groups={}
+    for a in attempts:
+        a_groups.setdefault(tuple(a[k] for k in ('task_id','task_version','score_version','limit')),[]).append(a)
+    for rows in a_groups.values():
+        prev=None;last_rank=0
+        for idx,a in enumerate(rows):
+            crit=(1 if a['passed'] is True else 0,
+                  a['score'] if a['score'] is not None else -float('inf'),
+                  a['seconds'] if a['seconds'] is not None and a['seconds']>0 else float('inf'))
+            if idx==0 or crit!=prev:last_rank=idx+1
+            a['rank']=last_rank;prev=crit
     stats=[]
     for st in agg.values():
         games=st['wins']+st['losses']+st['draws'];m=st['metered'];vl=st['valid_lanes']
@@ -2826,27 +2849,41 @@ def _build_history_uncached():
             timeouts=st['timeouts'],timeout_rate=round(st['timeouts']/st['rounds'],4) if st['rounds'] else None,
             errors=st['errors'],error_rate=round(st['errors']/st['rounds'],4) if st['rounds'] else None,
             win_rate=round(st['wins']/games,4) if games else None,pass_rate=round(st['passes']/vl,4) if vl else None,
+            success_rate=round(st['passes']/st['rounds'],4) if st['rounds'] else None,attribution=dict(st['attr']),
             median_score=_clean_num(statistics.median(st['pass_scores'])) if st['pass_scores'] else None,
             median_seconds=_clean_num(statistics.median(st['pass_seconds'])) if st['pass_seconds'] else None,
-            avg_score=round(st['score_sum']/st['score_n'],1) if st['score_n'] else None,
-            best_score=_clean_num(st['best_score']) if st['best_score'] is not None else None,
+            pass_time_n=len(st['pass_seconds']),
+            avg_score=round(statistics.fmean(st['pass_scores']),1) if st['pass_scores'] else None,
+            best_score=_clean_num(max(st['pass_scores'])) if st['pass_scores'] else None,
             avg_input=round(st['in_sum']/m) if m else None,avg_output=round(st['out_sum']/m) if m else None,
             avg_total=round((st['in_sum']+st['out_sum'])/m) if m else None,
             cache_hit=round(st['cached_sum']/st['in_sum'],4) if st['in_sum'] else None,
             total_cost=round(st['cost_sum'],4) if st['cost_lanes'] else None,
             avg_cost=round(st['cost_sum']/st['cost_lanes'],4) if st['cost_lanes'] else None,
-            cost_lanes=st['cost_lanes'],unpriced_lanes=st['unpriced_lanes'],unmetered_lanes=st['unmetered_lanes'],
+            rank=None,cost_lanes=st['cost_lanes'],unpriced_lanes=st['unpriced_lanes'],unmetered_lanes=st['unmetered_lanes'],
             cost_per_pass=dict(now=summarize_attempt_cost(st['cpp_now'],st['passes'],pricing['currency']),
                                at_start=[summarize_attempt_cost(b['items'],b['passes'],cur) for cur,b in sorted(st['cpp_bands'].items())],
                                missing_snapshot=st['miss_snap']),
             tool_failures=st['tool_fail_sum'] if st['evid_n'] else None,
             truncated_evidence=st['trunc_sum'] if st['evid_n'] else None))
     def sort_key(s):
-        pr=s['pass_rate'] if s['pass_rate'] is not None else -1
+        sr=s['success_rate'] if s['success_rate'] is not None else -1
         ms=s['median_score'] if s['median_score'] is not None else -1
         mt=-s['median_seconds'] if s['median_seconds'] is not None else -float('inf')
-        return (s['sufficient_sample'],pr,ms,mt)
+        return (s['sufficient_sample'],sr,ms,mt)
     stats.sort(key=sort_key,reverse=True)
+    s_groups={}
+    for s in stats:
+        if s['sufficient_sample']:
+            s_groups.setdefault((s['task_id'],s['task_version'],s['score_version'],s['limit']),[]).append(s)
+    for rows in s_groups.values():
+        prev=None;last_rank=0
+        for idx,s in enumerate(rows):
+            crit=(s['success_rate'] if s['success_rate'] is not None else -1,
+                  s['median_score'] if s['median_score'] is not None else -1,
+                  s['median_seconds'] if s['median_seconds'] is not None else float('inf'))
+            if idx==0 or crit!=prev:last_rank=idx+1
+            s['rank']=last_rank;prev=crit
     totals=dict(rounds=len(rounds),archive_rounds=sum(1 for r in rounds if r.get('archive_only')),
                 input=0,cached=0,output=0,cost=None,cost_lanes=0,unpriced_lanes=0,unmetered_lanes=0)
     cost_sum=0.0

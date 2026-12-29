@@ -13,9 +13,9 @@ TASK2 = tasks.get_task('timer-led')
 SV = arena.SCORE_VERSION
 EXPECTED_ATTEMPT_KEYS = {
     'run', 'side', 'model', 'effort', 'name', 'task_id', 'task_version', 'score_version', 'limit',
-    'task_title', 'task_difficulty', 'task_level', 'score', 'passed', 'seconds', 'cost',
+    'task_title', 'task_difficulty', 'task_level', 'score', 'passed', 'seconds', 'cost', 'rank',
 }
-assert len(EXPECTED_ATTEMPT_KEYS) == 16
+assert len(EXPECTED_ATTEMPT_KEYS) == 17
 
 
 def lane_rec(model, score=80, passed=True, effort='high', task_id='led-chaser', **kw):
@@ -67,6 +67,7 @@ def check_attempt_contract(h):
         assert set(a) == EXPECTED_ATTEMPT_KEYS, sorted(a)
         assert isinstance(a['run'], str) and a['side'] in ('A', 'B')
         assert a['passed'] is None or isinstance(a['passed'], bool)
+        assert type(a['rank']) is int and a['rank'] >= 1
         for k in ('score', 'cost', 'seconds'):
             v = a[k]
             assert v is None or (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)), (k, a)
@@ -76,7 +77,7 @@ def check_attempt_contract(h):
         assert v['score_version'] == SV and a['score_version'] == SV
         assert a['model'] == v['model'] and a['effort'] == v['effort']
         assert a['task_id'] == v['task_id'] and a['task_version'] == v['task_version'] and a['limit'] == v['limit']
-        assert a['score'] == v['score'] and a['cost'] == v['cost'] and a['seconds'] == v['seconds']
+        assert a['score'] == v['score'] and a['cost'] == v['cost'] and a['seconds'] == arena._valid_seconds(v['seconds'])
         assert a['passed'] == v['passed']
         assert (a['task_title'], a['task_difficulty'], a['task_level']) == (r['task_title'], r['task_difficulty'], r['task_level'])
         assert a['name'] == (arena.OPTIONS.get(a['model'], {}).get('name') or a['model'])
@@ -167,9 +168,36 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     a = h['attempts']
                     assert a[10]['passed'] is True and a[10]['score'] == 10
                     assert a[11]['passed'] is False and a[11]['score'] == 100
-                    assert [x['seconds'] for x in a[6:10]] == [40, 0, -5, 0]
+                    assert [x['seconds'] for x in a[6:10]] == [40, None, None, None]
                     assert a[7]['model'] == 'm_80_none' and a[8]['model'] == 'm_80_neg'
+                    assert a[6]['seconds'] == 40 and all(a[i]['seconds'] is None for i in (7, 8, 9))
                     assert a[14]['name'] == '命名模型' and isinstance(a[14]['cost'], (int, float)) and a[14]['cost'] > 0
+                    assert [x['rank'] for x in a] == [1, 2, 3, 3, 3, 3, 7, 8, 8, 8, 11, 12, 13, 14, 1, 2, 1, 2], [
+                        (x['model'], x['rank']) for x in a]
+                    pos_by_model = {x['model']: i for i, x in enumerate(a)}
+                    # Cross-run tie: m_yyy (R2) and m_aaa (R1) share passed/score/seconds and both rank 3; next distinct metric jumps to 7.
+                    i_tie1, i_tie2 = pos_by_model['m_yyy'], pos_by_model['m_aaa']
+                    assert i_tie2 == i_tie1 + 1 and a[i_tie1]['run'] != a[i_tie2]['run']
+                    assert a[i_tie1]['passed'] is True and a[i_tie1]['score'] == a[i_tie2]['score'] == 90
+                    assert a[i_tie1]['seconds'] == a[i_tie2]['seconds'] == 50
+                    assert a[i_tie1]['rank'] == a[i_tie2]['rank'] == 3
+                    next_distinct = next(x for x in a[i_tie2 + 1:] if x['rank'] != a[i_tie1]['rank'])
+                    assert next_distinct['model'] == 'm_80_40' and next_distinct['rank'] == 7
+                    # Same score 90 with different valid seconds does not tie.
+                    assert a[pos_by_model['m_s20']]['score'] == a[i_tie1]['score'] == 90
+                    assert a[pos_by_model['m_s20']]['seconds'] != a[i_tie1]['seconds']
+                    assert a[pos_by_model['m_s20']]['rank'] == 2 and a[i_tie1]['rank'] == 3
+                    a_groups_check = {}
+                    for x in a:
+                        a_groups_check.setdefault((x['task_id'], x['task_version'], x['score_version'], x['limit']), []).append(x)
+                    for rows in a_groups_check.values():
+                        first_seen = {}
+                        for idx, row in enumerate(rows):
+                            crit = (1 if row['passed'] is True else 0,
+                                    row['score'] if row['score'] is not None else -float('inf'),
+                                    row['seconds'] if row['seconds'] is not None and row['seconds'] > 0 else float('inf'))
+                            first_seen.setdefault(crit, idx + 1)
+                            assert row['rank'] == first_seen[crit]
                     for row in a[-2:]:
                         assert (row['task_id'], row['task_title'], row['task_difficulty'], row['task_level']) == (
                             'timer-led', TASK2['title'], TASK2.get('difficulty') or '', TASK2.get('level') or '')
@@ -214,8 +242,9 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 assert ea[0]['task_version'] is None
                 assert ea[1]['score'] is None and ea[1]['cost'] is None and ea[1]['seconds'] is None and ea[1]['passed'] is None
                 assert ea[1]['task_id'] is None and ea[1]['task_version'] is None and ea[1]['limit'] is None
+                assert [row['rank'] for row in ea] == [1, 1]
 
-                # 3. stats: sufficient_sample flag, new four-tier sort and unchanged grouping/core metrics.
+                # 3. stats: sufficient_sample flag, success_rate-led four-tier sort and unchanged grouping/core metrics.
                 runs2 = tmp_path/'runs_stats'
                 stats_limit = 820001
                 stats_cases = [
@@ -227,6 +256,12 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     ]),
                     ('board_s_med', [
                         (90, True, 120, True, 80), (90, True, 120, True, 95), (90, True, 120, True, 90),
+                    ]),
+                    ('board_s_tie_a', [
+                        (85, True, 110, False, 20), (85, True, 110, False, 20), (85, True, 110, False, 20),
+                    ]),
+                    ('board_s_tie_b', [
+                        (85, True, 110, False, 20), (85, True, 110, False, 20), (85, True, 110, False, 20),
                     ]),
                     ('board_s_low', [
                         (100, True, 10, False, 20), (70, False, 50, True, 80), (50, False, 50, False, 60),
@@ -259,17 +294,22 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     hs = get_history(server.address)
                 board_stats = [s for s in hs['stats'] if s['model'].startswith('board_')]
                 expected_models = [
-                    'board_s_score95', 'board_s_fast', 'board_s_med', 'board_s_low',
-                    'board_u_perfect', 'board_u_zero', 'board_u_timeout',
+                    'board_s_score95', 'board_s_fast', 'board_s_med', 'board_s_tie_b', 'board_s_tie_a', 'board_s_low',
+                    'board_u_perfect',
                 ]
-                assert [s['model'] for s in board_stats] == expected_models, [
-                    (s['model'], s['sufficient_sample'], s['pass_rate'], s['median_score'], s['median_seconds']) for s in board_stats]
+                assert [s['model'] for s in board_stats[:7]] == expected_models, [
+                    (s['model'], s['sufficient_sample'], s['success_rate'], s['median_score'], s['median_seconds']) for s in board_stats]
                 by_model = {s['model']: s for s in board_stats}
+                assert {s['model'] for s in board_stats[7:]} == {'board_u_zero', 'board_u_timeout'}
                 assert by_model['board_u_perfect']['valid_lanes'] == 2 and by_model['board_u_perfect']['sufficient_sample'] is False
                 assert by_model['board_u_perfect']['pass_rate'] == 1.0
                 assert by_model['board_s_fast']['valid_lanes'] == 3 and by_model['board_s_fast']['sufficient_sample'] is True
-                assert all(s['sufficient_sample'] is True for s in board_stats[:4])
-                assert all(s['sufficient_sample'] is False for s in board_stats[4:])
+                assert all(s['sufficient_sample'] is True for s in board_stats[:6])
+                assert all(s['sufficient_sample'] is False for s in board_stats[6:])
+                assert [s['rank'] for s in board_stats[:6]] == [1, 2, 3, 4, 4, 6], [
+                    (s['model'], s['success_rate'], s['median_score'], s['median_seconds'], s['rank']) for s in board_stats]
+                assert all(type(s['rank']) is int for s in board_stats[:6])
+                assert all(s['rank'] is None for s in board_stats[6:])
 
                 st = by_model['board_s_med']
                 assert (st['task_id'], st['task_version'], st['score_version'], st['limit'], st['model'], st['effort']) == (
@@ -287,6 +327,152 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 sto = by_model['board_u_timeout']
                 assert (sto['valid_lanes'], sto['timeouts'], sto['pass_rate']) == (0, 3, None)
                 assert sto['median_score'] is None and sto['median_seconds'] is None and sto['sufficient_sample'] is False
+
+                # 4. Valid passed seconds (pass_time_n) and passed-only score statistics.
+                assert arena._valid_seconds(100) == 100 and type(arena._valid_seconds(100)) is int
+                assert arena._valid_seconds(0.5) == 0.5 and type(arena._valid_seconds(0.5)) is float
+                for bad_sec in (None, 0, -5, '100', True, False, float('nan'), float('inf'), float('-inf')):
+                    assert arena._valid_seconds(bad_sec) is None, bad_sec
+
+                runs3 = tmp_path/'runs_validity'
+
+                def put_target(model, rows, limit, start):
+                    for n, (score, passed, sec) in enumerate(rows, start=start):
+                        rid = f'20261218-13{n:04d}-{n:06d}'
+                        target = lane_rec(model, score, passed, seconds=sec, limit=limit)
+                        opp_sec = sec + 10 if isinstance(sec, (int, float)) and not isinstance(sec, bool) and sec > 0 else 30
+                        opp = lane_rec(f'fill_v_{n:03d}', 10, False, seconds=opp_sec, limit=limit)
+                        write_round(runs3, rid, [target, opp])
+
+                put_target('time_partial_zero', [(80, True, 100), (80, True, 200), (80, True, 0)], 830001, 0)
+                put_target('time_partial_missing', [(80, True, 100), (80, True, 200), (80, True, None)], 830002, 10)
+                put_target('time_none', [(80, True, 0), (80, True, None), (80, True, 0)], 830003, 20)
+                put_target('score_mixed', [(90, True, 100), (40, False, 50)], 830004, 30)
+                put_target('score_nopass', [(40, False, 60), (80, False, 70)], 830005, 40)
+
+                with patch.object(arena, 'RUNS', runs3):
+                    clear_caches()
+                    h3 = get_history(server.address)
+                st3 = {s['model']: s for s in h3['stats'] if s['model'].startswith(('time_', 'score_'))}
+                for m in ('time_partial_zero', 'time_partial_missing'):
+                    s = st3[m]
+                    assert (s['passes'], s['pass_time_n'], s['median_seconds']) == (3, 2, 150), s
+                s_none = st3['time_none']
+                assert s_none['passes'] == 3 and s_none['median_seconds'] is None and s_none['pass_time_n'] == 0, s_none
+
+                a_partial = [a for a in h3['attempts'] if a['model'] == 'time_partial_zero']
+                assert [a['seconds'] for a in a_partial] == [100, 200, None], a_partial
+                a_none = [a for a in h3['attempts'] if a['model'] == 'time_none']
+                assert len(a_none) == 3 and all(a['seconds'] is None for a in a_none), a_none
+
+                s_mix = st3['score_mixed']
+                assert (s_mix['avg_score'], s_mix['best_score'], s_mix['median_score'], s_mix['passes']) == (90, 90, 90, 1), s_mix
+                s_np = st3['score_nopass']
+                assert s_np['passes'] == 0 and s_np['avg_score'] is None and s_np['best_score'] is None and s_np['median_score'] is None, s_np
+
+                # 5. Batch 3: success_rate vs pass_rate, rank ties/skips/zero, and exhaustive attribution.
+                runs_b3 = tmp_path/'runs_b3'
+                b3_limit = 850001
+
+                def b3_lane(model, score=80, passed=True, **kw):
+                    kw.setdefault('limit', b3_limit)
+                    return lane_rec(model, score, passed, **kw)
+
+                put_seq = [0]
+
+                def put_target_b3(model, specs):
+                    for item in specs:
+                        kw = dict(item[2]) if len(item) > 2 else {}
+                        target = b3_lane(model, item[0], item[1], **kw)
+                        put_seq[0] += 1
+                        n = put_seq[0]
+                        opp = b3_lane(f'fill_b3_{n:03d}', 30, False, limit=b3_limit)
+                        rid = f'20261219-14{n:04d}-{n:06d}'
+                        write_round(runs_b3, rid, [target, opp] if n % 2 else [opp, target])
+
+                put_target_b3('sr_tie_small', [(88, True, dict(seconds=50))] * 3)
+                put_target_b3('sr_tie_large', [(88, True, dict(seconds=50))] * 6)
+                put_target_b3('sr_sec_second', [(88, True, dict(seconds=80))] * 3)
+                put_target_b3('sr_mixed_b', [
+                    (70, True, dict(seconds=80)), (70, True, dict(seconds=120)),
+                    (50, False, dict(seconds=90, audit_status='complete')),
+                ])
+                put_target_b3('sr_high_pr', [
+                    (95, True, dict(seconds=60)), (95, True, dict(seconds=60)), (95, True, dict(seconds=60)),
+                    (None, False, dict(status='已超时', seconds=45)), (None, False, dict(status='已超时', seconds=45)),
+                ])
+                put_target_b3('sr_zero_a', [(40, False), (45, False), (50, False)])
+                put_target_b3('sr_zero_b', [(30, False), (35, False), (20, False)])
+                put_target_b3('sr_timeout_1', [
+                    (80, True, dict(seconds=100)), (None, False, dict(status='已超时')), (None, False, dict(status='已超时')),
+                ])
+                put_target_b3('sr_timeout_9', [(80, True)] + [(None, False, dict(status='已超时'))] * 9)
+                put_target_b3('attr_all', [
+                    (90, True, dict(seconds=120)),
+                    (60, False, dict(seconds=100)),
+                    (None, False, dict(status='已超时')),
+                    (None, False, dict(status='已停止')),
+                    (None, False, dict(status='调用异常')),
+                    (None, False, dict(status='后台中断')),
+                    (88, True, dict(audit_status='pending', seconds=90)),
+                    (55, False, dict(audit_status='failed', seconds=70)),
+                    (40, False, dict(status='已取消', audit_status='complete', seconds=60)),
+                ])
+
+                with patch.object(arena, 'RUNS', runs_b3):
+                    clear_caches()
+                    h_b3 = get_history(server.address)
+                for st in h_b3['stats']:
+                    a = st['attribution']
+                    assert set(a) == {'passed', 'hard_gate_failed', 'timeouts', 'stopped', 'errors', 'audit_incomplete', 'other'}
+                    assert sum(a.values()) == st['rounds'], st
+                    assert a['passed'] == st['passes'], st
+                    assert a['timeouts'] == st['timeouts'], st
+                    assert a['errors'] == st['errors'], st
+                    assert st['success_rate'] == (round(st['passes'] / st['rounds'], 4) if st['rounds'] else None), st
+
+                b3_rows = [s for s in h_b3['stats']
+                           if s['limit'] == b3_limit and s['model'].startswith(('sr_', 'attr_'))]
+                assert [s['rank'] for s in b3_rows] == [1, 1, 3, 4, 5, 6, 6, None, None, None], [
+                    (s['model'], s['success_rate'], s['pass_rate'], s['median_score'], s['median_seconds'], s['rank']) for s in b3_rows]
+                assert {b3_rows[0]['model'], b3_rows[1]['model']} == {'sr_tie_small', 'sr_tie_large'}
+                assert [b3_rows[i]['model'] for i in (2, 3, 4)] == ['sr_sec_second', 'sr_mixed_b', 'sr_high_pr']
+                assert {b3_rows[5]['model'], b3_rows[6]['model']} == {'sr_zero_a', 'sr_zero_b'}
+                assert [s['model'] for s in b3_rows[7:]] == ['sr_timeout_1', 'attr_all', 'sr_timeout_9']
+                bm = {s['model']: s for s in b3_rows}
+
+                t1 = bm['sr_timeout_1']
+                assert (t1['rounds'], t1['passes'], t1['valid_lanes']) == (3, 1, 1)
+                assert t1['pass_rate'] == 1.0 and t1['success_rate'] == round(1 / 3, 4)
+                assert t1['sufficient_sample'] is False and t1['rank'] is None
+                t9 = bm['sr_timeout_9']
+                assert (t9['rounds'], t9['passes'], t9['valid_lanes'], t9['pass_rate']) == (10, 1, 1, 1.0)
+                assert t9['success_rate'] == 0.1 and t9['rank'] is None
+
+                mb = bm['sr_mixed_b']
+                hp = bm['sr_high_pr']
+                assert (mb['rounds'], mb['valid_lanes'], mb['passes']) == (3, 3, 2)
+                assert mb['pass_rate'] == round(2 / 3, 4) and mb['success_rate'] == round(2 / 3, 4)
+                assert hp['pass_rate'] == 1.0 and hp['success_rate'] == 0.6
+                assert mb['median_score'] < hp['median_score'] and mb['median_seconds'] > hp['median_seconds']
+                assert mb['rank'] < hp['rank'] and b3_rows.index(mb) < b3_rows.index(hp)
+
+                assert bm['sr_tie_small']['valid_lanes'] == 3 and bm['sr_tie_large']['valid_lanes'] == 6
+                for k in ('success_rate', 'median_score', 'median_seconds'):
+                    assert bm['sr_tie_small'][k] == bm['sr_tie_large'][k]
+                assert bm['sr_tie_small']['rank'] == bm['sr_tie_large']['rank'] == 1
+                assert bm['sr_sec_second']['rank'] == 3
+                assert bm['sr_zero_a']['success_rate'] == 0.0 and bm['sr_zero_a']['rank'] == 6
+                assert bm['sr_zero_b']['rank'] == 6
+
+                at = bm['attr_all']
+                expected_attr = dict(passed=1, hard_gate_failed=1, timeouts=1, stopped=1, errors=2, audit_incomplete=2, other=1)
+                assert at['attribution'] == expected_attr, at['attribution']
+                assert sum(at['attribution'].values()) == at['rounds'] == 9
+                assert (at['passes'], at['valid_lanes'], at['pass_rate']) == (1, 2, 0.5)
+                assert at['success_rate'] == round(1 / 9, 4)
+                assert at['timeouts'] == at['attribution']['timeouts'] and at['errors'] == at['attribution']['errors']
+                assert at['attribution']['passed'] == at['passes']
     finally:
         server.shutdown()
 
