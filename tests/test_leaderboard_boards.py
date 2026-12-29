@@ -321,7 +321,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 assert all(k in st for k in ('model', 'effort', 'task_id', 'pass_rate', 'median_score', 'median_seconds', 'wins', 'losses', 'draws', 'valid_lanes'))
 
                 slow = by_model['board_s_low']
-                assert (slow['passes'], slow['valid_lanes'], slow['pass_rate']) == (1, 3, 0.3333)
+                assert (slow['passes'], slow['valid_lanes'], slow['pass_rate']) == (1, 3, 1 / 3)
                 assert (slow['wins'], slow['losses'], slow['draws'], slow['win_rate']) == (1, 1, 0, 0.5)
                 assert (slow['median_score'], slow['median_seconds']) == (100, 10)
                 sto = by_model['board_u_timeout']
@@ -429,7 +429,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert a['passed'] == st['passes'], st
                     assert a['timeouts'] == st['timeouts'], st
                     assert a['errors'] == st['errors'], st
-                    assert st['success_rate'] == (round(st['passes'] / st['rounds'], 4) if st['rounds'] else None), st
+                    assert st['success_rate'] == (st['passes'] / st['rounds'] if st['rounds'] else None), st
+                    assert st['pass_rate'] == (st['passes'] / st['valid_lanes'] if st['valid_lanes'] else None), st
 
                 b3_rows = [s for s in h_b3['stats']
                            if s['limit'] == b3_limit and s['model'].startswith(('sr_', 'attr_'))]
@@ -443,7 +444,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
                 t1 = bm['sr_timeout_1']
                 assert (t1['rounds'], t1['passes'], t1['valid_lanes']) == (3, 1, 1)
-                assert t1['pass_rate'] == 1.0 and t1['success_rate'] == round(1 / 3, 4)
+                assert t1['pass_rate'] == 1.0 and t1['success_rate'] == 1 / 3
                 assert t1['sufficient_sample'] is False and t1['rank'] is None
                 t9 = bm['sr_timeout_9']
                 assert (t9['rounds'], t9['passes'], t9['valid_lanes'], t9['pass_rate']) == (10, 1, 1, 1.0)
@@ -452,7 +453,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 mb = bm['sr_mixed_b']
                 hp = bm['sr_high_pr']
                 assert (mb['rounds'], mb['valid_lanes'], mb['passes']) == (3, 3, 2)
-                assert mb['pass_rate'] == round(2 / 3, 4) and mb['success_rate'] == round(2 / 3, 4)
+                assert mb['pass_rate'] == 2 / 3 and mb['success_rate'] == 2 / 3
                 assert hp['pass_rate'] == 1.0 and hp['success_rate'] == 0.6
                 assert mb['median_score'] < hp['median_score'] and mb['median_seconds'] > hp['median_seconds']
                 assert mb['rank'] < hp['rank'] and b3_rows.index(mb) < b3_rows.index(hp)
@@ -470,9 +471,66 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 assert at['attribution'] == expected_attr, at['attribution']
                 assert sum(at['attribution'].values()) == at['rounds'] == 9
                 assert (at['passes'], at['valid_lanes'], at['pass_rate']) == (1, 2, 0.5)
-                assert at['success_rate'] == round(1 / 9, 4)
+                assert at['success_rate'] == 1 / 9
                 assert at['timeouts'] == at['attribution']['timeouts'] and at['errors'] == at['attribution']['errors']
                 assert at['attribution']['passed'] == at['passes']
+
+                p0_seq = [0]
+
+                def put_p0(runs_dir, limit, target, seat='A'):
+                    p0_seq[0] += 1
+                    seq = p0_seq[0]
+                    opp = lane_rec(f'fill_p0_{limit}_{seq:05d}', 10, False, seconds=50, limit=limit)
+                    lanes = [target, opp] if seat == 'A' else [opp, target]
+                    rid = f'20261220-{seq:06d}-{seq:06d}'
+                    return write_round(runs_dir, rid, lanes)
+
+                # 6. Exact Fraction comparison and shared tie/skip logic.
+                runs_p0_ex = tmp_path/'runs_p0_exact'
+                ex_limit = 860003
+
+                def put_rate(model, passes, total, score, sec):
+                    for _ in range(passes):
+                        put_p0(runs_p0_ex, ex_limit, lane_rec(model, score, True, seconds=sec, limit=ex_limit))
+                    for _ in range(total - passes):
+                        put_p0(runs_p0_ex, ex_limit, lane_rec(model, 20, False, seconds=50, limit=ex_limit))
+
+                assert round(41 / 103, 4) == round(43 / 108, 4)
+                put_rate('ex_41_103', 41, 103, 95, 100)
+                put_rate('ex_43_108', 43, 108, 90, 100)
+                put_rate('ex_41_103_s90', 41, 103, 90, 100)
+                put_rate('ex_top', 9, 10, 85, 120)
+                put_rate('ex_eq_small', 3, 5, 85, 120)
+                put_rate('ex_eq_large', 6, 10, 85, 120)
+                put_rate('ex_same_ms_low', 4, 10, 85, 120)
+
+                with patch.object(arena, 'RUNS', runs_p0_ex):
+                    clear_caches()
+                    h_ex = get_history(server.address)
+                em = {s['model']: s for s in h_ex['stats'] if s['model'].startswith('ex_')}
+                assert em['ex_41_103']['median_score'] == 95 and em['ex_43_108']['median_score'] == 90
+                assert em['ex_41_103']['success_rate'] == 41 / 103 and em['ex_43_108']['success_rate'] == 43 / 108
+                assert em['ex_41_103']['rank'] > em['ex_43_108']['rank']
+                assert em['ex_41_103']['rank'] == em['ex_43_108']['rank'] + 1
+                ex_order = [s['model'] for s in h_ex['stats'] if s['model'].startswith('ex_')]
+                assert ex_order.index('ex_41_103') == ex_order.index('ex_43_108') + 1
+
+                s43, s41b = em['ex_43_108'], em['ex_41_103_s90']
+                assert (s41b['median_score'], s41b['median_seconds']) == (s43['median_score'], s43['median_seconds']) == (90, 100)
+                assert round(s41b['success_rate'], 4) == round(s43['success_rate'], 4) == 0.3981
+                assert s41b['success_rate'] != s43['success_rate']
+                assert s41b['rank'] != s43['rank'] and s41b['rank'] == s43['rank'] + 2
+                assert ex_order.index('ex_41_103') == ex_order.index('ex_43_108') + 1
+                assert ex_order.index('ex_41_103_s90') == ex_order.index('ex_43_108') + 2
+
+                assert (em['ex_eq_small']['median_score'], em['ex_eq_small']['median_seconds']) == (85, 120)
+                assert (em['ex_eq_large']['median_score'], em['ex_eq_large']['median_seconds']) == (85, 120)
+                assert (em['ex_same_ms_low']['median_score'], em['ex_same_ms_low']['median_seconds']) == (85, 120)
+                assert em['ex_eq_small']['success_rate'] == em['ex_eq_large']['success_rate'] == 0.6
+                assert em['ex_same_ms_low']['success_rate'] == 0.4
+                assert em['ex_eq_small']['rank'] == em['ex_eq_large']['rank']
+                assert em['ex_same_ms_low']['rank'] == em['ex_eq_small']['rank'] + 2
+                assert em['ex_eq_small']['rank'] == em['ex_top']['rank'] + 1
     finally:
         server.shutdown()
 

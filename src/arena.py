@@ -1,5 +1,6 @@
 import os, sys, json, tomllib, subprocess, time, threading, shutil, re, math, statistics, hashlib, copy, importlib.machinery, uuid
 from html import escape
+from fractions import Fraction
 from string import Template
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
@@ -2848,8 +2849,8 @@ def _build_history_uncached():
             rounds=st['rounds'],valid_lanes=vl,sufficient_sample=vl>=3,passes=st['passes'],wins=st['wins'],losses=st['losses'],draws=st['draws'],games=games,
             timeouts=st['timeouts'],timeout_rate=round(st['timeouts']/st['rounds'],4) if st['rounds'] else None,
             errors=st['errors'],error_rate=round(st['errors']/st['rounds'],4) if st['rounds'] else None,
-            win_rate=round(st['wins']/games,4) if games else None,pass_rate=round(st['passes']/vl,4) if vl else None,
-            success_rate=round(st['passes']/st['rounds'],4) if st['rounds'] else None,attribution=dict(st['attr']),
+            win_rate=round(st['wins']/games,4) if games else None,pass_rate=st['passes']/vl if vl else None,
+            success_rate=st['passes']/st['rounds'] if st['rounds'] else None,attribution=dict(st['attr']),
             median_score=_clean_num(statistics.median(st['pass_scores'])) if st['pass_scores'] else None,
             median_seconds=_clean_num(statistics.median(st['pass_seconds'])) if st['pass_seconds'] else None,
             pass_time_n=len(st['pass_seconds']),
@@ -2866,11 +2867,13 @@ def _build_history_uncached():
                                missing_snapshot=st['miss_snap']),
             tool_failures=st['tool_fail_sum'] if st['evid_n'] else None,
             truncated_evidence=st['trunc_sum'] if st['evid_n'] else None))
+    def rank_crit(s):
+        ra=s['rounds']
+        return (Fraction(s['passes'],ra) if ra else Fraction(-1,1),
+                s['median_score'] if s['median_score'] is not None else -1,
+                -s['median_seconds'] if s['median_seconds'] is not None else -float('inf'))
     def sort_key(s):
-        sr=s['success_rate'] if s['success_rate'] is not None else -1
-        ms=s['median_score'] if s['median_score'] is not None else -1
-        mt=-s['median_seconds'] if s['median_seconds'] is not None else -float('inf')
-        return (s['sufficient_sample'],sr,ms,mt)
+        return (s['sufficient_sample'],)+rank_crit(s)
     stats.sort(key=sort_key,reverse=True)
     s_groups={}
     for s in stats:
@@ -2879,9 +2882,7 @@ def _build_history_uncached():
     for rows in s_groups.values():
         prev=None;last_rank=0
         for idx,s in enumerate(rows):
-            crit=(s['success_rate'] if s['success_rate'] is not None else -1,
-                  s['median_score'] if s['median_score'] is not None else -1,
-                  s['median_seconds'] if s['median_seconds'] is not None else float('inf'))
+            crit=rank_crit(s)
             if idx==0 or crit!=prev:last_rank=idx+1
             s['rank']=last_rank;prev=crit
     totals=dict(rounds=len(rounds),archive_rounds=sum(1 for r in rounds if r.get('archive_only')),
