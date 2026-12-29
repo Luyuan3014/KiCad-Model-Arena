@@ -54,6 +54,20 @@ def get_history(server_address):
         conn.close()
 
 
+def post_status(server_address, path, payload):
+    conn = HTTPConnection(server_address, timeout=15)
+    try:
+        body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        conn.request('POST', path, body=body, headers={
+            'Content-Type': 'application/json', 'Origin': 'http://' + server_address, 'X-Arena': '1',
+        })
+        res = conn.getresponse()
+        res.read()
+        return res.status
+    finally:
+        conn.close()
+
+
 def clear_caches():
     arena.score_cache.clear()
     with arena.history_cache_lock:
@@ -431,6 +445,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert a['errors'] == st['errors'], st
                     assert st['success_rate'] == (st['passes'] / st['rounds'] if st['rounds'] else None), st
                     assert st['pass_rate'] == (st['passes'] / st['valid_lanes'] if st['valid_lanes'] else None), st
+                    assert st['rank_attempts'] + st['rank_excluded'] + st['rank_pending'] == st['rounds'], st
+                    assert st['rank_success_rate'] == (st['passes'] / st['rank_attempts'] if st['rank_attempts'] else None), st
 
                 b3_rows = [s for s in h_b3['stats']
                            if s['limit'] == b3_limit and s['model'].startswith(('sr_', 'attr_'))]
@@ -445,6 +461,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 t1 = bm['sr_timeout_1']
                 assert (t1['rounds'], t1['passes'], t1['valid_lanes']) == (3, 1, 1)
                 assert t1['pass_rate'] == 1.0 and t1['success_rate'] == 1 / 3
+                assert (t1['rank_attempts'], t1['rank_success_rate']) == (3, 1 / 3)
                 assert t1['sufficient_sample'] is False and t1['rank'] is None
                 t9 = bm['sr_timeout_9']
                 assert (t9['rounds'], t9['passes'], t9['valid_lanes'], t9['pass_rate']) == (10, 1, 1, 1.0)
@@ -453,8 +470,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 mb = bm['sr_mixed_b']
                 hp = bm['sr_high_pr']
                 assert (mb['rounds'], mb['valid_lanes'], mb['passes']) == (3, 3, 2)
-                assert mb['pass_rate'] == 2 / 3 and mb['success_rate'] == 2 / 3
-                assert hp['pass_rate'] == 1.0 and hp['success_rate'] == 0.6
+                assert mb['pass_rate'] == 2 / 3 and mb['success_rate'] == 2 / 3 and mb['rank_success_rate'] == 2 / 3
+                assert hp['pass_rate'] == 1.0 and hp['success_rate'] == 0.6 and hp['rank_success_rate'] == 0.6
                 assert mb['median_score'] < hp['median_score'] and mb['median_seconds'] > hp['median_seconds']
                 assert mb['rank'] < hp['rank'] and b3_rows.index(mb) < b3_rows.index(hp)
 
@@ -471,21 +488,221 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 assert at['attribution'] == expected_attr, at['attribution']
                 assert sum(at['attribution'].values()) == at['rounds'] == 9
                 assert (at['passes'], at['valid_lanes'], at['pass_rate']) == (1, 2, 0.5)
-                assert at['success_rate'] == 1 / 9
+                assert at['success_rate'] == 1 / 9 and at['rank_success_rate'] == 1 / 4
+                assert (at['rank_attempts'], at['rank_excluded'], at['rank_pending'], at['stops_pending'], at['model_failures']) == (4, 1, 4, 1, 0)
                 assert at['timeouts'] == at['attribution']['timeouts'] and at['errors'] == at['attribution']['errors']
                 assert at['attribution']['passed'] == at['passes']
 
+                # 6. P0-1 / P0-2: rank denominators, local ranking-review.json, exact Fraction ties and cache invalidation.
                 p0_seq = [0]
+                new_stat_fields = {
+                    'rank_attempts', 'rank_success_rate', 'rank_excluded', 'rank_pending', 'stops_pending', 'model_failures',
+                }
 
-                def put_p0(runs_dir, limit, target, seat='A'):
+                def check_rank_invariants(h):
+                    for s in h['stats']:
+                        assert new_stat_fields <= set(s), s
+                        assert s['sufficient_sample'] is (s['valid_lanes'] >= 3)
+                        assert s['rank_attempts'] + s['rank_excluded'] + s['rank_pending'] == s['rounds'], s
+                        assert 0 <= s['stops_pending'] <= s['rank_attempts'], s
+                        assert 0 <= s['model_failures'] <= s['rank_attempts'], s
+                        assert s['passes'] <= s['rank_attempts'], s
+                        assert s['rank_success_rate'] == (s['passes'] / s['rank_attempts'] if s['rank_attempts'] else None), s
+                        assert s['success_rate'] == (s['passes'] / s['rounds'] if s['rounds'] else None), s
+                        assert s['pass_rate'] == (s['passes'] / s['valid_lanes'] if s['valid_lanes'] else None), s
+                        a = s['attribution']
+                        assert set(a) == {'passed', 'hard_gate_failed', 'timeouts', 'stopped', 'errors', 'audit_incomplete', 'other'}
+                        assert sum(a.values()) == s['rounds'], s
+
+                def put_p0(runs_dir, limit, target, seat='A', review=None, raw_review=None, review_path_kind='file'):
                     p0_seq[0] += 1
                     seq = p0_seq[0]
                     opp = lane_rec(f'fill_p0_{limit}_{seq:05d}', 10, False, seconds=50, limit=limit)
                     lanes = [target, opp] if seat == 'A' else [opp, target]
                     rid = f'20261220-{seq:06d}-{seq:06d}'
-                    return write_round(runs_dir, rid, lanes)
+                    folder = write_round(runs_dir, rid, lanes)
+                    rp = folder/'ranking-review.json'
+                    if review_path_kind == 'dir':
+                        rp.mkdir()
+                    elif review_path_kind == 'symlink':
+                        outside = runs_dir.parent/f'outside_review_{seq}.json'
+                        outside.write_text(json.dumps({seat: {'decision': 'void', 'reason': '外部链接审核'}}, ensure_ascii=False), encoding='utf-8')
+                        try:
+                            rp.symlink_to(outside)
+                        except OSError:
+                            pass
+                    elif raw_review is not None:
+                        rp.write_bytes(raw_review if isinstance(raw_review, bytes) else raw_review.encode('utf-8'))
+                    elif review is not None:
+                        rp.write_text(json.dumps({seat: review}, ensure_ascii=False), encoding='utf-8')
+                    return folder
 
-                # 6. Exact Fraction comparison and shared tie/skip logic.
+                # 6a. A: 3 pass + 2 timeout = 60%; B: 3 pass + 2 unreviewed stops = 60%, voided -> 100%.
+                runs_p0_ab = tmp_path/'runs_p0_ab'
+                ab_limit = 860001
+                for _ in range(3):
+                    put_p0(runs_p0_ab, ab_limit, lane_rec('p0_m_a', 80, True, seconds=100, limit=ab_limit))
+                for _ in range(2):
+                    put_p0(runs_p0_ab, ab_limit, lane_rec('p0_m_a', 30, False, status='已超时', seconds=200, limit=ab_limit))
+                b_folders = []
+                for i, (seat, status) in enumerate([('B', '已交卷'), ('A', '已交卷'), ('B', '已交卷'), ('B', '已停止'), ('A', '已停止')]):
+                    tl = (lane_rec('p0_m_b', 80, True, seconds=100, limit=ab_limit) if status == '已交卷'
+                          else lane_rec('p0_m_b', 20, False, status=status, seconds=30, limit=ab_limit))
+                    b_folders.append((seat, put_p0(runs_p0_ab, ab_limit, tl, seat=seat)))
+
+                with patch.object(arena, 'RUNS', runs_p0_ab):
+                    clear_caches()
+                    h_ab1 = get_history(server.address)
+                    check_rank_invariants(h_ab1)
+                    bm_ab1 = {s['model']: s for s in h_ab1['stats'] if s['model'] in ('p0_m_a', 'p0_m_b')}
+                    sa, sb = bm_ab1['p0_m_a'], bm_ab1['p0_m_b']
+                    assert (sa['rounds'], sa['valid_lanes'], sa['passes']) == (5, 3, 3)
+                    assert sa['rank_attempts'] == 5 and sa['rank_success_rate'] == 0.6 and sa['success_rate'] == 0.6
+                    assert sa['pass_rate'] == 1.0 and sa['rank_excluded'] == 0 and sa['rank_pending'] == 0
+                    assert (sb['rounds'], sb['valid_lanes'], sb['passes'], sb['pass_rate'], sb['success_rate']) == (5, 3, 3, 1.0, 0.6)
+                    assert (sb['rank_attempts'], sb['rank_excluded'], sb['rank_pending'], sb['stops_pending']) == (5, 0, 0, 2)
+                    assert sb['rank_success_rate'] == 0.6 and sb['sufficient_sample'] is True
+                    assert sa['rank'] == sb['rank'] == 1, (sa['rank'], sb['rank'])
+                    assert sa['cost_per_pass']['now']['attempts'] == 5 and sb['cost_per_pass']['now']['attempts'] == 5
+
+                    raw_results_before = {f: (f/'results.json').read_bytes() for _, f in b_folders}
+                    outcomes_before = {r['run']: (r['winner'], r['counted'], r['reason'], r['lanes']) for r in h_ab1['rounds']}
+                    for seat, f in b_folders[-2:]:
+                        (f/'ranking-review.json').write_text(
+                            json.dumps({seat: {'decision': 'void', 'reason': '用户主动取消测试'}}, ensure_ascii=False), encoding='utf-8')
+                    # Cache must invalidate on review creation without manual cache clearing.
+                    h_ab2 = get_history(server.address)
+                    check_rank_invariants(h_ab2)
+                    bm_ab2 = {s['model']: s for s in h_ab2['stats'] if s['model'] in ('p0_m_a', 'p0_m_b')}
+                    sa2, sb2 = bm_ab2['p0_m_a'], bm_ab2['p0_m_b']
+                    assert (sb2['rank_attempts'], sb2['rank_excluded'], sb2['rank_pending'], sb2['stops_pending']) == (3, 2, 0, 0)
+                    assert sb2['rank_success_rate'] == 1.0 and sb2['rank'] == 1 and sa2['rank'] == 2
+                    assert sb2['success_rate'] == 0.6 and sb2['pass_rate'] == 1.0 and sb2['passes'] == 3 and sb2['valid_lanes'] == 3
+                    assert sa2['rank_success_rate'] == 0.6 and sa2['rank_attempts'] == 5
+                    for f, raw in raw_results_before.items():
+                        assert (f/'results.json').read_bytes() == raw
+                    for r in h_ab2['rounds']:
+                        if r['run'] in outcomes_before:
+                            assert (r['winner'], r['counted'], r['reason'], r['lanes']) == outcomes_before[r['run']]
+
+                    # Modification + invalid review must invalidate cache and must not exempt the stop.
+                    f4_seat, f4 = b_folders[-2]
+                    (f4/'ranking-review.json').write_text(
+                        json.dumps({f4_seat: {'decision': 'void', 'reason': ''}}, ensure_ascii=False), encoding='utf-8')
+                    sb3 = {s['model']: s for s in get_history(server.address)['stats']}['p0_m_b']
+                    assert (sb3['rank_attempts'], sb3['rank_excluded'], sb3['stops_pending']) == (4, 1, 1)
+                    assert sb3['rank_success_rate'] == 3 / 4
+
+                    # Removal of review also invalidates cache back to unreviewed.
+                    for _, f in b_folders[-2:]:
+                        (f/'ranking-review.json').unlink()
+                    sb4 = {s['model']: s for s in get_history(server.address)['stats']}['p0_m_b']
+                    assert (sb4['rank_attempts'], sb4['rank_excluded'], sb4['stops_pending']) == (5, 0, 2)
+                    assert sb4['rank_success_rate'] == 0.6
+
+                    # No HTTP write endpoint for review files.
+                    f5_seat, f5 = b_folders[-1]
+                    code = post_status(server.address, '/ranking-review', {f5_seat: {'decision': 'void', 'reason': 'x'}})
+                    assert code == 409 and not (f5/'ranking-review.json').exists(), code
+
+                # 6b. Confirmed model failures, platform faults, pending items, review applicability and unsafe files.
+                runs_p0_mix = tmp_path/'runs_p0_mix'
+                mix_limit = 860002
+                mix_cases = [
+                    (lane_rec('p0_mix', 90, True, seconds=100, limit=mix_limit), 'A', None),
+                    (lane_rec('p0_mix', 90, True, seconds=100, limit=mix_limit), 'B', None),
+                    (lane_rec('p0_mix', 40, False, seconds=80, limit=mix_limit), 'A', None),
+                    (lane_rec('p0_mix', 30, False, status='已超时', audit_status='failed', limit=mix_limit), 'B', None),
+                    (lane_rec('p0_mix', 20, False, status='已停止', limit=mix_limit), 'A', None),
+                    (lane_rec('p0_mix', 20, False, status='已停止', limit=mix_limit), 'B', dict(decision='void', reason='用户主动取消')),
+                    (lane_rec('p0_mix', 20, False, status='后台中断', limit=mix_limit), 'A', None),
+                    (lane_rec('p0_mix', 20, False, status='启动或运行失败', preflight=dict(ok=False), limit=mix_limit), 'B', None),
+                    (lane_rec('p0_mix', 20, False, status='启动或运行失败', limit=mix_limit), 'A', None),
+                    (lane_rec('p0_mix', 20, False, status='调用异常', limit=mix_limit), 'B', None),
+                    (lane_rec('p0_mix', 20, False, status='调用异常', limit=mix_limit), 'A', dict(decision='model_failure', reason='已查明模型自身失败')),
+                    (lane_rec('p0_mix', 20, False, status='后台中断', limit=mix_limit), 'B', dict(decision='model_failure', reason='查明模型死循环')),
+                    (lane_rec('p0_mix', 20, False, status='调用异常', limit=mix_limit), 'A', dict(decision='platform_fault', reason='代理网关 502')),
+                    (lane_rec('p0_mix', 88, True, audit_status='pending', seconds=90, limit=mix_limit), 'B', None),
+                    (lane_rec('p0_mix', 55, False, audit_status='failed', seconds=70, limit=mix_limit), 'A', None),
+                    (lane_rec('p0_mix', 40, False, status='已取消', audit_status='complete', limit=mix_limit), 'B', None),
+                    (lane_rec('p0_mix', 30, False, status='已超时', limit=mix_limit), 'A', dict(decision='void', reason='不能作废超时')),
+                    (lane_rec('p0_mix', 30, False, status='已超时', limit=mix_limit), 'B', dict(decision='model_failure', reason='超时不能改判')),
+                    (lane_rec('p0_mix', 90, True, seconds=100, limit=mix_limit), 'A', dict(decision='model_failure', reason='正常交卷不可改')),
+                    (lane_rec('p0_mix', 90, True, seconds=100, limit=mix_limit), 'B', dict(decision='platform_fault', reason='正常交卷不可排除')),
+                    (lane_rec('p0_mix', 20, False, status='已停止', limit=mix_limit), 'A', dict(decision='model_failure', reason='停止只能作废')),
+                    (lane_rec('p0_mix', 20, False, status='已停止', limit=mix_limit), 'B', dict(decision='platform_fault', reason='停止不能按异常席位排除')),
+                    (lane_rec('p0_mix', 80, True, status='已交卷', audit_status='pending', limit=mix_limit), 'A', dict(decision='void', reason='未复核交卷不可作废')),
+                ]
+                for tl, seat, rev in mix_cases:
+                    put_p0(runs_p0_mix, mix_limit, tl, seat=seat, review=rev)
+
+                inv_bad = [
+                    ('raw', b'{"A": {"decision": "void", "reason": '),
+                    ('raw', b'[1, 2, 3]'),
+                    ('raw', b'"not an object"'),
+                    ('raw', b'[' * 30000 + b']' * 30000),
+                    ('entry', None),  # replaced per seat below
+                    ('entry', dict(decision='void')),
+                    ('entry', dict(decision='void', reason='')),
+                    ('entry', dict(decision='void', reason='   ')),
+                    ('entry', dict(decision='void', reason=123)),
+                    ('entry', dict(decision=['void'], reason='ok')),
+                    ('entry', dict(decision={'x': 1}, reason='ok')),
+                    ('entry', dict(decision='unknown', reason='ok')),
+                    ('dir', None),
+                    ('symlink', None),
+                ]
+                for kind, payload in inv_bad:
+                    seat = 'A' if p0_seq[0] % 2 == 0 else 'B'
+                    tl = lane_rec('p0_invalid', 20, False, status='已停止', limit=mix_limit)
+                    if kind == 'raw':
+                        raw = payload.replace(b'"A"', f'"{seat}"'.encode('utf-8'))
+                        put_p0(runs_p0_mix, mix_limit, tl, seat=seat, raw_review=raw)
+                    elif kind == 'entry' and payload is None:
+                        put_p0(runs_p0_mix, mix_limit, tl, seat=seat, raw_review=json.dumps({seat: 'void'}))
+                    elif kind == 'entry':
+                        put_p0(runs_p0_mix, mix_limit, tl, seat=seat, review=payload)
+                    elif kind == 'dir':
+                        put_p0(runs_p0_mix, mix_limit, tl, seat=seat, review_path_kind='dir')
+                    else:
+                        put_p0(runs_p0_mix, mix_limit, tl, seat=seat, review_path_kind='symlink')
+                # Non-UTF8 / NaN payloads and oversized file
+                put_p0(runs_p0_mix, mix_limit, lane_rec('p0_invalid', 20, False, status='已停止', limit=mix_limit),
+                       seat='A', raw_review=b'\xff\xfe invalid utf8')
+                put_p0(runs_p0_mix, mix_limit, lane_rec('p0_invalid', 20, False, status='已停止', limit=mix_limit),
+                       seat='A', raw_review='{"A": {"decision": "void", "reason": NaN}}')
+                put_p0(runs_p0_mix, mix_limit, lane_rec('p0_invalid', 20, False, status='已停止', limit=mix_limit),
+                       seat='A', raw_review='{"A": {"decision": "void", "reason": "' + '长' * 70000 + '"}}')
+                n_invalid_stops = len(inv_bad) + 3
+
+                # Zero-denominator model: every round excluded.
+                put_p0(runs_p0_mix, mix_limit, lane_rec('p0_zero', 20, False, status='后台中断', limit=mix_limit))
+                put_p0(runs_p0_mix, mix_limit, lane_rec('p0_zero', 20, False, status='后台中断', limit=mix_limit))
+                put_p0(runs_p0_mix, mix_limit, lane_rec('p0_zero', 20, False, status='已停止', limit=mix_limit),
+                       seat='B', review=dict(decision='void', reason='人工确认作废'))
+
+                with patch.object(arena, 'RUNS', runs_p0_mix):
+                    clear_caches()
+                    h_mix = get_history(server.address)
+                check_rank_invariants(h_mix)
+                mm = {s['model']: s for s in h_mix['stats'] if s['model'] in ('p0_mix', 'p0_invalid', 'p0_zero')}
+                sm = mm['p0_mix']
+                assert (sm['rounds'], sm['valid_lanes'], sm['passes']) == (23, 5, 4), sm
+                assert (sm['rank_attempts'], sm['rank_excluded'], sm['rank_pending']) == (13, 5, 5), sm
+                assert (sm['stops_pending'], sm['model_failures']) == (3, 2), sm
+                assert sm['rank_success_rate'] == 4 / 13 and sm['success_rate'] == 4 / 23 and sm['pass_rate'] == 4 / 5
+
+                si = mm['p0_invalid']
+                assert (si['rounds'], si['valid_lanes'], si['passes']) == (n_invalid_stops, 0, 0), si
+                assert (si['rank_attempts'], si['rank_excluded'], si['rank_pending'], si['stops_pending']) == (n_invalid_stops, 0, 0, n_invalid_stops), si
+                assert si['model_failures'] == 0 and si['rank_success_rate'] == 0.0 and si['pass_rate'] is None
+                assert si['sufficient_sample'] is False and si['rank'] is None
+
+                sz = mm['p0_zero']
+                assert (sz['rounds'], sz['rank_attempts'], sz['rank_excluded'], sz['rank_pending']) == (3, 0, 3, 0), sz
+                assert sz['rank_success_rate'] is None and sz['success_rate'] == 0.0 and sz['pass_rate'] is None
+
+                # 6c. Exact Fraction comparison and shared tie/skip logic.
                 runs_p0_ex = tmp_path/'runs_p0_exact'
                 ex_limit = 860003
 
@@ -507,9 +724,10 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 with patch.object(arena, 'RUNS', runs_p0_ex):
                     clear_caches()
                     h_ex = get_history(server.address)
+                check_rank_invariants(h_ex)
                 em = {s['model']: s for s in h_ex['stats'] if s['model'].startswith('ex_')}
                 assert em['ex_41_103']['median_score'] == 95 and em['ex_43_108']['median_score'] == 90
-                assert em['ex_41_103']['success_rate'] == 41 / 103 and em['ex_43_108']['success_rate'] == 43 / 108
+                assert em['ex_41_103']['rank_success_rate'] == 41 / 103 and em['ex_43_108']['rank_success_rate'] == 43 / 108
                 assert em['ex_41_103']['rank'] > em['ex_43_108']['rank']
                 assert em['ex_41_103']['rank'] == em['ex_43_108']['rank'] + 1
                 ex_order = [s['model'] for s in h_ex['stats'] if s['model'].startswith('ex_')]
@@ -517,8 +735,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
                 s43, s41b = em['ex_43_108'], em['ex_41_103_s90']
                 assert (s41b['median_score'], s41b['median_seconds']) == (s43['median_score'], s43['median_seconds']) == (90, 100)
-                assert round(s41b['success_rate'], 4) == round(s43['success_rate'], 4) == 0.3981
-                assert s41b['success_rate'] != s43['success_rate']
+                assert round(s41b['rank_success_rate'], 4) == round(s43['rank_success_rate'], 4) == 0.3981
+                assert s41b['rank_success_rate'] != s43['rank_success_rate']
                 assert s41b['rank'] != s43['rank'] and s41b['rank'] == s43['rank'] + 2
                 assert ex_order.index('ex_41_103') == ex_order.index('ex_43_108') + 1
                 assert ex_order.index('ex_41_103_s90') == ex_order.index('ex_43_108') + 2
@@ -526,8 +744,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                 assert (em['ex_eq_small']['median_score'], em['ex_eq_small']['median_seconds']) == (85, 120)
                 assert (em['ex_eq_large']['median_score'], em['ex_eq_large']['median_seconds']) == (85, 120)
                 assert (em['ex_same_ms_low']['median_score'], em['ex_same_ms_low']['median_seconds']) == (85, 120)
-                assert em['ex_eq_small']['success_rate'] == em['ex_eq_large']['success_rate'] == 0.6
-                assert em['ex_same_ms_low']['success_rate'] == 0.4
+                assert em['ex_eq_small']['rank_success_rate'] == em['ex_eq_large']['rank_success_rate'] == 0.6
+                assert em['ex_same_ms_low']['rank_success_rate'] == 0.4
                 assert em['ex_eq_small']['rank'] == em['ex_eq_large']['rank']
                 assert em['ex_same_ms_low']['rank'] == em['ex_eq_small']['rank'] + 2
                 assert em['ex_eq_small']['rank'] == em['ex_top']['rank'] + 1

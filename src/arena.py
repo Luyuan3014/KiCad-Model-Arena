@@ -2656,13 +2656,33 @@ def _file_sig(path):
     except OSError:
         return None
 
+REVIEW_DECISIONS=frozenset(('void','model_failure','platform_fault'))
+
+def _ranking_review(folder):
+    f=_round_file(folder,'ranking-review.json')
+    if not f:return {}
+    try:
+        with f.open('rb') as fp:raw=fp.read(65537)
+        if len(raw)>65536:return {}
+        doc=json.loads(raw.decode('utf-8'),parse_constant=_reject_json_constant)
+    except (OSError,UnicodeError,ValueError,RecursionError):return {}
+    if not isinstance(doc,dict):return {}
+    out={}
+    for side in ('A','B'):
+        item=doc.get(side)
+        if not isinstance(item,dict):continue
+        dec=item.get('decision');reason=item.get('reason')
+        if isinstance(dec,str) and dec in REVIEW_DECISIONS and isinstance(reason,str) and reason.strip():
+            out[side]=dec
+    return out
+
 def _history_signature():
     items=[str(RUNS.resolve()),str(PRICING_FILE.resolve()),_file_sig(PRICING_FILE)]
     try:files=sorted(RUNS.glob('*/results.json'),key=lambda p:p.parent.name,reverse=True)
     except OSError:files=[]
     for f in files:
         folder=f.parent
-        items.append((folder.name,_file_sig(f),_file_sig(folder/'task.json'),_file_sig(folder/'赛后评审.md'),_file_sig(folder)))
+        items.append((folder.name,_file_sig(f),_file_sig(folder/'task.json'),_file_sig(folder/'赛后评审.md'),_file_sig(folder/'ranking-review.json'),_file_sig(folder)))
     return tuple(items)
 
 def build_history():
@@ -2750,13 +2770,15 @@ def _build_history_uncached():
                            score_version=views[0]['score_version'],
                            task_title=tmeta.get('title'),task_difficulty=tmeta.get('difficulty') or '',
                            task_level=tmeta.get('level') or ''))
+        review={} if archive_round else _ranking_review(folder)
         for i,v in enumerate(views):
             if archive_round:continue
             key=(v['task_id'],v['task_version'],v['score_version'],v['limit'],v['model'],v['effort'])
             st=agg.setdefault(key,dict(model=v['model'],effort=v['effort'],task_id=v['task_id'],
                 task_version=v['task_version'],score_version=v['score_version'],limit=v['limit'],
                 task_title=tmeta.get('title'),task_difficulty=tmeta.get('difficulty') or '',task_level=tmeta.get('level') or '',
-                rounds=0,valid_lanes=0,passes=0,wins=0,losses=0,draws=0,timeouts=0,errors=0,
+                rounds=0,valid_lanes=0,passes=0,rank_attempts=0,rank_excluded=0,rank_pending=0,
+                stops_pending=0,model_failures=0,wins=0,losses=0,draws=0,timeouts=0,errors=0,
                 attr=dict(passed=0,hard_gate_failed=0,timeouts=0,stopped=0,errors=0,audit_incomplete=0,other=0),
                 pass_scores=[],pass_seconds=[],
                 in_sum=0,cached_sum=0,out_sum=0,metered=0,
@@ -2776,6 +2798,16 @@ def _build_history_uncached():
                         st['pass_scores'].append(v['score'])
                     sec=_valid_seconds(v.get('seconds'))
                     if sec is not None:st['pass_seconds'].append(sec)
+            dec=review.get('AB'[i])
+            if v['status']=='已停止':
+                if dec=='void':st['rank_excluded']+=1
+                else:st['rank_attempts']+=1;st['stops_pending']+=1
+            elif v['status'] in EXCEPTION_STATUS:
+                if dec=='model_failure':st['rank_attempts']+=1;st['model_failures']+=1
+                elif dec=='platform_fault' or v['status'] in ('后台中断','启动或运行失败'):st['rank_excluded']+=1
+                else:st['rank_pending']+=1
+            elif v['status']=='已超时' or verified_sub:st['rank_attempts']+=1
+            else:st['rank_pending']+=1
             if verified_sub and v['passed'] is True:st['attr']['passed']+=1
             elif verified_sub:st['attr']['hard_gate_failed']+=1
             elif v['status']=='已超时':st['attr']['timeouts']+=1
@@ -2847,6 +2879,8 @@ def _build_history_uncached():
             task_id=st['task_id'],task_version=st['task_version'],score_version=st['score_version'],limit=st['limit'],
             task_title=st['task_title'],task_difficulty=st['task_difficulty'],task_level=st['task_level'],
             rounds=st['rounds'],valid_lanes=vl,sufficient_sample=vl>=3,passes=st['passes'],wins=st['wins'],losses=st['losses'],draws=st['draws'],games=games,
+            rank_attempts=st['rank_attempts'],rank_success_rate=st['passes']/st['rank_attempts'] if st['rank_attempts'] else None,
+            rank_excluded=st['rank_excluded'],rank_pending=st['rank_pending'],stops_pending=st['stops_pending'],model_failures=st['model_failures'],
             timeouts=st['timeouts'],timeout_rate=round(st['timeouts']/st['rounds'],4) if st['rounds'] else None,
             errors=st['errors'],error_rate=round(st['errors']/st['rounds'],4) if st['rounds'] else None,
             win_rate=round(st['wins']/games,4) if games else None,pass_rate=st['passes']/vl if vl else None,
@@ -2868,7 +2902,7 @@ def _build_history_uncached():
             tool_failures=st['tool_fail_sum'] if st['evid_n'] else None,
             truncated_evidence=st['trunc_sum'] if st['evid_n'] else None))
     def rank_crit(s):
-        ra=s['rounds']
+        ra=s['rank_attempts']
         return (Fraction(s['passes'],ra) if ra else Fraction(-1,1),
                 s['median_score'] if s['median_score'] is not None else -1,
                 -s['median_seconds'] if s['median_seconds'] is not None else -float('inf'))
