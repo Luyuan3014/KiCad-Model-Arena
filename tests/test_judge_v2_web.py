@@ -194,8 +194,16 @@ try:
 
                 # Leaderboard excludes legacy; history shows archive rows.
                 page.goto(base_url + '/leaderboard', wait_until='domcontentloaded')
-                expect(page.locator('#statsTable tbody tr')).to_have_count(4)
-                sv_vals = page.locator('#statsTable tbody tr').evaluate_all("trs => trs.map(t => t.getAttribute('data-score-version'))")
+                expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                group_opts = page.locator('#boardGroupSelect option').evaluate_all('opts => opts.map(o => o.value)')
+                assert group_opts
+                sv_vals = []
+                for gk in group_opts:
+                    page.locator('#boardGroupSelect').select_option(gk)
+                    cur_sv = page.locator('#statsTable tbody tr[data-group-key], #observeTable tbody tr[data-group-key]').evaluate_all(
+                        "trs => trs.filter(t => t.getClientRects().length > 0).map(t => t.getAttribute('data-score-version'))")
+                    assert cur_sv and all(v == '3' for v in cur_sv), (gk, cur_sv)
+                    sv_vals.extend(cur_sv)
                 assert sv_vals == ['3', '3', '3', '3'], sv_vals
                 page.goto(base_url + '/history-records', wait_until='domcontentloaded')
                 expect(page.locator('#historyTable tbody tr')).to_have_count(4)

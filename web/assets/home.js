@@ -143,9 +143,9 @@
   }).join('');
  }
 
- function scopeKey(s){return [s.task_id??'',s.task_version??'',s.score_version??'',s.limit??''].join('|');}
+ function scopeKey(s){return JSON.stringify([s.task_id??null,s.task_version??null,s.score_version??null,s.limit??null]);}
  function scopeLabel(s){
-  return (s.task_title||s.task_id||'未知赛题')+' v'+(s.task_version??'—')+' · 评分 v'+(s.score_version??'—')+' · 限时 '+minsec(s.limit);
+  return (s.task_title||s.task_id||'未知赛题')+' · 题目 v'+(s.task_version??'—')+' · 评分 v'+(s.score_version??'—')+' · 限时 '+(s.limit===null||s.limit===undefined?'—':minsec(s.limit));
  }
  function groupedBoards(stats){
   const map=new Map();
@@ -172,17 +172,29 @@
    sel.innerHTML=groups.map(g=>'<option value="'+esc(g.key)+'">'+esc(scopeLabel(g.meta))+'</option>').join('');
    sel.value=active.key;
   }else{$('#homeBoardPicker').hidden=true;sel.hidden=true;}
-  scope.textContent='当前范围：'+scopeLabel(active.meta)+'。先看硬门槛通过率，再看通过作品的中位分与用时。';
-  list.innerHTML=active.items.slice(0,5).map((s,i)=>{
+  scope.textContent='当前范围：'+scopeLabel(active.meta)+'。按实际成功率（通过/测试次数）排名，仅展示达到门槛的正式 Top 5。';
+  const hasRank=s=>s.rank!==null&&s.rank!==undefined;
+  const isRanked=s=>hasRank(s)?s.sufficient_sample!==false:s.sufficient_sample===true;
+  const ranked=active.items.filter(isRanked),unranked=active.items.filter(s=>!isRanked(s));
+  if(!ranked.length){
+   list.innerHTML='<div class="home-empty"><strong>该分组暂无达到排名门槛（有效交卷 ≥ 3）的模型</strong><small class="muted" style="display:block;margin-top:4px">有 '+unranked.length+' 个模型样本不足（在观察区），可在排行榜页查看。</small></div>';
+   return;
+  }
+  const crit=s=>[s.success_rate??s.pass_rate??-1,s.median_score??-1,s.median_seconds??Infinity];
+  const byMetric=[...ranked].sort((a,b)=>{const x=crit(a),y=crit(b);return (y[0]-x[0])||(y[1]-x[1])||(x[2]-y[2]);});
+  const fallbackRank=new Map();let prevKey='',lastFb=0;
+  byMetric.forEach((s,i)=>{const k=crit(s).map(v=>Number.isFinite(v)?v:'inf').join('|');if(i===0||k!==prevKey){lastFb=i+1;prevKey=k;}fallbackRank.set(s,lastFb);});
+  list.innerHTML=ranked.slice(0,5).map(s=>{
    const name=s.name||homeState?.models?.[s.model]?.name||s.model||'未知模型';
    const games=s.games??((s.wins||0)+(s.losses||0)+(s.draws||0));
-   return '<div class="home-board-row'+(i===0?' is-top':'')+'" role="listitem" data-group-key="'+esc(active.key)+'" data-model="'+esc(s.model)+'" data-task-id="'+esc(s.task_id??'')+'" data-task-version="'+esc(s.task_version??'')+'" data-score-version="'+esc(s.score_version??'')+'" data-limit="'+esc(s.limit??'')+'">'
-    +'<span class="board-rank">'+(i+1)+'</span>'
+   const rk=hasRank(s)?s.rank:fallbackRank.get(s),sr=(s.success_rate===null||s.success_rate===undefined)?s.pass_rate:s.success_rate;
+   return '<div class="home-board-row'+(rk===1?' is-top':'')+'" role="listitem" data-rank="'+esc(rk)+'" data-group-key="'+esc(active.key)+'" data-model="'+esc(s.model)+'" data-task-id="'+esc(s.task_id??'')+'" data-task-version="'+esc(s.task_version??'')+'" data-score-version="'+esc(s.score_version??'')+'" data-limit="'+esc(s.limit??'')+'">'
+    +'<span class="board-rank">'+esc(rk)+'</span>'
     +'<div class="board-model"><b title="'+esc(name)+'">'+esc(name)+'</b><small>'+esc(s.effort||'—')+' · '+esc(s.model||'')+'</small></div>'
-    +'<div class="board-rate"><b>'+pct(s.pass_rate)+'</b><small>'+esc(s.passes??'—')+' / '+esc(s.valid_lanes??'—')+' 通过</small></div>'
+    +'<div class="board-rate"><b>'+pct(sr)+'</b><small>合格 '+esc(s.passes??0)+' / 测试 '+esc(s.rounds??0)+'</small></div>'
     +'<div class="board-med"><b>'+(s.median_score===null||s.median_score===undefined?'—':esc(s.median_score))+'</b><small>通过中位分</small></div>'
     +'<div class="board-record"><b>'+esc(s.wins??0)+'-'+esc(s.losses??0)+'-'+esc(s.draws??0)+'</b><small>'+esc(s.rounds??games)+' 场</small></div></div>';
-  }).join('');
+  }).join('')+(unranked.length?'<div class="home-board-more-note muted" style="padding:8px 2px 2px;font-size:11px;text-align:center">另有 '+unranked.length+' 组样本不足，未列入正式 Top 5</div>':'');
  }
 
  function sortedByLevel(items){

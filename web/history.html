@@ -12,18 +12,19 @@
 <div class="platform-main">
 <main id="mainContent" class="history-main" tabindex="-1" aria-busy="true">
   <div class="history-hero">
-    <div><small class="eyebrow" id="historyPageEyebrow">LEADERBOARD</small><h1 id="historyPageTitle">排行榜</h1><p id="historyPageSubtitle">单题实力榜按同口径聚合模型的通过率与中位表现，单次成绩榜在同题版本、评分版本与时限内对单次已交卷工程排名。</p></div>
+    <div><small class="eyebrow" id="historyPageEyebrow">LEADERBOARD</small><h1 id="historyPageTitle">排行榜</h1><p id="historyPageSubtitle">单题实力榜按同口径聚合模型的实际成功率（通过/测试次数）与中位表现，单次成绩榜在同题版本、评分版本与时限内对单次已交卷工程排名。</p></div>
     <div class="history-actions"><nav class="view-switch" aria-label="战绩视图切换"><a id="viewLeaderboardLink" class="tool-link" href="/leaderboard">排行榜</a><a id="viewRecordsLink" class="tool-link" href="/history-records">历史战绩</a></nav><a class="tool-link" href="/arena">进入竞技场</a><a class="tool-link" href="/arena?new=1">创建比赛</a><button id="priceOpenBtn" class="price-open" type="button">单价设置</button><button id="histRefresh" type="button">刷新战绩</button></div>
   </div>
   <div id="historyError" class="history-error" role="alert" hidden></div>
   <section class="panel history-controls" aria-label="战绩筛选与汇总">
-    <details class="rules"><summary>胜负判定与统计口径说明</summary><p class="hist-note">胜负统一由后端判定（outcome_version=2）：双方正常交卷且复核完整后，依次排除未交卷、复核不完整/版本不一致、同模型同档位镜像；双方均未通过只显示分项领先者，不计胜负；仅一方通过则通过方胜，双方均通过再比总分（同分平局）。胜率分母为正常交卷且复核完整的正-负-平之和。成本按当前单价实时折算，非代理账单。</p><p class="hist-note"><b>单次成绩榜</b>：只收录 score_version=3（评分 v3）、非历史档案、正常交卷且复核完整分数有效的工程；在同一赛题内按题目版本、评分版本与时限分组，组内按「硬门槛通过优先 → 得分降序 → 用时升序（无效用时最后）」排名，不跨题、不跨组混排名次。</p><p class="hist-note"><b>单题实力榜</b>：按赛题、题目版本、评分版本、时限、模型与思考档位聚合；通过率分母为正常交卷且复核完整的有效席位数（含双失败与镜像）。有效交卷 ≥ 3 次为样本充足（不足 3 次标注「样本不足」），样本充足组优先排名，再依次比较通过率、通过作品中位分、用时中位数（更短优先）。</p></details>
+    <details class="rules"><summary>胜负判定与统计口径说明</summary><p class="hist-note">胜负统一由后端判定（outcome_version=2）：双方正常交卷且复核完整后，依次排除未交卷、复核不完整/版本不一致、同模型同档位镜像；双方均未通过只显示分项领先者，不计胜负；仅一方通过则通过方胜，双方均通过再比总分（同分平局）。胜率分母为正常交卷且复核完整的正-负-平之和。成本按当前单价实时折算，非代理账单。</p><p class="hist-note"><b>共用同口径分组与名次</b>：单题实力榜与单次成绩榜共用同一个「同口径分组」下拉框（赛题 + 题目版本 + 评分版本 + 时限），两个 Tab 一次只展示所选分组且切换 Tab 保持分组不变。名次在后端按未筛选的完整分组预先算好，关键词筛选只减少显示行、不改变原始名次；排名指标相同的行并列同名次，后续名次按位次跳号（如 1、1、3）。</p><p class="hist-note"><b>单次成绩榜</b>：只收录 score_version=3（评分 v3）、非历史档案、正常交卷且复核完整分数有效的工程；组内按「硬门槛通过优先 → 得分降序 → 用时升序（无效用时最后）」排名，以上指标完全相同才并列，轮次与席位仅决定并列行的显示先后。</p><p class="hist-note"><b>单题实力榜</b>：在所选同口径分组内按模型与思考档位聚合，分为「正式排名」（有效交卷 ≥ 3 次、样本充足）与「观察区」（样本不足，名次显示 –，不参与正式排名）两个分区。主表精简为名次、模型/档位、成功率、中位分、最佳分、用时、均次成本、详情 8 列，点击「详情」展开赛题口径、交卷通过率、胜负、异常归因、每个合格工程成本、Token 与工具证据。<b>实际成功率</b>（success_rate）= 通过次数 passes / 测试次数 rounds（测试次数为该模型在此同口径分组的全部非归档出场席位数，超时、异常、未交卷都会拉低实际成功率），是正式排名的第一排序依据；<b>交卷通过率</b>（pass_rate）= passes / valid_lanes（分母仅为正常交卷且复核完整的有效席位数，故超时 9 次只交卷 1 次且通过的模型 pass_rate=100%，但 success_rate 仅 10%），保留作参考并放在详情中。正式排名依次按实际成功率降序、通过作品得分中位数降序、通过作品用时中位数升序（None 最后）排列，这三项主指标完全相同才并列同名次、后续跳号（如 1、1、3）；有效交卷不足 3 次的观察区行 rank=null，关键词筛选不改变原始名次。<b>异常归因</b>（attribution）将每个非归档测试席位按优先级互斥且穷尽地归入七桶：硬门槛通过（passed）、未过硬门槛（hard_gate_failed，正常交卷且复核完整但未通过）、超时（timeouts）、主动停止（stopped）、调用/运行异常（errors，含调用异常/后台中断/启动或运行失败）、复核不完整（audit_incomplete）、其他（other），七项之和严格等于测试次数 rounds。</p><p class="hist-note"><b>筛选与汇总口径</b>：榜单表与上方榜单核心汇总（参赛模型、测试次数、合格工程、成功率）均按当前 Tab、当前选中同口径分组及当前赛题/难度/关键词筛选后的可见行直接统计。Token 与成本汇总按当前筛选匹配的<b>非归档席位</b>逐个累加：关键词只在该席位自身文本（轮次编号、赛题、模型与名称、思考档位、状态，不含对手信息与整轮备注）中匹配，因此关键词只命中一侧时只计该侧 Token 与成本，不含历史档案席位与未命中对手席位。首页 Top 5 与排行榜单题实力榜使用同一排名规则：同口径分组内按实际成功率（通过次数/测试次数）排名，有效交卷 ≥ 3 次进入正式排名，主指标相同并列同名次并跳号，首页 Top 5 只展示正式排名行、不含观察区模型。</p></details>
     <div class="hist-filters" role="group" aria-label="战绩筛选">
       <label>查询 <input id="histSearch" type="search" placeholder="轮次、赛题、模型或状态" aria-label="搜索历史战绩" autocomplete="off"></label>
       <label>赛题 <select id="histTaskFilter" aria-label="按题筛选"></select></label>
       <label>难度 <select id="histDiffFilter" aria-label="按难度筛选"></select></label>
       <button id="histResetFilter" class="mini" type="button">重置筛选</button>
     </div>
+    <p class="totals-caption muted" id="totalsCaption">Token 与成本汇总不含历史档案：按当前筛选匹配的非归档席位逐个累加（只计命中席位，不含未命中对手席位），与下方榜单成功率汇总口径不同</p>
     <div class="totals" id="histTotals"></div>
   </section>
 
@@ -34,14 +35,22 @@
   </section>
 
   <section class="panel" id="leaderboardPanel" aria-labelledby="leaderboardHeading">
-    <div class="panel-head"><div><h2 id="leaderboardHeading">单题实力榜</h2><span class="board-head-note" id="boardHeadNote">同题版本与评分版本分榜；赛题与难度筛选会同步过滤当前榜单。</span></div>
+    <div class="panel-head"><div><h2 id="leaderboardHeading">单题实力榜</h2><span class="board-head-note" id="boardHeadNote">双榜共用同口径分组；名次在完整分组内预先算好，关键词筛选不改变原始名次。</span></div>
       <div class="view-switch board-tabs" role="group" aria-label="排行榜榜单切换"><button id="boardTabStats" type="button" data-board="stats" aria-pressed="true">单题实力榜</button><button id="boardTabAttempts" type="button" data-board="attempts" aria-pressed="false">单次成绩榜</button></div>
     </div>
+    <div class="attempts-bar board-group-bar" id="boardGroupPicker"><label for="boardGroupSelect">同口径分组</label><select id="boardGroupSelect" aria-label="同口径分组"></select></div>
+    <div class="totals board-summary" id="boardSummary" aria-label="当前榜单核心汇总"></div>
     <div id="statsBoardPanel">
-      <div class="table-wrap history-table-wrap"><table class="data" id="statsTable"></table></div>
+      <div id="officialBoard">
+        <div class="table-wrap history-table-wrap"><table class="data" id="statsTable"></table></div>
+      </div>
+      <div id="observeBoard" hidden>
+        <h3 class="sub-h2" id="observeHeading">观察区 · 尚未达到排名门槛</h3>
+        <p class="hist-note observe-note">样本不足，仅展示参考指标，不参与正式排名（有效交卷 ≥ 3 次进入正式排名；本区名次列统一显示 –，样本进度见成功率列与展开详情）。</p>
+        <div class="table-wrap history-table-wrap"><table class="data" id="observeTable"></table></div>
+      </div>
     </div>
     <div id="attemptsPanel" hidden>
-      <div class="attempts-bar"><label for="attemptGroupSelect">同口径分组</label><select id="attemptGroupSelect" aria-label="同口径分组"></select></div>
       <div class="table-wrap history-table-wrap"><table class="data" id="attemptsTable"></table></div>
     </div>
   </section>

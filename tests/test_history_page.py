@@ -37,11 +37,92 @@ def fmt_tok(n):
     return ('%.2fM' % (n/1e6)) if n >= 1e6 else (('%.1fk' % (n/1e3)) if n >= 1e4 else f'{n:,}')
 
 
+def matched_non_archive_lanes(rounds):
+    return [l for r in rounds if not r.get('archive_only') for l in r['lanes'] if not l.get('archive_only')]
+
+
+def lane_totals_values(lanes):
+    ins = sum(l['tokens']['input'] for l in lanes if l.get('tokens'))
+    cached = sum(l['tokens']['cached'] for l in lanes if l.get('tokens'))
+    out = sum(l['tokens']['output'] for l in lanes if l.get('tokens'))
+    cost = sum(l['cost'] for l in lanes if l.get('cost') is not None)
+    return ins, cached, out, round(cost, 4), len(lanes)
+
+
 def expected_totals_text(rounds):
-    ins = sum(l['tokens']['input'] for r in rounds for l in r['lanes'] if l.get('tokens'))
-    cached = sum(l['tokens']['cached'] for r in rounds for l in r['lanes'] if l.get('tokens'))
-    cost = sum(l['cost'] for r in rounds for l in r['lanes'] if l.get('cost') is not None)
-    return ins, cached, round(cost, 4)
+    ins, cached, _, cost, _ = lane_totals_values(matched_non_archive_lanes(rounds))
+    return ins, cached, cost
+
+
+def minsec_text(s):
+    s = max(0, int(s))
+    return f'{s // 60:02d}:{s % 60:02d}'
+
+
+GROUP_FIELDS = ('task_id', 'task_version', 'score_version', 'limit')
+
+
+def group_key_json(item):
+    return json.dumps([item.get(k) for k in GROUP_FIELDS], ensure_ascii=False, separators=(',', ':'))
+
+
+def stats_in_group(hist, key):
+    return [s for s in hist['stats'] if group_key_json(s) == key]
+
+
+def check_stats_headers(table_loc):
+    headers = [t.strip() for t in table_loc.locator('thead th').all_text_contents()]
+    assert len(headers) == 8, headers
+    assert headers[0] == '名次' and headers[-1] == '详情', headers
+    for tok in ('成功率', '中位分', '最佳分', '用时', '成本'):
+        assert any(tok in h for h in headers), (tok, headers)
+    for bad in ('工具失败', '截断证据', '胜-负-平'):
+        assert not any(bad in h for h in headers), (bad, headers)
+
+
+def js_pct(x):
+    return '—' if x is None else f'{x * 100:.1f}%'
+
+
+def js_num(v):
+    if v is None:
+        return '—'
+    f = float(v)
+    return str(int(f)) if f.is_integer() else str(v)
+
+
+def assert_board_summary(page, rows, is_stats):
+    models = len({r['model'] for r in rows})
+    tests = sum(int(s['rounds']) for s in rows) if is_stats else len(rows)
+    passes = sum(int(s['passes']) for s in rows) if is_stats else sum(1 for a in rows if a.get('passed') is True)
+    rate = js_pct(passes / tests) if tests else '—'
+    for key, expected in (('models', str(models)), ('tests', str(tests)), ('passes', str(passes)), ('rate', rate)):
+        loc = page.locator(f'#boardSummary [data-summary="{key}"]')
+        assert loc.count() == 1, (key, loc.count())
+        got = loc.locator('strong').text_content().strip()
+        assert got == expected, (key, got, expected)
+    rate_small = page.locator('#boardSummary [data-summary="rate"] small').text_content()
+    assert f'{passes} / {tests}' in rate_small and '合格/测试' in rate_small, rate_small
+
+
+def assert_stats_in_group(page, hist):
+    key = page.locator('#boardGroupSelect').input_value()
+    assert key
+    both_sel = '#statsTable tbody tr[data-group-key], #observeTable tbody tr[data-group-key]'
+    dom_keys = page.locator(both_sel).evaluate_all('rows=>rows.map(r=>r.dataset.groupKey)')
+    assert all(k == key for k in dom_keys), (key, dom_keys)
+    expected = stats_in_group(hist, key)
+    assert len(dom_keys) == len(expected), (len(dom_keys), len(expected))
+    is_off = lambda s: s['rank'] is not None and s['sufficient_sample'] is not False
+    expected_off, expected_obs = [s for s in expected if is_off(s)], [s for s in expected if not is_off(s)]
+    off_rows = page.locator('#statsTable tbody tr[data-group-key]')
+    obs_rows = page.locator('#observeTable tbody tr[data-group-key]')
+    assert off_rows.evaluate_all('rows=>rows.map(r=>r.dataset.model)') == [s['model'] for s in expected_off]
+    assert obs_rows.evaluate_all('rows=>rows.map(r=>r.dataset.model)') == [s['model'] for s in expected_obs]
+    assert [t.strip() for t in off_rows.locator('td:first-child').all_text_contents()] == [str(s['rank']) for s in expected_off]
+    assert all(t.strip() == '–' for t in obs_rows.locator('td:first-child').all_text_contents())
+    assert page.locator('#observeBoard').evaluate('el=>el.hidden') == (len(expected_obs) == 0)
+    return key
 
 
 def http_request(server_address, path):
@@ -135,7 +216,14 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
                     hist = api_json('/history')
                     ins, cached, cost = expected_totals_text(hist['rounds'])
-                    assert page.locator('#statsTable tbody tr').count() == len(hist['stats'])
+                    assert page.locator('#attemptGroupSelect').count() == 0
+                    assert page.locator('#boardGroupPicker').is_visible()
+                    assert page.locator('#boardGroupSelect').is_enabled()
+                    check_stats_headers(page.locator('#statsTable'))
+                    check_stats_headers(page.locator('#observeTable'))
+                    expect(page.locator('#boardSummary')).to_be_visible()
+                    first_key = assert_stats_in_group(page, hist)
+                    assert len(stats_in_group(hist, first_key)) < len(hist['stats'])
                     tot_txt = page.locator('#histTotals').text_content()
                     assert fmt_tok(ins) in tot_txt and fmt_tok(cached) in tot_txt and f'¥{cost:.4f}' in tot_txt, tot_txt
                     assert page.locator('#histTaskFilter option').count() == len(tasks.REGISTRY) + 1
@@ -145,7 +233,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.reload(wait_until='domcontentloaded')
                     expect(page).to_have_url(base_url+'/leaderboard')
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
-                    expect(page.locator('#statsTable tbody tr')).to_have_count(len(hist['stats']))
+                    assert_stats_in_group(page, hist)
                     expect(page.locator('.platform-nav a[data-nav="leaderboard"]')).to_have_attribute('aria-current', 'page')
 
                     # Separate history-records entry: refreshable and every round links to replay.
@@ -158,6 +246,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#boardTabStats')).to_be_hidden()
                     expect(page.locator('#boardTabAttempts')).to_be_hidden()
                     expect(page.locator('#attemptsPanel')).to_be_hidden()
+                    expect(page.locator('#boardGroupPicker')).to_be_hidden()
                     expect(page.locator('#historyTable tbody tr')).to_have_count(6)
                     assert page.locator('#historyTable').text_content().find('人工') >= 0
                     page.reload(wait_until='domcontentloaded')
@@ -179,7 +268,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.locator('#roundLeaderboard').click()
                     expect(page).to_have_url(base_url+'/leaderboard')
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
-                    expect(page.locator('#statsTable tbody tr')).to_have_count(len(hist['stats']))
+                    assert_stats_in_group(page, hist)
                     page.goto(base_url+'/history-records', wait_until='domcontentloaded')
                     expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
 
@@ -187,7 +276,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     page.locator('#histTaskFilter').select_option('timer-led')
                     sub = [r for r in hist['rounds'] if r['task_id'] == 'timer-led']
                     assert page.locator('#historyTable tbody tr').count() == len(sub)
-                    assert page.locator('#statsTable tbody tr').count() == sum(1 for s in hist['stats'] if s['task_id'] == 'timer-led')
+                    t_key = assert_stats_in_group(page, hist)
+                    assert json.loads(t_key)[0] == 'timer-led'
                     ins_s, cached_s, cost_s = expected_totals_text(sub)
                     tot_txt = page.locator('#histTotals').text_content()
                     assert fmt_tok(ins_s) in tot_txt and fmt_tok(cached_s) in tot_txt and f'¥{cost_s:.4f}' in tot_txt, tot_txt
@@ -203,22 +293,32 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
                     # No filter matches is not mistaken for global empty history.
                     page.locator('#histTaskFilter').select_option('timer-led')
+                    expect(page.locator('#boardGroupSelect')).to_be_disabled()
+                    assert page.locator('#boardGroupSelect').text_content().strip() == '无匹配的同口径分组'
                     assert '当前筛选条件下暂无榜单记录。' in page.locator('#statsTable').text_content()
                     assert '当前筛选条件下暂无历史轮次。' in page.locator('#historyTable').text_content()
                     expect(page.locator('#emptyHistory')).to_be_hidden()
                     assert '筛选后显示 0 / 6 轮' in page.locator('#histFoot').text_content()
                     page.locator('#histResetFilter').click()
                     expect(page.locator('#historyTable tbody tr')).to_have_count(6)
+                    expect(page.locator('#boardGroupSelect')).to_be_enabled()
                     expect(page.locator('#histModeFilter')).to_have_count(0)
                     assert 'boards' not in hist and 'modes' not in hist and all('mode' not in s for s in hist['stats'])
 
                     # Keyword query narrows rounds, leaderboard and totals, with a clean reset.
                     page.locator('#histSearch').fill('单灯')
                     expect(page.locator('#historyTable tbody tr')).to_have_count(2)
-                    assert page.locator('#statsTable tbody tr').count() == sum(1 for s in hist['stats'] if '单灯' in s['task_title'])
+                    kw_key = page.locator('#boardGroupSelect').input_value()
+                    kw_expected = [s for s in stats_in_group(hist, kw_key) if '单灯' in (s['task_title'] or '')]
+                    kw_rows = page.locator('#statsTable tbody tr[data-group-key], #observeTable tbody tr[data-group-key]')
+                    assert kw_expected and kw_rows.count() == len(kw_expected)
+                    assert kw_rows.evaluate_all('(rows,k)=>rows.every(r=>r.dataset.groupKey===k)', kw_key)
+                    assert sorted(int(x) for x in page.locator('#statsTable tbody tr[data-group-key] td:first-child').all_text_contents()) == sorted(
+                        s['rank'] for s in kw_expected if s['rank'] is not None and s['sufficient_sample'] is not False)
                     assert '筛选后显示 2 / 6 轮' in page.locator('#histFoot').text_content()
                     page.locator('#histSearch').fill('不存在的关键词')
                     expect(page.locator('#historyTable tbody tr')).to_have_count(1)
+                    expect(page.locator('#boardGroupSelect')).to_be_disabled()
                     assert '当前筛选条件下暂无历史轮次。' in page.locator('#historyTable').text_content()
                     assert '当前筛选条件下暂无榜单记录。' in page.locator('#statsTable').text_content()
                     page.locator('#histResetFilter').click()
@@ -342,6 +442,9 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                         ('led-chaser', 3622, 'g2_model_a', 91, True, 120, 'g2_model_b', 85, False, 130),
                         ('led-chaser', 3622, 'g2_model_c', 77, True, 140, mA, 66, False, 150),
                         ('timer-led', 1500, 'g3_model_a', 86, True, 100, mA, 72, True, 140),
+                        ('led-chaser', 3611, 'm_tie_run1', 92, True, 80, 'm_tie_opp1', 40, False, 200),
+                        ('led-chaser', 3611, 'm_tie_run2', 92, True, 80, 'm_tie_opp2', 41, False, 201),
+                        ('led-chaser', 3611, 'm_tie_next', 92, True, 90, 'm_tie_opp3', 42, False, 202),
                     ]
                     lb_rids = []
                     for idx, (tid, lim, ma, sa, pa, tsa, mb, sb, pb, tsb) in enumerate(lb_specs, start=1):
@@ -367,7 +470,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                             lp.goto(base_url+'/leaderboard', wait_until='domcontentloaded')
                             expect(lp.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
 
-                            # 1. Default board is 单题实力榜; insufficient-sample badge and backend order preserved.
+                            # 1. Default board is 单题实力榜 scoped to the shared group; insufficient-sample badge and rank contract.
                             expect(lp.locator('#boardTabStats')).to_have_attribute('aria-pressed', 'true')
                             expect(lp.locator('#boardTabAttempts')).to_have_attribute('aria-pressed', 'false')
                             expect(lp.locator('#statsBoardPanel')).to_be_visible()
@@ -377,26 +480,89 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                             sub_txt = lp.locator('#historyPageSubtitle').text_content()
                             assert '单题实力榜' in sub_txt and '单次成绩榜' in sub_txt, sub_txt
                             assert '样本充足' in lp.locator('#boardHeadNote').text_content()
-                            stats_dom_models = lp.locator('#statsTable tbody tr td:nth-child(2) code').all_text_contents()
-                            assert stats_dom_models == [s['model'] for s in hist_lb['stats']], (stats_dom_models[:5], len(stats_dom_models))
-                            r_suff = lp.locator('#statsTable tbody tr', has_text='m_suff_low')
-                            r_insuff = lp.locator('#statsTable tbody tr', has_text='m_insuff_high')
+                            assert lp.locator('#attemptGroupSelect').count() == 0
+                            assert lp.locator('#boardGroupPicker').is_visible()
+                            check_stats_headers(lp.locator('#statsTable'))
+                            check_stats_headers(lp.locator('#observeTable'))
+                            assert '每个合格工程成本' not in lp.locator('#statsTable thead').text_content()
+                            g1_key = gkey_js(('led-chaser', 1, 3, 3611))
+                            assert lp.locator('#boardGroupSelect').input_value() == g1_key
+                            g1_stats = [s for s in hist_lb['stats'] if gkey_py(s) == ('led-chaser', 1, 3, 3611)]
+                            is_off = lambda st: st['rank'] is not None and st['sufficient_sample'] is not False
+                            g1_off, g1_obs = [s for s in g1_stats if is_off(s)], [s for s in g1_stats if not is_off(s)]
+                            stats_dom_models = lp.locator('#statsTable tbody tr[data-group-key]').evaluate_all('rows=>rows.map(r=>r.dataset.model)')
+                            assert stats_dom_models == [s['model'] for s in g1_off], (stats_dom_models, len(g1_off))
+                            obs_dom_models = lp.locator('#observeTable tbody tr[data-group-key]').evaluate_all('rows=>rows.map(r=>r.dataset.model)')
+                            assert obs_dom_models == [s['model'] for s in g1_obs], (obs_dom_models, len(g1_obs))
+                            assert len(stats_dom_models) + len(obs_dom_models) < len(hist_lb['stats'])
+                            dom_gkeys = lp.locator('#statsTable tbody tr[data-group-key], #observeTable tbody tr[data-group-key]').evaluate_all('rows=>rows.map(r=>r.dataset.groupKey)')
+                            assert dom_gkeys and all(k == g1_key for k in dom_gkeys)
+                            r_suff = lp.locator('#statsTable tbody tr[data-group-key]', has_text='m_suff_low')
+                            r_insuff = lp.locator('#observeTable tbody tr[data-group-key]', has_text='m_insuff_high')
                             expect(r_suff).to_have_count(1)
                             expect(r_insuff).to_have_count(1)
-                            expect(r_suff).to_contain_text('3 次')
-                            assert '样本不足' not in r_suff.text_content()
-                            expect(r_insuff).to_contain_text('2 次')
-                            expect(r_insuff.locator('.pill.warn')).to_contain_text('样本不足')
-                            idx_pair = lp.locator('#statsTable tbody tr').evaluate_all(
-                                'rows=>[rows.findIndex(r=>r.textContent.includes("m_suff_low")),rows.findIndex(r=>r.textContent.includes("m_insuff_high"))]')
-                            assert 0 <= idx_pair[0] < idx_pair[1], idx_pair
+                            expect(lp.locator('#statsTable tbody tr', has_text='m_insuff_high')).to_have_count(0)
+                            expect(lp.locator('#observeTable tbody tr', has_text='m_suff_low')).to_have_count(0)
                             st_suff = next(s for s in hist_lb['stats'] if s['model'] == 'm_suff_low' and s['limit'] == 3611)
                             st_insuff = next(s for s in hist_lb['stats'] if s['model'] == 'm_insuff_high' and s['limit'] == 3611)
                             assert st_suff['valid_lanes'] >= 3 and st_suff['sufficient_sample'] is True and st_suff['pass_rate'] < 1.0
+                            assert st_suff['rank'] == 1 and st_insuff['rank'] is None
                             assert st_insuff['valid_lanes'] < 3 and st_insuff['sufficient_sample'] is False and st_insuff['pass_rate'] == 1.0
+
+                            assert r_suff.locator('td').count() == 8 and r_insuff.locator('td').count() == 8
+                            assert r_insuff.locator('td').first.text_content().strip() == '–'
+                            assert r_insuff.locator('td').first.locator('span.muted').count() == 1
+                            assert r_suff.locator('td').first.locator('b.mono').text_content() == '1'
+                            expect(r_suff.locator('td').nth(2)).to_contain_text(js_pct(st_suff['success_rate']))
+                            expect(r_suff.locator('td').nth(2)).to_contain_text(f"合格 {st_suff['passes']} / 测试 {st_suff['rounds']}")
+                            expect(r_insuff.locator('td').nth(2)).to_contain_text('100.0%')
+                            assert '观察区' in lp.locator('#observeHeading').text_content()
+                            expect(lp.locator('#observeBoard')).to_contain_text('样本不足，仅展示参考指标，不参与正式排名')
+                            y_off = lp.locator('#officialBoard').bounding_box()['y']
+                            y_obs = lp.locator('#observeBoard').bounding_box()['y']
+                            assert y_off < y_obs, (y_off, y_obs)
+                            assert_stats_in_group(lp, hist_lb)
+
+                            obs_btn = r_insuff.locator('button[data-detail-key]')
+                            expect(obs_btn).to_have_text('展开')
+                            obs_btn.click()
+                            obs_dkey = obs_btn.get_attribute('data-detail-key')
+                            obs_det = lp.locator(f'tr.stats-detail-row[data-detail-for="{obs_dkey}"]')
+                            expect(obs_det).to_be_visible()
+                            expect(obs_btn).to_have_attribute('aria-expanded', 'true')
+                            expect(obs_det).to_contain_text('样本不足（2/3）')
+                            expect(obs_det.locator('[data-section="ref"]')).to_contain_text('交卷通过率')
+                            expect(obs_det.locator('[data-section="ref"]')).to_contain_text('2 / 2')
+                            obs_btn.click()
+                            expect(obs_det).to_have_count(0)
+                            expect(obs_btn).to_have_attribute('aria-expanded', 'false')
+
+                            off_btn = r_suff.locator('button[data-detail-key]')
+                            off_btn.click()
+                            off_dkey = off_btn.get_attribute('data-detail-key')
+                            off_det = lp.locator(f'tr.stats-detail-row[data-detail-for="{off_dkey}"]')
+                            expect(off_det).to_be_visible()
+                            ref_txt = off_det.locator('[data-section="ref"]').text_content()
+                            assert f"{st_suff['wins']}-{st_suff['losses']}-{st_suff['draws']}" in ref_txt and '胜-负-平' in ref_txt and '胜率' in ref_txt
+                            assert js_pct(st_suff['pass_rate']) in ref_txt and f"{st_suff['passes']} / {st_suff['valid_lanes']}" in ref_txt
+                            assert js_pct(st_suff['timeout_rate']) in ref_txt and js_pct(st_suff['error_rate']) in ref_txt
+                            scope_txt = off_det.locator('[data-section="scope"]').text_content()
+                            assert '样本充足' in scope_txt and '测试次数' in scope_txt and '有效交卷' in scope_txt
+                            usage_txt = off_det.locator('[data-section="usage"]').text_content()
+                            assert fmt_tok(st_suff['avg_total']) in usage_txt and '缓存命中率' in usage_txt
+                            assert '工具失败' in usage_txt and '截断证据' in usage_txt
+                            cost_txt = off_det.locator('[data-section="cost"]').text_content()
+                            assert '每个合格工程成本' in cost_txt and '现价' in cost_txt and '当时' in cost_txt
+                            off_btn.click()
+                            expect(off_det).to_have_count(0)
+
+                            assert_stats_in_group(lp, hist_lb)
+                            assert lp.locator('#boardSummary [data-summary="models"]').is_visible()
                             note_stats = lp.locator('#boardHeadNote').text_content()
                             rules_txt = lp.locator('.history-controls details.rules').text_content()
                             assert 'score_version=3' in rules_txt and '硬门槛通过优先' in rules_txt and '样本充足' in rules_txt
+                            assert '并列' in rules_txt and '1、1、3' in rules_txt and '原始名次' in rules_txt
+                            assert '筛选与汇总口径' in rules_txt and '不含对手信息' in rules_txt
 
                             # 2. Keyboard switch to 单次成绩榜 and rank rule verification.
                             lp.locator('#boardTabStats').focus()
@@ -410,6 +576,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                             expect(lp.locator('#attemptsPanel')).to_be_visible()
                             expect(lp.locator('#attemptsTable')).to_be_visible()
                             assert lp.locator('#boardHeadNote').text_content() != note_stats
+                            assert lp.locator('#boardGroupSelect').input_value() == g1_key
 
                             expected_group_keys = []
                             for a in hist_lb['attempts']:
@@ -419,18 +586,29 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                             assert (('led-chaser', 1, 3, 3611) in expected_group_keys
                                     and ('led-chaser', 1, 3, 3622) in expected_group_keys
                                     and ('timer-led', 1, 3, 1500) in expected_group_keys), expected_group_keys
-                            opt_texts = lp.locator('#attemptGroupSelect option').all_text_contents()
+                            assert len(expected_group_keys) == 3
+                            opt_texts = lp.locator('#boardGroupSelect option').all_text_contents()
                             assert len(opt_texts) == len(expected_group_keys), (opt_texts, expected_group_keys)
                             for txt, g in zip(opt_texts, expected_group_keys):
-                                assert f'题目 v{g[1]}' in txt and f'评分 v{g[2]}' in txt and f'限时 {g[3]}s' in txt, txt
-                            expect(lp.locator('#attemptGroupSelect option:checked')).to_contain_text('限时 3611s')
-                            expect(lp.locator('label[for="attemptGroupSelect"]')).to_have_text('同口径分组')
+                                assert f'题目 v{g[1]}' in txt and f'评分 v{g[2]}' in txt and f'限时 {minsec_text(g[3])}' in txt, txt
+                                cnt = sum(1 for a in hist_lb['attempts'] if gkey_py(a) == g)
+                                assert txt.endswith(f'（{cnt} 条）'), txt
+                            expect(lp.locator('#boardGroupSelect option:checked')).to_contain_text(f'限时 {minsec_text(3611)}')
+                            expect(lp.locator('label[for="boardGroupSelect"]')).to_have_text('同口径分组')
 
-                            g1 = [a for a in hist_lb['attempts'] if a['limit'] == 3611]
+                            g1 = [a for a in hist_lb['attempts'] if gkey_py(a) == ('led-chaser', 1, 3, 3611)]
                             dom_keys = lp.locator('#attemptsTable tbody tr').evaluate_all('rows=>rows.map(r=>[r.dataset.run,r.dataset.side])')
                             assert dom_keys == [[a['run'], a['side']] for a in g1], (dom_keys, g1)
                             ranks = [t.strip() for t in lp.locator('#attemptsTable tbody tr td:first-child').all_text_contents()]
-                            assert ranks == [str(i) for i in range(1, len(g1)+1)], ranks
+                            assert ranks == [str(a['rank']) for a in g1], (ranks, [a['rank'] for a in g1])
+                            pos_model = {a['model']: i for i, a in enumerate(g1)}
+                            i_t1, i_t2 = sorted((pos_model['m_tie_run1'], pos_model['m_tie_run2']))
+                            assert i_t2 == i_t1 + 1 and g1[i_t1]['run'] != g1[i_t2]['run'], [
+                                (a['model'], a['passed'], a['score'], a['seconds'], a['rank']) for a in g1]
+                            assert g1[i_t1]['passed'] is g1[i_t2]['passed'] is True
+                            assert g1[i_t1]['score'] == g1[i_t2]['score'] == 92 and g1[i_t1]['seconds'] == g1[i_t2]['seconds'] == 80
+                            assert ranks[i_t1] == ranks[i_t2] == '5'
+                            assert g1[i_t2 + 1]['model'] == 'm_tie_next' and ranks[i_t2 + 1] == '7'
                             # passed=True (score 95) outranks passed=False (score 99); same score 95 sorts by seconds asc.
                             pos = {a['run']+a['side']: i for i, a in enumerate(g1)}
                             rid_pass_fast, rid_pass_slow = lb_rids[4], lb_rids[5]
@@ -458,34 +636,37 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                             assert '显示 ' in lp.locator('#histFootLeaderboard').text_content()
                             assert '硬门槛通过' in lp.locator('#histFootLeaderboard').text_content()
 
-                            # 3. Group switch shows only that exact scope and restarts rank numbering.
-                            lp.locator('#attemptGroupSelect').select_option(gkey_js(('led-chaser', 1, 3, 3622)))
+                            # 3. Group switch shows only that exact scope and displays backend rank.
+                            lp.locator('#boardGroupSelect').select_option(gkey_js(('led-chaser', 1, 3, 3622)))
                             g2_expected = [a for a in hist_lb['attempts'] if gkey_py(a) == ('led-chaser', 1, 3, 3622)]
                             dom_keys2 = lp.locator('#attemptsTable tbody tr').evaluate_all('rows=>rows.map(r=>[r.dataset.run,r.dataset.side])')
                             assert dom_keys2 == [[a['run'], a['side']] for a in g2_expected] and len(dom_keys2) > 0
                             assert all(a['task_id'] == 'led-chaser' and a['limit'] == 3622 for a in g2_expected)
                             ranks2 = [t.strip() for t in lp.locator('#attemptsTable tbody tr td:first-child').all_text_contents()]
-                            assert ranks2 == [str(i) for i in range(1, len(g2_expected)+1)], ranks2
+                            assert ranks2 == [str(a['rank']) for a in g2_expected], ranks2
 
                             # Task filter syncs group dropdown options and active group.
                             lp.locator('#histTaskFilter').select_option('timer-led')
-                            expect(lp.locator('#attemptGroupSelect option')).to_have_count(1)
-                            assert '555 单灯指示板' in lp.locator('#attemptGroupSelect option:checked').text_content()
-                            assert '限时 1500s' in lp.locator('#attemptGroupSelect option:checked').text_content()
+                            expect(lp.locator('#boardGroupSelect option')).to_have_count(1)
+                            assert '555 单灯指示板' in lp.locator('#boardGroupSelect option:checked').text_content()
+                            assert f'限时 {minsec_text(1500)}' in lp.locator('#boardGroupSelect option:checked').text_content()
                             g3_expected = [a for a in hist_lb['attempts'] if a['task_id'] == 'timer-led']
                             expect(lp.locator('#attemptsTable tbody tr')).to_have_count(len(g3_expected))
                             dom_runs_g3 = lp.locator('#attemptsTable tbody tr').evaluate_all('rows=>rows.map(r=>r.dataset.run)')
                             assert dom_runs_g3 == [a['run'] for a in g3_expected]
                             assert all(r in (lb_rids[8],) for r in dom_runs_g3)
 
-                            # Task with zero attempt groups shows explicit empty state and no stale rows.
+                            # Task with zero matching groups disables picker and shows clear empty states in both tables.
                             lp.locator('#histTaskFilter').select_option('led-indicator')
-                            expect(lp.locator('#attemptGroupSelect option')).to_have_count(1)
-                            assert '无匹配' in lp.locator('#attemptGroupSelect option').first.text_content()
+                            expect(lp.locator('#boardGroupSelect option')).to_have_count(1)
+                            expect(lp.locator('#boardGroupSelect')).to_be_disabled()
+                            assert '无匹配的同口径分组' in lp.locator('#boardGroupSelect option').first.text_content()
                             expect(lp.locator('#attemptsTable tbody tr')).to_have_count(1)
                             assert '当前筛选条件下暂无匹配的同口径分组' in lp.locator('#attemptsTable').text_content()
                             assert 'g3_model_a' not in lp.locator('#attemptsTable').text_content()
                             assert '显示 0 条' in lp.locator('#histFootLeaderboard').text_content()
+                            expect(lp.locator('#statsTable tbody tr')).to_have_count(1)
+                            assert '暂无' in lp.locator('#statsTable').text_content()
 
                             # 4. Keyword, difficulty and reset filters in attempts board.
                             lp.locator('#histResetFilter').click()
@@ -493,24 +674,48 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                             assert lp.locator('#histTaskFilter').input_value() == ''
                             assert lp.locator('#histDiffFilter').input_value() == ''
                             assert lp.locator('#histSearch').input_value() == ''
-                            lp.locator('#attemptGroupSelect').select_option(gkey_js(('led-chaser', 1, 3, 3611)))
+                            expect(lp.locator('#boardGroupSelect')).to_be_enabled()
+                            lp.locator('#boardGroupSelect').select_option(g1_key)
 
                             lp.locator('#histSearch').fill('m_fail_highscore')
                             expect(lp.locator('#attemptsTable tbody tr[data-side]')).to_have_count(1)
-                            assert lp.locator('#attemptsTable tbody tr td:first-child').text_content().strip() == '1'
+                            expected_fail_rank = str(next(a['rank'] for a in g1 if a['model'] == 'm_fail_highscore'))
+                            assert expected_fail_rank != '1'
+                            assert lp.locator('#attemptsTable tbody tr td:first-child').text_content().strip() == expected_fail_rank
                             assert 'm_fail_highscore' in lp.locator('#attemptsTable tbody tr').text_content()
-                            expect(lp.locator('#attemptGroupSelect option')).to_have_count(1)
+                            expect(lp.locator('#boardGroupSelect option')).to_have_count(1)
+                            assert lp.locator('#boardGroupSelect').input_value() == g1_key
 
                             lp.locator('#histSearch').fill('M_SUFF_LOW')
                             expect(lp.locator('#attemptsTable tbody tr[data-side]')).to_have_count(3)
-                            assert [t.strip() for t in lp.locator('#attemptsTable tbody tr td:first-child').all_text_contents()] == ['1', '2', '3']
+                            expected_low_ranks = [str(a['rank']) for a in g1 if a['model'] == 'm_suff_low']
+                            assert [t.strip() for t in lp.locator('#attemptsTable tbody tr td:first-child').all_text_contents()] == expected_low_ranks
+                            assert expected_low_ranks != ['1', '2', '3']
 
                             lp.locator('#histSearch').fill(rid_pass_slow)
                             expect(lp.locator('#attemptsTable tbody tr[data-side]')).to_have_count(2)
-                            assert [t.strip() for t in lp.locator('#attemptsTable tbody tr td:first-child').all_text_contents()] == ['1', '2']
+                            expected_rid_ranks = [str(a['rank']) for a in g1 if a['run'] == rid_pass_slow]
+                            assert [t.strip() for t in lp.locator('#attemptsTable tbody tr td:first-child').all_text_contents()] == expected_rid_ranks
+                            assert expected_rid_ranks != ['1', '2']
+
+                            # A single rank-3 row keeps original rank 3 after narrowing to its keyword, then restores full list with ties 5,5 -> 7.
+                            rank3_row = next(a for a in g1 if a['rank'] == 3)
+                            lp.locator('#histSearch').fill(rank3_row['run'])
+                            rank3_dom = lp.locator(f'#attemptsTable tbody tr[data-run="{rank3_row["run"]}"][data-side="{rank3_row["side"]}"]')
+                            expect(rank3_dom).to_have_count(1)
+                            assert rank3_dom.locator('td:first-child').text_content().strip() == '3'
+
+                            lp.locator('#histSearch').fill('m_tie_run')
+                            expect(lp.locator('#attemptsTable tbody tr[data-side]')).to_have_count(2)
+                            assert lp.locator('#attemptsTable tbody tr td:first-child').all_text_contents() == ['5', '5']
+
+                            lp.locator('#histSearch').fill('')
+                            expect(lp.locator('#attemptsTable tbody tr[data-side]')).to_have_count(len(g1))
+                            assert lp.locator('#attemptsTable tbody tr td:first-child').all_text_contents() == [str(a['rank']) for a in g1]
+                            assert lp.locator('#boardGroupSelect').input_value() == g1_key
 
                             lp.locator('#histSearch').fill('五灯流水')
-                            opt_texts_kw = lp.locator('#attemptGroupSelect option').all_text_contents()
+                            opt_texts_kw = lp.locator('#boardGroupSelect option').all_text_contents()
                             assert len(opt_texts_kw) == 2 and all('五灯流水板' in t for t in opt_texts_kw), opt_texts_kw
                             expect(lp.locator('#attemptsTable tbody tr[data-side]')).to_have_count(len(g1))
 
@@ -518,36 +723,92 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                             expect(lp.locator('#attemptsTable tbody tr[data-side]')).to_have_count(0)
                             expect(lp.locator('#attemptsTable tbody tr')).to_have_count(1)
                             assert '暂无' in lp.locator('#attemptsTable').text_content()
+                            expect(lp.locator('#boardGroupSelect')).to_be_disabled()
+                            assert '暂无' in lp.locator('#statsTable').text_content()
 
                             lp.locator('#histResetFilter').click()
                             assert lp.locator('#histSearch').input_value() == ''
+                            expect(lp.locator('#boardGroupSelect')).to_be_enabled()
+                            lp.locator('#boardGroupSelect').select_option(g1_key)
                             expect(lp.locator('#attemptsTable tbody tr[data-side]')).to_have_count(len(g1))
                             lp.locator('#histDiffFilter').select_option('简单')
-                            for t in lp.locator('#attemptGroupSelect option').all_text_contents():
+                            for t in lp.locator('#boardGroupSelect option').all_text_contents():
                                 assert '555 单灯指示板' in t, t
                             diff_runs = lp.locator('#attemptsTable tbody tr[data-side]').evaluate_all('rows=>rows.map(r=>r.dataset.run)')
                             assert set(diff_runs) == {lb_rids[8]} and diff_runs, diff_runs
                             lp.locator('#histResetFilter').click()
                             assert lp.locator('#histDiffFilter').input_value() == ''
-                            expect(lp.locator('#attemptGroupSelect option')).to_have_count(len(expected_group_keys))
-                            lp.locator('#attemptGroupSelect').select_option(gkey_js(('led-chaser', 1, 3, 3611)))
+                            expect(lp.locator('#boardGroupSelect option')).to_have_count(len(expected_group_keys))
+                            lp.locator('#boardGroupSelect').select_option(g1_key)
                             expect(lp.locator('#attemptsTable tbody tr[data-side]')).to_have_count(len(g1))
 
-                            # 5. Refresh keeps current Tab and selected attempt group.
-                            lp.locator('#attemptGroupSelect').select_option(gkey_js(('led-chaser', 1, 3, 3622)))
+                            # 5. Tab switch keeps selected group and statsTable never mixes other groups; refresh keeps Tab and group.
+                            g2_key = gkey_js(('led-chaser', 1, 3, 3622))
+                            lp.locator('#boardGroupSelect').select_option(g2_key)
+                            lp.locator('#boardTabStats').click()
+                            expect(lp.locator('#boardTabStats')).to_have_attribute('aria-pressed', 'true')
+                            expect(lp.locator('#statsTable')).to_be_visible()
+                            assert lp.locator('#boardGroupSelect').input_value() == g2_key
+                            assert_stats_in_group(lp, hist_lb)
+                            assert lp.locator('#boardGroupSelect').input_value() == g2_key
+                            g2_all_stats = [s for s in hist_lb['stats'] if gkey_py(s) == ('led-chaser', 1, 3, 3622)]
+                            g2_off = [s['model'] for s in g2_all_stats if s['rank'] is not None and s['sufficient_sample'] is not False]
+                            g2_obs = [s['model'] for s in g2_all_stats if not (s['rank'] is not None and s['sufficient_sample'] is not False)]
+                            g2_stats_models = lp.locator('#statsTable tbody tr[data-group-key]').evaluate_all('rows=>rows.map(r=>r.dataset.model)')
+                            assert g2_stats_models == g2_off
+                            g2_obs_models = lp.locator('#observeTable tbody tr[data-group-key]').evaluate_all('rows=>rows.map(r=>r.dataset.model)')
+                            assert g2_obs_models == g2_obs
+                            assert '暂无达到排名门槛（有效交卷 ≥ 3 次）的模型' in lp.locator('#statsTable').text_content()
+                            for txt, g in zip(lp.locator('#boardGroupSelect option').all_text_contents(), expected_group_keys):
+                                cnt = sum(1 for s in hist_lb['stats'] if gkey_py(s) == g)
+                                assert txt.endswith(f'（{cnt} 条）'), txt
+                            lp.locator('#boardTabAttempts').click()
+                            expect(lp.locator('#boardTabAttempts')).to_have_attribute('aria-pressed', 'true')
+                            assert lp.locator('#boardGroupSelect').input_value() == g2_key
                             lp.locator('#histRefresh').click()
                             expect(lp.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
                             expect(lp.locator('#histRefresh')).to_be_enabled()
                             expect(lp.locator('#boardTabAttempts')).to_have_attribute('aria-pressed', 'true')
                             expect(lp.locator('#attemptsPanel')).to_be_visible()
                             expect(lp.locator('#statsTable')).to_be_hidden()
-                            expect(lp.locator('#attemptGroupSelect option:checked')).to_contain_text('限时 3622s')
+                            expect(lp.locator('#boardGroupSelect option:checked')).to_contain_text(f'限时 {minsec_text(3622)}')
                             lp.locator('#boardTabStats').click()
+                            assert lp.locator('#boardGroupSelect').input_value() == g2_key
+                            assert_stats_in_group(lp, hist_lb)
+                            assert lp.locator('#boardGroupSelect').input_value() == g2_key
                             lp.locator('#histRefresh').click()
                             expect(lp.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
                             expect(lp.locator('#boardTabStats')).to_have_attribute('aria-pressed', 'true')
                             expect(lp.locator('#statsTable')).to_be_visible()
                             expect(lp.locator('#attemptsPanel')).to_be_hidden()
+                            assert lp.locator('#boardGroupSelect').input_value() == g2_key
+
+                            # pass_time_n drives time median n; null avg/best scores never render "null".
+                            def stat_meta_history(route):
+                                payload = copy.deepcopy(api_json('/history'))
+                                for s in payload['stats']:
+                                    if s['model'] == 'm_suff_low' and s['limit'] == 3611:
+                                        s['passes'] = 5
+                                        s['pass_time_n'] = 2
+                                        s['median_seconds'] = 150
+                                        s['avg_score'] = None
+                                        s['best_score'] = None
+                                route.fulfill(status=200, content_type='application/json; charset=utf-8', body=json.dumps(payload, ensure_ascii=False))
+                            lp.route('**/history', stat_meta_history)
+                            try:
+                                lp.locator('#histRefresh').click()
+                                expect(lp.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                                lp.locator('#boardGroupSelect').select_option(g1_key)
+                                row_meta = lp.locator('#statsTable tbody tr[data-group-key]', has_text='m_suff_low')
+                                time_cell = row_meta.locator('td').nth(5)
+                                expect(time_cell).to_contain_text('(n=2)')
+                                assert '(n=5)' not in time_cell.text_content()
+                                assert time_cell.get_attribute('title') == '通过作品用时中位数（仅计有效用时）'
+                                score_title = row_meta.locator('td').nth(3).get_attribute('title') or ''
+                                assert 'null' not in score_title and '均分 —' in score_title and '最高 —' in score_title, score_title
+                                assert row_meta.locator('td').nth(4).text_content().strip() == '—'
+                            finally:
+                                lp.unroute('**/history', stat_meta_history)
 
                             # Narrow screen keeps attempts table scrollable inside .table-wrap without page overflow.
                             lp.locator('#boardTabAttempts').click()
@@ -559,6 +820,410 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                         assert lp_errors == [], lp_errors
                     finally:
                         lbctx.close()
+
+                    # Batch 3 browser checks: official/observe split, success_rate lead, attribution detail, summary cards, filters.
+                    runs_b3 = tmp/'runs_b3'
+                    runs_b3.mkdir()
+                    pricing_b3 = tmp/'pricing_b3.json'
+                    pricing_b3.write_text(json.dumps({
+                        'currency': '¥', 'models': {mA: {'input': 10, 'cached': 2, 'output': 30}},
+                    }), encoding='utf-8')
+
+                    def b3_lane(model, score, passed, lim, status='已交卷', audit='complete', seconds=100):
+                        d = lane_dict(model, eA, score, passed, 'led-chaser', 'standard', lim, seconds, 100000)
+                        d['status'] = status
+                        d['audit_status'] = audit
+                        return d
+
+                    lim1, lim2 = 3701, 3702
+                    b3_plan = []
+                    for mdl in ('m_b3_top_a', 'm_b3_top_b'):
+                        b3_plan.extend((mdl, 90, True, dict(seconds=100)) for _ in range(3))
+                    b3_plan.extend([
+                        ('m_b3_second', 70, True, dict(seconds=120)), ('m_b3_second', 70, True, dict(seconds=120)),
+                        ('m_b3_second', 50, False, dict(seconds=120)),
+                    ])
+                    b3_plan.extend([
+                        ('m_b3_attr', 90, True, dict(seconds=100)),
+                        ('m_b3_attr', 85, True, dict(seconds=110)),
+                        ('m_b3_attr', 80, True, dict(seconds=120)),
+                        ('m_b3_attr', 40, False, dict(seconds=60)),
+                        ('m_b3_attr', None, False, dict(status='已超时', seconds=30)),
+                        ('m_b3_attr', None, False, dict(status='已超时', seconds=35)),
+                        ('m_b3_attr', None, False, dict(status='已停止', seconds=40)),
+                        ('m_b3_attr', None, False, dict(status='调用异常', seconds=20)),
+                        ('m_b3_attr', 66, False, dict(audit='pending', seconds=50)),
+                        ('m_b3_attr', 55, False, dict(audit='failed', seconds=55)),
+                        ('m_b3_attr', 44, False, dict(status='已取消', audit='complete', seconds=60)),
+                    ])
+                    b3_plan.extend([
+                        (mA, 60, True, dict(seconds=50)), (mA, 40, False, dict(seconds=60)), (mA, 45, False, dict(seconds=65)),
+                        (mA, None, False, dict(status='已超时', seconds=30)), (mA, None, False, dict(status='已超时', seconds=32)),
+                    ])
+                    b3_plan.extend([('m_b3_obs_perfect', 96, True, dict(seconds=90)), ('m_b3_obs_perfect', 98, True, dict(seconds=110))])
+                    b3_plan.extend([
+                        ('m_b3_obs_one', 80, True, dict(seconds=70)),
+                        ('m_b3_obs_one', None, False, dict(status='已超时', seconds=30)),
+                        ('m_b3_obs_one', None, False, dict(status='已超时', seconds=31)),
+                    ])
+                    for n, (mdl, sc, ps, kw) in enumerate(b3_plan, start=1):
+                        folder = runs_b3/f'20261228-12{n:04d}-{n:06d}'
+                        folder.mkdir()
+                        ls = [b3_lane(mdl, sc, ps, lim1, **kw), b3_lane(f'm_b3_fill_{n}', 20, False, lim1, seconds=80 + n)]
+                        (folder/'results.json').write_text(json.dumps(ls, ensure_ascii=False), encoding='utf-8')
+                        (folder/'自动评审.md').write_text('# 离线 B3 测试\n', encoding='utf-8')
+                    for n, (sa, sb) in enumerate(((92, 91), (93, 90)), start=1):
+                        folder = runs_b3/f'20261228-13{n:04d}-{n:06d}'
+                        folder.mkdir()
+                        ls = [b3_lane('m_b3_g2_obs', sa, True, lim2), b3_lane(f'm_b3_g2_fill_{n}', 30, False, lim2)]
+                        (folder/'results.json').write_text(json.dumps(ls, ensure_ascii=False), encoding='utf-8')
+                        (folder/'自动评审.md').write_text('# 离线 B3 G2\n', encoding='utf-8')
+
+                    g1_b3_key = gkey_js(('led-chaser', 1, 3, lim1))
+                    g2_b3_key = gkey_js(('led-chaser', 1, 3, lim2))
+                    b3ctx = browser.new_context(viewport={'width': 1440, 'height': 960})
+                    b3p = b3ctx.new_page()
+                    b3p.set_default_timeout(10000)
+                    b3_errors = []
+                    b3p.on('pageerror', lambda e: b3_errors.append(str(e)))
+                    try:
+                        with patch.object(arena, 'RUNS', runs_b3), patch.object(arena, 'PRICING_FILE', pricing_b3):
+                            arena.history_cache['key'] = None
+                            try:
+                                hist_b3 = api_json('/history')
+                                b3p.goto(base_url+'/leaderboard', wait_until='domcontentloaded')
+                                expect(b3p.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                                b3p.locator('#boardGroupSelect').select_option(g1_b3_key)
+                                assert b3p.locator('#boardGroupSelect').input_value() == g1_b3_key
+
+                                check_stats_headers(b3p.locator('#statsTable'))
+                                check_stats_headers(b3p.locator('#observeTable'))
+                                g1_b3_stats = [s for s in hist_b3['stats'] if gkey_py(s) == ('led-chaser', 1, 3, lim1)]
+                                is_off_b3 = lambda st: st['rank'] is not None and st['sufficient_sample'] is not False
+                                exp_off_b3 = [s for s in g1_b3_stats if is_off_b3(s)]
+                                exp_obs_b3 = [s for s in g1_b3_stats if not is_off_b3(s)]
+                                assert len(exp_off_b3) == 5 and len(exp_obs_b3) >= 2, (len(exp_off_b3), len(exp_obs_b3))
+
+                                off_tr = b3p.locator('#statsTable tbody tr[data-group-key]')
+                                obs_tr = b3p.locator('#observeTable tbody tr[data-group-key]')
+                                assert off_tr.count() == 5 and obs_tr.count() == len(exp_obs_b3)
+                                assert [t.strip() for t in off_tr.locator('td:first-child').all_text_contents()] == [str(s['rank']) for s in exp_off_b3] == ['1', '1', '3', '4', '5']
+                                off_models_dom = off_tr.evaluate_all('rows=>rows.map(r=>r.dataset.model)')
+                                assert {off_models_dom[0], off_models_dom[1]} == {'m_b3_top_a', 'm_b3_top_b'}
+                                assert off_models_dom[2:] == ['m_b3_second', 'm_b3_attr', mA]
+                                assert all(t.strip() == '–' for t in obs_tr.locator('td:first-child').all_text_contents())
+                                obs_models_dom = obs_tr.evaluate_all('rows=>rows.map(r=>r.dataset.model)')
+                                assert 'm_b3_obs_perfect' in obs_models_dom and 'm_b3_obs_one' in obs_models_dom
+                                expect(b3p.locator('#statsTable tr', has_text='m_b3_obs_perfect')).to_have_count(0)
+                                expect(b3p.locator('#statsTable tr', has_text='m_b3_obs_one')).to_have_count(0)
+                                obs_one_main = b3p.locator('#observeTable tbody tr[data-group-key]', has_text='m_b3_obs_one')
+                                expect(obs_one_main.locator('td').nth(2)).to_contain_text('33.3%')
+                                expect(obs_one_main.locator('td').nth(2)).to_contain_text('合格 1 / 测试 3')
+                                assert_board_summary(b3p, g1_b3_stats, True)
+                                note_b3 = b3p.locator('#boardHeadNote').text_content()
+                                assert '实际成功率' in note_b3 and '观察区' in note_b3 and '并列同名次' in note_b3, note_b3
+
+                                obs_per_row = b3p.locator('#observeTable tbody tr[data-group-key]', has_text='m_b3_obs_perfect')
+                                obs_per_btn = obs_per_row.locator('button[data-detail-key]')
+                                obs_per_btn.click()
+                                obs_per_key = obs_per_btn.get_attribute('data-detail-key')
+                                det_obs_per = b3p.locator(f'tr.stats-detail-row[data-detail-for="{obs_per_key}"]')
+                                expect(det_obs_per).to_be_visible()
+                                expect(det_obs_per.locator('[data-section="scope"]')).to_contain_text('样本不足（2/3）')
+                                expect(det_obs_per.locator('[data-section="ref"]')).to_contain_text('交卷通过率')
+                                expect(det_obs_per.locator('[data-section="ref"]')).to_contain_text('100.0%')
+                                obs_per_btn.click()
+                                expect(det_obs_per).to_have_count(0)
+
+                                attr_row = b3p.locator('#statsTable tbody tr[data-group-key]', has_text='m_b3_attr')
+                                st_attr = next(s for s in exp_off_b3 if s['model'] == 'm_b3_attr')
+                                assert (st_attr['rounds'], st_attr['valid_lanes'], st_attr['passes']) == (11, 4, 3)
+                                attr_btn = attr_row.locator('button[data-detail-key]')
+                                attr_btn.click()
+                                dkey = attr_btn.get_attribute('data-detail-key')
+                                det = b3p.locator(f'tr.stats-detail-row[data-detail-for="{dkey}"]')
+                                expect(det).to_be_visible()
+                                assert det.locator('td').get_attribute('colspan') == '8'
+                                scope_d = det.locator('[data-section="scope"]')
+                                expect(scope_d).to_contain_text(st_attr['task_title'])
+                                expect(scope_d).to_contain_text('题目 v1')
+                                expect(scope_d).to_contain_text('评分 v3')
+                                expect(scope_d).to_contain_text(f"{st_attr['limit']}s")
+                                expect(scope_d).to_contain_text('样本充足')
+                                ref_d = det.locator('[data-section="ref"]')
+                                expect(ref_d).to_contain_text(js_pct(st_attr['pass_rate']))
+                                expect(ref_d).to_contain_text('3 / 4')
+                                expect(ref_d).to_contain_text(js_num(st_attr['avg_score']))
+                                expect(ref_d).to_contain_text(f"{st_attr['wins']}-{st_attr['losses']}-{st_attr['draws']}")
+                                expect(ref_d).to_contain_text(js_pct(st_attr['timeout_rate']))
+                                expect(ref_d).to_contain_text(js_pct(st_attr['error_rate']))
+                                attr_card = det.locator('[data-section="attr"]')
+                                expected_buckets = dict(passed=3, hard_gate_failed=1, timeouts=2, stopped=1, errors=1, audit_incomplete=2, other=1)
+                                for bk, bv in expected_buckets.items():
+                                    assert st_attr['attribution'][bk] == bv, (bk, st_attr['attribution'])
+                                    btxt = attr_card.locator(f'[data-attr="{bk}"]').text_content()
+                                    assert str(bv) in btxt, (bk, btxt)
+                                for label in ('硬门槛通过', '未过硬门槛', '超时', '主动停止', '调用/运行异常', '复核不完整', '其他'):
+                                    expect(attr_card).to_contain_text(label)
+                                expect(attr_card).to_contain_text('归因合计')
+                                expect(attr_card).to_contain_text('11')
+                                cost_d = det.locator('[data-section="cost"]')
+                                expect(cost_d).to_contain_text('每个合格工程成本')
+                                expect(cost_d).to_contain_text('现价')
+                                expect(cost_d).to_contain_text('当时')
+                                usage_d = det.locator('[data-section="usage"]')
+                                for tok in ('平均输入 Token', '平均输出 Token', '平均总 Token', '缓存命中率', '累计成本', '工具失败', '截断证据'):
+                                    expect(usage_d).to_contain_text(tok)
+                                expect(usage_d).to_contain_text(js_pct(st_attr['cache_hit']))
+
+                                attr_btn.focus()
+                                b3p.keyboard.press('Enter')
+                                expect(det).to_have_count(0)
+                                expect(attr_btn).to_have_attribute('aria-expanded', 'false')
+                                b3p.keyboard.press('Space')
+                                expect(b3p.locator(f'tr.stats-detail-row[data-detail-for="{dkey}"]')).to_be_visible()
+                                attr_btn.click()
+                                expect(b3p.locator('tr.stats-detail-row')).to_have_count(0)
+
+                                row_ma = b3p.locator('#statsTable tbody tr[data-group-key]').filter(has=b3p.locator('td', has_text=mA))
+                                st_ma = next(s for s in exp_off_b3 if s['model'] == mA)
+                                row_ma = b3p.locator(f'#statsTable tbody tr[data-group-key][data-model="{mA}"]')
+                                expect(row_ma).to_have_count(1)
+                                ma_cost_cell = row_ma.locator('td').nth(6)
+                                expect(ma_cost_cell).to_contain_text(f"¥{st_ma['avg_cost']:.4f}")
+                                expect(ma_cost_cell).to_contain_text('现价估算')
+                                ma_btn = row_ma.locator('button[data-detail-key]')
+                                ma_btn.click()
+                                ma_det = b3p.locator(f"tr.stats-detail-row[data-detail-for='{ma_btn.get_attribute('data-detail-key')}']")
+                                expect(ma_det.locator('[data-section="cost"]')).to_contain_text(f"¥{st_ma['total_cost']:.4f}")
+                                expect(ma_det.locator('[data-section="cost"]')).to_contain_text('每个合格工程成本')
+                                ma_btn.click()
+                                expect(b3p.locator('tr.stats-detail-row')).to_have_count(0)
+
+                                unpr_btn = obs_per_row.locator('button[data-detail-key]')
+                                unpr_btn.click()
+                                price_open_btn = det_obs_per.locator('button.price-open').first
+                                expect(price_open_btn).to_be_visible()
+                                price_open_btn.click()
+                                expect(b3p.locator('#priceModal')).to_be_visible()
+                                b3p.keyboard.press('Escape')
+                                expect(b3p.locator('#priceModal')).to_be_hidden()
+                                expect(det_obs_per).to_be_visible()
+                                unpr_btn.click()
+                                expect(b3p.locator('tr.stats-detail-row')).to_have_count(0)
+
+                                b3p.locator('#histSearch').fill('m_b3_second')
+                                expect(b3p.locator('#statsTable tbody tr[data-group-key]')).to_have_count(1)
+                                assert b3p.locator('#statsTable tbody tr[data-group-key] td:first-child').text_content().strip() == '3'
+                                expect(b3p.locator('#observeTable tbody tr[data-group-key]')).to_have_count(0)
+                                expect(b3p.locator('#observeBoard')).to_be_hidden()
+                                sec_row_stat = next(s for s in g1_b3_stats if s['model'] == 'm_b3_second')
+                                assert_board_summary(b3p, [sec_row_stat], True)
+
+                                b3p.locator('#histSearch').fill('m_b3_obs')
+                                expect(b3p.locator('#statsTable tbody tr[data-group-key]')).to_have_count(0)
+                                expect(b3p.locator('#observeTable tbody tr[data-group-key]')).to_have_count(2)
+                                assert '暂无达到排名门槛（有效交卷 ≥ 3 次）的模型' in b3p.locator('#statsTable').text_content()
+                                exp_obs_kw = [s for s in g1_b3_stats if 'm_b3_obs' in s['model']]
+                                assert_board_summary(b3p, exp_obs_kw, True)
+
+                                b3p.locator('#histResetFilter').click()
+                                b3p.locator('#boardGroupSelect').select_option(g1_b3_key)
+                                b3p.locator('#boardTabAttempts').click()
+                                expect(b3p.locator('#attemptsPanel')).to_be_visible()
+                                g1_b3_att = [a for a in hist_b3['attempts'] if gkey_py(a) == ('led-chaser', 1, 3, lim1)]
+                                assert len(g1_b3_att) == b3p.locator('#attemptsTable tbody tr[data-side]').count()
+                                assert_board_summary(b3p, g1_b3_att, False)
+
+                                b3p.locator('#boardTabStats').click()
+                                b3p.locator('#boardGroupSelect').select_option(g2_b3_key)
+                                expect(b3p.locator('#statsTable tbody tr[data-group-key]')).to_have_count(0)
+                                g2_b3_stats = [s for s in hist_b3['stats'] if gkey_py(s) == ('led-chaser', 1, 3, lim2)]
+                                assert b3p.locator('#observeTable tbody tr[data-group-key]').count() == len(g2_b3_stats)
+                                expect(b3p.locator('#observeBoard')).to_be_visible()
+                                assert '暂无达到排名门槛（有效交卷 ≥ 3 次）的模型' in b3p.locator('#statsTable').text_content()
+                                assert_board_summary(b3p, g2_b3_stats, True)
+                                assert b3_errors == [], b3_errors
+                            finally:
+                                arena.history_cache['key'] = None
+                    finally:
+                        b3ctx.close()
+
+                    # Batch 4 summary scope: seat-level Token/cost totals, archive exclusion, visible board summary sync.
+                    sctx4 = browser.new_context(viewport={'width': 1440, 'height': 960})
+                    sp4 = sctx4.new_page()
+                    sp4.set_default_timeout(10000)
+                    s4_errors = []
+                    sp4.on('pageerror', lambda e: s4_errors.append(str(e)))
+                    try:
+                        def s4_lane(model, tin, tc, tout, cost, cstart, passed, score, tid, lim, archive=False):
+                            return dict(model=model, effort='high', status='已交卷', score=None if archive else score,
+                                        score_version=3, task_version=1, task_id=tid, limit=lim,
+                                        passed=None if archive else passed, audit_status='archive' if archive else 'complete',
+                                        archive_only=archive, seconds=100, score_detail=[], groups={}, note='rival_note_only',
+                                        tokens={'input': tin, 'cached': tc, 'output': tout, 'total': tin + tout},
+                                        cost=cost, cost_complete=True, usage_state='complete',
+                                        cost_at_start=cstart, cost_at_start_currency='¥', cost_at_start_complete=True)
+
+                        t1_diff = tasks.get_task('led-chaser')['difficulty'] or ''
+                        t2_diff = tasks.get_task('timer-led')['difficulty'] or ''
+                        sum_rounds = []
+
+                        def add_sum_round(rid, tid, lim, diff, la, lb, r_arch=False):
+                            sum_rounds.append(dict(run=rid, lanes=[la, lb], task_id=tid, task_version=1, score_version=3,
+                                                   task_title=tasks.get_task(tid)['title'], task_difficulty=diff,
+                                                   archive_only=r_arch, legacy=r_arch, winner='A', counted=not r_arch, note='轮次备注关键词'))
+
+                        add_sum_round('20261228-120000-000001', 'led-chaser', 1200, t1_diff,
+                                      s4_lane('alpha_model_x', 1000, 200, 300, 0.5, 0.4, True, 90, 'led-chaser', 1200),
+                                      s4_lane('beta_model_y', 4000, 1000, 1000, 10.0, 8.0, False, 30, 'led-chaser', 1200))
+                        add_sum_round('20261228-120000-000002', 'led-chaser', 1200, t1_diff,
+                                      s4_lane('alpha_model_x', 2000, 400, 600, 1.0, 0.8, False, 60, 'led-chaser', 1200),
+                                      s4_lane('beta_model_y', 5000, 1500, 2000, 20.0, 16.0, True, 95, 'led-chaser', 1200))
+                        add_sum_round('20261228-120000-000003', 'led-chaser', 1200, t1_diff,
+                                      s4_lane('alpha_model_x', 3000, 600, 900, 1.5, 1.2, True, 88, 'led-chaser', 1200),
+                                      s4_lane('beta_model_y', 9000, 3000, 3000, 30.0, 24.0, False, 50, 'led-chaser', 1200))
+                        # Archive round whose lane A reuses alpha_model_x id and carries big usage.
+                        add_sum_round('20261228-120000-000004', 'led-chaser', 1200, t1_diff,
+                                      s4_lane('alpha_model_x', 7000, 1000, 2000, 50.0, 40.0, False, None, 'led-chaser', 1200, archive=True),
+                                      s4_lane('beta_model_y', 8000, 1000, 3000, 60.0, 50.0, False, None, 'led-chaser', 1200, archive=True), r_arch=True)
+                        # Non-archive round containing one archive-only seat plus a normal rival seat.
+                        add_sum_round('20261228-120000-000005', 'timer-led', 1500, t2_diff,
+                                      s4_lane('alpha_model_x', 500, 100, 200, 0.2, 0.2, True, 85, 'timer-led', 1500),
+                                      s4_lane('beta_model_y', 1500, 300, 500, 2.0, 2.0, False, 55, 'timer-led', 1500))
+                        add_sum_round('20261228-120000-000006', 'led-chaser', 1200, t1_diff,
+                                      s4_lane('alpha_model_x', 6500, 500, 1500, 40.0, 30.0, False, None, 'led-chaser', 1200, archive=True),
+                                      s4_lane('beta_model_y', 2500, 500, 1000, 5.0, 4.0, True, 91, 'led-chaser', 1200))
+
+                        sum_stats, sum_attempts, acc = [], [], {}
+                        for r in sum_rounds:
+                            if r['archive_only']:
+                                continue
+                            for side, v in zip('AB', r['lanes']):
+                                if v.get('archive_only'):
+                                    continue
+                                sum_attempts.append(dict(run=r['run'], side=side, model=v['model'], name=v['model'], effort=v['effort'],
+                                    task_id=v['task_id'], task_version=v['task_version'], score_version=v['score_version'], limit=v['limit'],
+                                    task_title=r['task_title'], task_difficulty=r['task_difficulty'],
+                                    score=v['score'], passed=v['passed'], seconds=v['seconds'], cost=v['cost'], rank=1))
+                                k = (v['task_id'], v['task_version'], v['score_version'], v['limit'], v['model'])
+                                acc.setdefault(k, []).append(v)
+                        for (tid, tv, sv, lim, model), vs in acc.items():
+                            r0 = next(r for r in sum_rounds if r['task_id'] == tid and r['lanes'][0]['limit'] == lim)
+                            rnds, passes, valid = len(vs), sum(1 for v in vs if v['passed'] is True), len(vs)
+                            sum_stats.append(dict(model=model, name=model, effort='high', task_id=tid, task_version=tv, score_version=sv, limit=lim,
+                                task_title=r0['task_title'], task_difficulty=r0['task_difficulty'], rounds=rnds, valid_lanes=valid, passes=passes,
+                                sufficient_sample=valid >= 3, pass_rate=round(passes / valid, 4) if valid else None,
+                                success_rate=round(passes / rnds, 4) if rnds else None, median_score=80, best_score=90, avg_score=80,
+                                median_seconds=100, pass_time_n=passes, wins=0, losses=0, draws=0, games=0, rank=None, attribution={}))
+                        for gk in {(s['task_id'], s['task_version'], s['score_version'], s['limit']) for s in sum_stats}:
+                            grp = sorted([s for s in sum_stats if (s['task_id'], s['task_version'], s['score_version'], s['limit']) == gk],
+                                         key=lambda s: (s['sufficient_sample'], s['success_rate']), reverse=True)
+                            last_r, prev = 0, None
+                            for i, s in enumerate(grp):
+                                if s['sufficient_sample']:
+                                    if i == 0 or s['success_rate'] != prev:
+                                        last_r = i + 1
+                                    prev = s['success_rate']
+                                    s['rank'] = last_r
+                        sum_hist = dict(rounds=sum_rounds, stats=sum_stats, attempts=sum_attempts, pricing={'currency': '¥'}, totals={})
+
+                        def s4_hist(route):
+                            route.fulfill(status=200, content_type='application/json; charset=utf-8', body=json.dumps(sum_hist, ensure_ascii=False))
+
+                        def assert_totals(expected_lanes):
+                            ins, cached, out, cost, nlanes = lane_totals_values(expected_lanes)
+                            txt = sp4.locator('#histTotals').text_content()
+                            assert f'输入+输出 {fmt_tok(ins + out)}' in txt, (txt, ins + out)
+                            assert f'其中缓存 {fmt_tok(cached)}' in txt, txt
+                            if nlanes:
+                                assert f'¥{cost:.4f}' in txt, (txt, cost)
+                            assert '当时估算' in txt, txt
+                            if nlanes and cost is not None:
+                                assert f'现价已覆盖全部 {nlanes} 个匹配席位' in txt, txt
+
+                        sp4.route('**/history', s4_hist)
+                        sp4.goto(base_url + '/leaderboard', wait_until='domcontentloaded')
+                        expect(sp4.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                        assert 'Token 与成本汇总不含历史档案' in sp4.locator('.totals-caption').text_content()
+                        g1_skey = group_key_json(sum_stats[0])
+                        assert json.loads(g1_skey) == ['led-chaser', 1, 3, 1200]
+                        assert sp4.locator('#boardGroupSelect').input_value() == g1_skey
+                        g1_all_stats = [s for s in sum_stats if group_key_json(s) == g1_skey]
+                        assert sp4.locator('#statsTable tbody tr[data-group-key]').count() == 2
+                        assert_board_summary(sp4, g1_all_stats, True)
+                        all_non_arch = matched_non_archive_lanes(sum_rounds)
+                        assert len(all_non_arch) == 9, len(all_non_arch)
+                        assert_totals(all_non_arch)
+
+                        # Keyword matching model A only counts A non-archive seats (not rival B, not archive round/lane).
+                        sp4.locator('#histSearch').fill('alpha_model_x')
+                        expect(sp4.locator('#statsTable tbody tr[data-group-key]')).to_have_count(1)
+                        assert sp4.locator('#statsTable tbody tr[data-group-key]').get_attribute('data-model') == 'alpha_model_x'
+                        assert sp4.locator('#statsTable tbody tr[data-group-key] td:first-child').text_content().strip() == '1'
+                        alpha_g1_stat = next(s for s in g1_all_stats if s['model'] == 'alpha_model_x')
+                        assert_board_summary(sp4, [alpha_g1_stat], True)
+                        alpha_non_arch = [v for r in sum_rounds if not r['archive_only'] for v in r['lanes'] if not v.get('archive_only') and v['model'] == 'alpha_model_x']
+                        assert len(alpha_non_arch) == 4
+                        assert_totals(alpha_non_arch)
+                        tot_a_txt = sp4.locator('#histTotals').text_content()
+                        assert '当时估算：¥2.6000' in tot_a_txt and '现价汇总不完整' not in tot_a_txt and '当时汇总不完整' not in tot_a_txt, tot_a_txt
+                        expect(sp4.locator('#histTotals .cost-summary-card')).to_have_attribute('data-now-complete', 'true')
+                        expect(sp4.locator('#histTotals .cost-summary-card')).to_have_attribute('data-start-complete', 'true')
+
+                        # Attempts tab + boardSummary also reflect only visible matching rows in selected group.
+                        sp4.locator('#boardTabAttempts').click()
+                        att_rows = sp4.locator('#attemptsTable tbody tr[data-side]')
+                        expect(att_rows).to_have_count(3)
+                        assert att_rows.evaluate_all('rows => rows.map(r => r.dataset.side)') == ['A', 'A', 'A']
+                        assert all('beta_model_y' not in t for t in att_rows.all_text_contents())
+                        alpha_g1_att = [a for a in sum_attempts if group_key_json(a) == g1_skey and a['model'] == 'alpha_model_x']
+                        assert_board_summary(sp4, alpha_g1_att, False)
+
+                        # Archive-only round run id matches zero summary seats (archive excluded).
+                        sp4.locator('#boardTabStats').click()
+                        sp4.locator('#histSearch').fill('20261228-120000-000004')
+                        assert_totals([])
+                        assert '暂无匹配席位记录' in sp4.locator('#histTotals').text_content()
+                        assert_board_summary(sp4, [], True)
+
+                        # Task filter + keyword narrows totals, group and summary together; reset restores.
+                        sp4.locator('#histResetFilter').click()
+                        sp4.locator('#histTaskFilter').select_option('timer-led')
+                        assert json.loads(sp4.locator('#boardGroupSelect').input_value())[0] == 'timer-led'
+                        t2_stats = [s for s in sum_stats if s['task_id'] == 'timer-led']
+                        assert_board_summary(sp4, t2_stats, True)
+                        assert_totals(matched_non_archive_lanes([r for r in sum_rounds if r['task_id'] == 'timer-led']))
+                        sp4.locator('#histSearch').fill('alpha_model_x')
+                        a_g2_stats = [s for s in t2_stats if s['model'] == 'alpha_model_x']
+                        assert_board_summary(sp4, a_g2_stats, True)
+                        assert sp4.locator('#statsTable tbody tr[data-group-key]').count() == 0
+                        assert sp4.locator('#observeTable tbody tr[data-group-key]').count() == 1
+                        a_t2_lanes = [v for r in sum_rounds if r['task_id'] == 'timer-led' and not r['archive_only'] for v in r['lanes'] if not v.get('archive_only') and v['model'] == 'alpha_model_x']
+                        assert_totals(a_t2_lanes)
+
+                        # Difficulty filter narrows non-archive seats by difficulty; reset restores full non-archive seats.
+                        sp4.locator('#histResetFilter').click()
+                        sp4.locator('#histDiffFilter').select_option(t1_diff)
+                        assert_totals(matched_non_archive_lanes([r for r in sum_rounds if r['task_difficulty'] == t1_diff]))
+                        sp4.locator('#histResetFilter').click()
+                        assert sp4.locator('#histSearch').input_value() == '' and sp4.locator('#histTaskFilter').input_value() == '' and sp4.locator('#histDiffFilter').input_value() == ''
+                        assert_totals(all_non_arch)
+                        assert_board_summary(sp4, g1_all_stats, True)
+
+                        # /history-records keeps round-level note search and full-lane totals (incl. archive).
+                        sp4.goto(base_url + '/history-records', wait_until='domcontentloaded')
+                        expect(sp4.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                        sp4.locator('#histSearch').fill('轮次备注关键词')
+                        expect(sp4.locator('#historyTable button[data-delete-run]')).to_have_count(len(sum_rounds))
+                        rec_ins, rec_cached, rec_out, _, _ = lane_totals_values([v for r in sum_rounds for v in r['lanes']])
+                        assert f'输入+输出 {fmt_tok(rec_ins + rec_out)}' in sp4.locator('#histTotals').text_content()
+                        assert '含历史档案' in sp4.locator('#totalsCaption').text_content()
+                        sp4.locator('#histResetFilter').click()
+                        expect(sp4.locator('#historyTable button[data-delete-run]')).to_have_count(len(sum_rounds))
+                        assert s4_errors == [], s4_errors
+                    finally:
+                        sctx4.close()
 
                     # Hostile strings in history payload remain text only on both pages.
                     xctx = browser.new_context(viewport={'width': 1280, 'height': 900})
@@ -587,17 +1252,19 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     xp_errors = []
                     xp.on('pageerror', lambda e: xp_errors.append(str(e)))
                     xp.goto(base_url+'/leaderboard', wait_until='domcontentloaded')
-                    expect(xp.locator('#statsTable')).to_contain_text('<img src=x')
-                    assert xp.locator('#historyTable img, #historyTable script, #statsTable img, #statsTable script, #histTaskFilter option img').count() == 0
+                    xp.locator('#statsBoardPanel button[data-detail-key]').first.click()
+                    expect(xp.locator('#statsBoardPanel')).to_contain_text('<img src=x')
+                    expect(xp.locator('#statsBoardPanel .stats-detail-row')).to_be_visible()
+                    assert xp.locator('#historyTable img, #historyTable script, #statsBoardPanel img, #statsBoardPanel script, #histTaskFilter option img').count() == 0
                     assert xp.evaluate('window.__xss || 0') == 0 and xp_errors == [], (xp_errors,)
                     xp.locator('#boardTabAttempts').click()
                     expect(xp.locator('#attemptsTable')).to_contain_text('<img src=x')
-                    assert '<img src=x' in xp.locator('#attemptGroupSelect').text_content()
-                    assert xp.locator('#attemptsTable img, #attemptsTable script, #attemptGroupSelect option img, #statsTable img').count() == 0
+                    assert '<img src=x' in xp.locator('#boardGroupSelect').text_content()
+                    assert xp.locator('#attemptsTable img, #attemptsTable script, #boardGroupSelect option img, #statsBoardPanel img, #statsBoardPanel script').count() == 0
                     assert xp.evaluate('window.__xss || 0') == 0 and xp_errors == [], (xp_errors,)
                     xp.goto(base_url+'/history-records', wait_until='domcontentloaded')
                     expect(xp.locator('#historyTable')).to_contain_text('<img src=x')
-                    assert xp.locator('#historyTable img, #historyTable script, #statsTable img, #statsTable script, #histTaskFilter option img').count() == 0
+                    assert xp.locator('#historyTable img, #historyTable script, #statsBoardPanel img, #statsBoardPanel script, #histTaskFilter option img').count() == 0
                     assert xp.evaluate('window.__xss || 0') == 0 and xp_errors == [], (xp_errors,)
                     xctx.close()
 
@@ -622,7 +1289,9 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     ep.locator('#boardTabAttempts').click()
                     expect(ep.locator('#attemptsTable')).to_contain_text('暂无符合收录口径的单次成绩')
                     assert ep.locator('#attemptsTable tbody tr[data-side]').count() == 0
-                    assert ep.locator('#attemptGroupSelect option').count() == 1
+                    assert ep.locator('#boardGroupSelect option').count() == 1
+                    expect(ep.locator('#boardGroupSelect')).to_be_disabled()
+                    assert ep.locator('#boardGroupSelect').text_content().strip() == '无匹配的同口径分组'
                     assert ep_errors == [] and ep_starts == [] and start_posts == [], (ep_errors, ep_starts, start_posts)
                     ep.locator('#emptyHistory a[href="/arena?new=1"]').click()
                     expect(ep).to_have_url(base_url+'/arena?new=1')

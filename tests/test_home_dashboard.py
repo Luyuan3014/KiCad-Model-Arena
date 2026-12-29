@@ -176,12 +176,39 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert '未分胜负' in failed.locator('.home-verdict-line').text_content()
                     assert 'A 组分项领先' in failed.locator('.home-verdict-note').text_content()
                     assert failed.locator('.home-replay').get_attribute('href') == '/rounds/20261225-100000-000006'
+                    def hkey(s):
+                        return json.dumps([s.get('task_id'), s.get('task_version'), s.get('score_version'), s.get('limit')], ensure_ascii=False, separators=(',', ':'))
+                    official_keys = []
+                    for s in hist_api['stats']:
+                        if s.get('rank') is not None and s.get('sufficient_sample') is not False and hkey(s) not in official_keys:
+                            official_keys.append(hkey(s))
+                    assert official_keys, hist_api['stats']
+                    assert '同口径分组内按实际成功率排名，有效交卷 ≥ 3 进入正式榜' in page.locator('#homeBoardTitle').locator('..').text_content()
+                    expect(page.locator('#homeBoardPicker')).to_be_visible()
+                    page.locator('#homeBoardGroup').select_option(official_keys[0])
                     keys = page.locator('.home-board-row').evaluate_all('els => els.map(e => e.dataset.groupKey)')
-                    assert len(set(keys)) == 1 and 1 <= len(keys) <= 5, keys
-                    if page.locator('#homeBoardPicker').is_visible():
-                        page.locator('#homeBoardGroup').select_option(index=1)
+                    assert len(set(keys)) == 1 and keys[0] == official_keys[0] and 1 <= len(keys) <= 5, keys
+                    exp_off = [s for s in hist_api['stats'] if hkey(s) == official_keys[0] and s.get('rank') is not None and s.get('sufficient_sample') is not False][:5]
+                    assert page.locator('.home-board-row .board-rank').all_text_contents() == [str(s['rank']) for s in exp_off]
+                    assert page.locator('.home-board-row').evaluate_all('els => els.map(e => e.dataset.rank)') == [str(s['rank']) for s in exp_off]
+                    assert page.locator('.home-board-row .board-rate b').all_text_contents() == [
+                        f"{(s['success_rate'] if s.get('success_rate') is not None else s.get('pass_rate')) * 100:.1f}%" for s in exp_off]
+                    for row, s in zip(page.locator('.home-board-row').all(), exp_off):
+                        assert row.locator('.board-rate small').text_content() == f"合格 {s['passes']} / 测试 {s['rounds']}"
+                    assert '按实际成功率（通过/测试次数）排名，仅展示达到门槛的正式 Top 5' in page.locator('#homeBoardScope').text_content()
+                    if len(official_keys) > 1:
+                        page.locator('#homeBoardGroup').select_option(official_keys[1])
                         keys2 = page.locator('.home-board-row').evaluate_all('els => els.map(e => e.dataset.groupKey)')
-                        assert len(set(keys2)) == 1 and 1 <= len(keys2) <= 5, keys2
+                        assert keys2 and len(set(keys2)) == 1 and keys2[0] == official_keys[1], keys2
+                    obs_only = {}
+                    for s in hist_api['stats']:
+                        obs_only.setdefault(hkey(s), []).append(s)
+                    obs_key = next((k for k, rows in obs_only.items() if all(s.get('rank') is None or s.get('sufficient_sample') is False for s in rows)), None)
+                    if obs_key:
+                        page.locator('#homeBoardGroup').select_option(obs_key)
+                        assert page.locator('.home-board-row').count() == 0
+                        assert '该分组暂无达到排名门槛（有效交卷 ≥ 3）的模型' in page.locator('#homeLeaderboard').text_content()
+                        assert f"有 {len(obs_only[obs_key])} 个模型样本不足" in page.locator('#homeLeaderboard').text_content()
                     assert page.locator('.home-rec-card').count() == 3
                     assert page.locator('.home-rec-card .home-rec-topo svg').count() == 3
                     rec_link = page.locator('#homeRecommended a[data-rec-task]').first
@@ -331,17 +358,95 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     # Single-group board hides the group picker; empty/failed data has clear states.
                     gctx = browser.new_context(viewport={'width': 1280, 'height': 900})
                     gp = gctx.new_page()
+                    off0 = next(s for s in hist_api['stats'] if s.get('rank') is not None and s.get('sufficient_sample') is not False)
+                    sg_key = (off0['task_id'], off0['task_version'], off0['score_version'], off0['limit'])
+
                     def single_group(route):
                         data = copy.deepcopy(hist_api)
-                        key = (hist_api['stats'][0]['task_id'], hist_api['stats'][0]['task_version'], hist_api['stats'][0]['score_version'], hist_api['stats'][0]['limit'])
-                        data['stats'] = [s for s in data['stats'] if (s['task_id'], s['task_version'], s['score_version'], s['limit']) == key]
+                        data['stats'] = [s for s in data['stats'] if (s['task_id'], s['task_version'], s['score_version'], s['limit']) == sg_key]
                         route.fulfill(status=200, content_type='application/json; charset=utf-8', body=json.dumps(data, ensure_ascii=False))
                     gp.route('**/history', single_group)
                     gp.goto(base + '/', wait_until='domcontentloaded')
                     expect(gp.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
                     expect(gp.locator('#homeBoardPicker')).to_be_hidden()
                     assert gp.locator('#homeLeaderboard .home-board-row').count() >= 1
+                    exp_ranks = [str(s['rank']) for s in hist_api['stats'] if (s['task_id'], s['task_version'], s['score_version'], s['limit']) == sg_key and s.get('rank') is not None and s.get('sufficient_sample') is not False][:5]
+                    assert gp.locator('.home-board-row .board-rank').all_text_contents() == exp_ranks
                     gctx.close()
+
+                    # Top 5 uses official rank/success_rate, excludes observation rows, and separates scope keys.
+                    t5ctx = browser.new_context(viewport={'width': 1280, 'height': 900})
+                    t5p = t5ctx.new_page()
+                    t5_errors = []
+                    t5p.on('pageerror', lambda e: t5_errors.append(str(e)))
+
+                    def top5_history(route):
+                        data = copy.deepcopy(hist_api)
+
+                        def st(model, rank, sufficient, sr, pr, passes, rounds, tid='led-chaser', tv=1, lim=1200):
+                            return dict(model=model, name=model, effort='high', rank=rank, sufficient_sample=sufficient,
+                                        success_rate=sr, pass_rate=pr, passes=passes, valid_lanes=rounds, rounds=rounds,
+                                        task_id=tid, task_version=tv, score_version=3, limit=lim,
+                                        task_title='五灯流水板' if tid == 'led-chaser' else '测试赛题',
+                                        median_score=80, median_seconds=100, wins=1, losses=1, draws=0)
+
+                        items_a = [
+                            st('obs_decoy_model', None, False, 1.0, 1.0, 1, 2),
+                            st('tie_a_model', 1, True, 0.5, 1.0, 2, 4),
+                            st('tie_b_model', 1, True, 0.5, 1.0, 2, 4),
+                            st('third_model', 3, True, 0.4, 0.5, 2, 5),
+                            st('fourth_model', 4, True, 0.25, 0.3, 1, 4),
+                            st('fifth_model', 5, True, 0.2, 0.5, 1, 5),
+                            st('sixth_model', 6, True, 0.1, 0.5, 1, 10),
+                            st('obs_tail_model', None, False, 0.9, 1.0, 1, 3),
+                        ]
+                        legacy = st('legacy_cached_model', None, True, 0.3, 0.6, 3, 10, tid='led-chaser', tv=2, lim=1200)
+                        del legacy['rank']
+                        items_b = [st('tv2_ranked_model', 1, True, 0.8, 1.0, 4, 5, tid='led-chaser', tv=2, lim=1200), legacy]
+                        items_c = [st('obs_only_limit_model', None, False, 1.0, 1.0, 2, 2, tid='led-chaser', tv=1, lim=1800)]
+                        data['stats'] = items_a + items_b + items_c
+                        route.fulfill(status=200, content_type='application/json; charset=utf-8', body=json.dumps(data, ensure_ascii=False))
+
+                    t5p.route('**/history', top5_history)
+                    t5p.goto(base + '/', wait_until='domcontentloaded')
+                    expect(t5p.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                    expect(t5p.locator('#homeBoardPicker')).to_be_visible()
+                    opt_vals = t5p.locator('#homeBoardGroup option').evaluate_all('opts => opts.map(o => o.value)')
+                    assert len(opt_vals) == 3 and len(set(opt_vals)) == 3, opt_vals
+                    assert json.loads(opt_vals[0]) == ['led-chaser', 1, 3, 1200] and json.loads(opt_vals[1]) == ['led-chaser', 2, 3, 1200] and json.loads(opt_vals[2]) == ['led-chaser', 1, 3, 1800], opt_vals
+                    opt_labels = t5p.locator('#homeBoardGroup option').all_text_contents()
+                    assert opt_labels[0] == '五灯流水板 · 题目 v1 · 评分 v3 · 限时 20:00', opt_labels
+                    assert '限时 20:00' in t5p.locator('#homeBoardScope').text_content() and '限时 30:00' not in t5p.locator('#homeBoardScope').text_content()
+                    rows5 = t5p.locator('.home-board-row')
+                    assert rows5.count() == 5
+                    assert rows5.evaluate_all('els => els.map(e => e.dataset.model)') == ['tie_a_model', 'tie_b_model', 'third_model', 'fourth_model', 'fifth_model']
+                    assert t5p.locator('.home-board-row .board-rank').all_text_contents() == ['1', '1', '3', '4', '5']
+                    assert rows5.evaluate_all('els => els.map(e => e.dataset.rank)') == ['1', '1', '3', '4', '5']
+                    assert 'obs_decoy_model' not in t5p.locator('#homeLeaderboard').text_content()
+                    assert 'sixth_model' not in t5p.locator('#homeLeaderboard').text_content()
+                    tie_rate = t5p.locator('.home-board-row[data-model="tie_a_model"] .board-rate')
+                    assert tie_rate.locator('b').text_content() == '50.0%'
+                    assert tie_rate.locator('small').text_content() == '合格 2 / 测试 4'
+                    more_note = t5p.locator('#homeLeaderboard .home-board-more-note')
+                    assert more_note.count() == 1 and more_note.get_attribute('class').find('home-board-row') == -1
+                    assert '另有 2 组样本不足' in more_note.text_content()
+
+                    t5p.locator('#homeBoardGroup').select_option(opt_vals[2])
+                    assert t5p.locator('.home-board-row').count() == 0
+                    assert '该分组暂无达到排名门槛（有效交卷 ≥ 3）的模型' in t5p.locator('#homeLeaderboard').text_content()
+                    assert '有 1 个模型样本不足' in t5p.locator('#homeLeaderboard').text_content()
+                    assert t5p.locator('#homeLeaderboard .board-rank').count() == 0
+                    assert t5p.locator('#homeLeaderboard .home-board-more-note').count() == 0
+
+                    t5p.locator('#homeBoardGroup').select_option(opt_vals[1])
+                    b_rows = t5p.locator('.home-board-row')
+                    assert b_rows.count() == 2
+                    assert b_rows.evaluate_all('els => els.map(e => e.dataset.taskVersion)') == ['2', '2']
+                    assert all(k == opt_vals[1] for k in b_rows.evaluate_all('els => els.map(e => e.dataset.groupKey)'))
+                    assert t5p.locator('#homeLeaderboard .home-board-more-note').count() == 0
+                    assert t5_errors == [], t5_errors
+                    t5ctx.close()
+                    print('Top 5 official rank, success_rate, observation and scope checks ok')
 
                     ectx = browser.new_context(viewport={'width': 1280, 'height': 900})
                     ep = ectx.new_page()

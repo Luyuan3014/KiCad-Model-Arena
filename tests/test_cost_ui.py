@@ -238,11 +238,27 @@ def main():
                             page.goto(base_url + '/leaderboard', wait_until='domcontentloaded')
                             expect(page.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
                             expect(page.locator('#statsTable')).to_be_visible()
-                            expect(page.locator('#statsTable thead')).to_contain_text('每个合格工程成本')
-                            expect(page.locator('#statsTable')).to_contain_text('¥0.0256')
-                            expect(page.locator('#statsTable')).to_contain_text('$0.0128')
-                            expect(page.locator('#statsTable')).to_contain_text('无合格工程')
-                            expect(page.locator('#statsTable')).to_contain_text('用量')
+                            assert page.locator('#statsTable thead th').count() == 8
+                            expect(page.locator('#statsTable thead')).to_contain_text('详情')
+                            expect(page.locator('#statsTable thead')).to_contain_text('成本')
+                            assert '每个合格工程成本' not in page.locator('#statsTable thead').text_content()
+                            assert '¥0.0256' not in page.locator('#statsTable').text_content()
+                            for tsel in ('#statsTable', '#observeTable'):
+                                btns = page.locator(f'{tsel} tbody button[data-detail-key]')
+                                for i in range(btns.count()):
+                                    btns.nth(i).click()
+                            detail_rows = page.locator('#statsBoardPanel tr.stats-detail-row')
+                            assert detail_rows.count() > 0
+                            for dtr in detail_rows.all():
+                                expect(dtr).to_be_visible()
+                            panel_txt = page.locator('#statsBoardPanel').text_content()
+                            for tok in ('每个合格工程成本', '¥0.0256', '$0.0128', '无合格工程', '用量'):
+                                assert tok in panel_txt, (tok, panel_txt[:600])
+                            first_btn = page.locator('#statsBoardPanel tbody button[data-detail-key]').first
+                            first_key = first_btn.get_attribute('data-detail-key')
+                            first_btn.click()
+                            expect(page.locator(f'tr.stats-detail-row[data-detail-for="{first_key}"]')).to_have_count(0)
+                            expect(first_btn).to_have_attribute('aria-expanded', 'false')
 
                             # E) Final frontend rework checks: badInput blocking, partial totals flags, costAtStartHtml no-price mislabel.
                             # 1) Sequential '1e' yields value='' and badInput=true: must block start button and POST sending.
