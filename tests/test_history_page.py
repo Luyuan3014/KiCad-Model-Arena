@@ -93,16 +93,23 @@ def js_num(v):
 
 def assert_board_summary(page, rows, is_stats):
     models = len({r['model'] for r in rows})
-    tests = sum(int(s['rounds']) for s in rows) if is_stats else len(rows)
+    n = sum(int(s['rounds']) for s in rows) if is_stats else len(rows)
     passes = sum(int(s['passes']) for s in rows) if is_stats else sum(1 for a in rows if a.get('passed') is True)
-    rate = js_pct(passes / tests) if tests else '—'
-    for key, expected in (('models', str(models)), ('tests', str(tests)), ('passes', str(passes)), ('rate', rate)):
+    rate = js_pct(passes / n) if n else '—'
+    for key, expected in (('models', str(models)), ('tests', str(n)), ('passes', str(passes)), ('rate', rate)):
         loc = page.locator(f'#boardSummary [data-summary="{key}"]')
         assert loc.count() == 1, (key, loc.count())
         got = loc.locator('strong').text_content().strip()
         assert got == expected, (key, got, expected)
-    rate_small = page.locator('#boardSummary [data-summary="rate"] small').text_content()
-    assert f'{passes} / {tests}' in rate_small and '合格/测试' in rate_small, rate_small
+    assert page.locator('#boardSummary [data-summary="tests"] span').text_content() == ('测试次数' if is_stats else '有效交卷数')
+    rate_card = page.locator('#boardSummary [data-summary="rate"]')
+    assert rate_card.locator('span').text_content() == ('实际成功率' if is_stats else '交卷通过率')
+    rate_small = rate_card.locator('small').text_content()
+    assert f'{passes} / {n}' in rate_small and ('合格/全部出场' if is_stats else '合格/有效交卷') in rate_small, rate_small
+    assert '非排名成功率' in (rate_card.get_attribute('title') or '')
+    sum_txt = page.locator('#boardSummary').text_content()
+    for bad in ('passes', 'rounds', 'rank_', '#'):
+        assert bad not in sum_txt, (bad, sum_txt)
 
 
 def assert_stats_in_group(page, hist):

@@ -165,14 +165,16 @@ function statDetailHtml(s,cur){
 function renderBoardSummary(statRows,attemptRows){
  const isStats=boardTab==='stats',rows=isStats?statRows:attemptRows;
  const models=new Set(rows.map(r=>r.model)).size;
- const tests=isStats?rows.reduce((sum,s)=>sum+(Number(s.rounds)||0),0):rows.length;
+ const n=isStats?rows.reduce((sum,s)=>sum+(Number(s.rounds)||0),0):rows.length;
  const passes=isStats?rows.reduce((sum,s)=>sum+(Number(s.passes)||0),0):rows.filter(a=>a.passed===true).length;
- const rate=tests?passes/tests:null;
+ const rate=n?passes/n:null;
  $('#boardSummary').innerHTML=
   '<div data-summary="models"><span class="muted">参赛模型</span><strong>'+models+'</strong><small class="muted">当前分组与筛选内去重模型数</small></div>'+
-  '<div data-summary="tests"><span class="muted">测试次数</span><strong>'+tests+'</strong><small class="muted">'+(isStats?'可见模型 rounds 之和':'当前可见成绩条数')+'</small></div>'+
-  '<div data-summary="passes"><span class="muted">合格工程</span><strong>'+passes+'</strong><small class="muted">'+(isStats?'可见模型 passes 之和':'硬门槛通过条数')+'</small></div>'+
-  '<div data-summary="rate" title="实际成功率 = 合格工程 / 测试次数"><span class="muted">成功率</span><strong>'+(rate===null?'—':pct(rate))+'</strong><small class="muted">合格/测试：'+passes+' / '+tests+'</small></div>';
+  '<div data-summary="tests"><span class="muted">'+(isStats?'测试次数':'有效交卷数')+'</span><strong>'+n+'</strong><small class="muted">'+(isStats?'可见模型全部出场次数之和':'可见的正常交卷且复核完整成绩条数')+'</small></div>'+
+  '<div data-summary="passes"><span class="muted">合格工程</span><strong>'+passes+'</strong><small class="muted">'+(isStats?'可见模型通过硬门槛的工程数':'通过硬门槛的成绩条数')+'</small></div>'+
+  (isStats
+   ?'<div data-summary="rate" title="实际成功率 = 合格工程占全部出场次数的比例（非排名成功率）"><span class="muted">实际成功率</span><strong>'+(rate===null?'—':pct(rate))+'</strong><small class="muted">合格/全部出场：'+passes+' / '+n+'</small></div>'
+   :'<div data-summary="rate" title="交卷通过率 = 合格工程占有效交卷次数的比例（非排名成功率）"><span class="muted">交卷通过率</span><strong>'+(rate===null?'—':pct(rate))+'</strong><small class="muted">合格/有效交卷：'+passes+' / '+n+'</small></div>');
 }
 function toggleStatDetail(btn){
  const key=btn.dataset.detailKey,tr=btn.closest('tr');
