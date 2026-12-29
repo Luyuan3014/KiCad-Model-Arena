@@ -49,7 +49,7 @@ function syncHistoryView(){
  $('#leaderboardPanel').hidden=IS_RECORDS;
  $('#recordsPanel').hidden=!IS_RECORDS;
  $('#histFootLeaderboard').hidden=IS_RECORDS;
- if($('#totalsCaption'))$('#totalsCaption').textContent=IS_RECORDS?'Token 与成本汇总：按当前显示轮次的全部席位累加（含历史档案）':'Token 与成本汇总不含历史档案：按当前筛选匹配的非归档席位逐个累加（只计命中席位，不含未命中对手席位）';
+ if($('#totalsCaption'))$('#totalsCaption').textContent=IS_RECORDS?'Token 与成本汇总：按当前显示轮次的全部席位累加（含历史档案）':'Token 与成本汇总不含历史档案：只累加当前选中分组内筛选命中的非归档席位（含超时等全部实际消耗，只计命中席位、不含未命中对手席位）；无匹配分组时不统计';
  if(IS_RECORDS)$('#viewRecordsLink').setAttribute('aria-current','page');else $('#viewRecordsLink').removeAttribute('aria-current');
  if(IS_RECORDS)$('#viewLeaderboardLink').removeAttribute('aria-current');else $('#viewLeaderboardLink').setAttribute('aria-current','page');
 }
@@ -313,7 +313,7 @@ function renderHistory(){
   :data.rounds.filter(r=>(r.lanes||[]).some(v=>laneMatchesQuery(v,r,tf,df,needles,laneCurName(v))));
  const matchedLanes=[];
  if(IS_RECORDS){for(const r of rrows)for(const v of (r.lanes||[]))matchedLanes.push(v);}
- else{for(const r of data.rounds)for(const v of (r.lanes||[]))if(laneMatchesLaneFilter(v,r,tf,df,needles,laneCurName(v)))matchedLanes.push(v);}
+ else if(activeGroup){for(const r of data.rounds)for(const v of (r.lanes||[]))if(attemptGroupKey(v)===activeGroup.key&&laneMatchesLaneFilter(v,r,tf,df,needles,laneCurName(v)))matchedLanes.push(v);}
  const cur=data.pricing?.currency||'¥',T=filteredTotals(matchedLanes);
  const inPct=T.input?T.cached/T.input:0,outPct=(T.input+T.output)?T.output/(T.input+T.output):0;
  $('#histTotals').innerHTML=

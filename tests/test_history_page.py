@@ -126,6 +126,19 @@ def rank_rate_expected(s):
     return f'{rs * 100:.1f}%', f'合格 {p} / 应计 {ra}', f'排名成功率：{rs * 100:.6f}%（{p}/{ra}）'
 
 
+def group_scope_lanes(rounds, key, model=None):
+    out = []
+    for r in rounds:
+        if r.get('archive_only'):
+            continue
+        for v in r['lanes']:
+            if v.get('archive_only') or group_key_json(v) != key:
+                continue
+            if model is None or v.get('model') == model:
+                out.append(v)
+    return out
+
+
 BANNED_UI_JARGON = ('四元组', 'passes', 'rounds', 'rank_', 'success_rate', 'pass_rate', 'valid_lanes',
                     '#histTotals', '#boardSummary', '恒等式', '回退全局', '前端尊重后端',
                     'ranking-review.json', 'score_version=')
@@ -241,7 +254,6 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert page.locator('.history-controls details.rules').first.evaluate('el => el.open') is False
 
                     hist = api_json('/history')
-                    ins, cached, cost = expected_totals_text(hist['rounds'])
                     assert page.locator('#attemptGroupSelect').count() == 0
                     assert page.locator('#boardGroupPicker').is_visible()
                     assert page.locator('#boardGroupSelect').is_enabled()
@@ -250,8 +262,12 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     expect(page.locator('#boardSummary')).to_be_visible()
                     first_key = assert_stats_in_group(page, hist)
                     assert len(stats_in_group(hist, first_key)) < len(hist['stats'])
+                    g_lanes = group_scope_lanes(hist['rounds'], first_key)
+                    assert 0 < len(g_lanes) < len(matched_non_archive_lanes(hist['rounds']))
+                    ins, cached, _, cost, _ = lane_totals_values(g_lanes)
                     tot_txt = page.locator('#histTotals').text_content()
                     assert fmt_tok(ins) in tot_txt and fmt_tok(cached) in tot_txt and f'¥{cost:.4f}' in tot_txt, tot_txt
+                    assert f'现价已覆盖全部 {len(g_lanes)} 个匹配席位' in tot_txt, tot_txt
                     assert page.locator('#histTaskFilter option').count() == len(tasks.REGISTRY) + 1
                     assert page.locator('#histFootLeaderboard').is_visible()
 
@@ -1204,7 +1220,9 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                         assert_board_summary(sp4, g1_all_stats, True)
                         all_non_arch = matched_non_archive_lanes(sum_rounds)
                         assert len(all_non_arch) == 9, len(all_non_arch)
-                        assert_totals(all_non_arch)
+                        g1_lanes = group_scope_lanes(sum_rounds, g1_skey)
+                        assert len(g1_lanes) == 7, len(g1_lanes)
+                        assert_totals(g1_lanes)
 
                         # Keyword matching model A only counts A non-archive seats (not rival B, not archive round/lane).
                         sp4.locator('#histSearch').fill('alpha_model_x')
@@ -1215,9 +1233,11 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                         assert_board_summary(sp4, [alpha_g1_stat], True)
                         alpha_non_arch = [v for r in sum_rounds if not r['archive_only'] for v in r['lanes'] if not v.get('archive_only') and v['model'] == 'alpha_model_x']
                         assert len(alpha_non_arch) == 4
-                        assert_totals(alpha_non_arch)
+                        alpha_g1_lanes = group_scope_lanes(sum_rounds, g1_skey, model='alpha_model_x')
+                        assert len(alpha_g1_lanes) == 3
+                        assert_totals(alpha_g1_lanes)
                         tot_a_txt = sp4.locator('#histTotals').text_content()
-                        assert '当时估算：¥2.6000' in tot_a_txt and '现价汇总不完整' not in tot_a_txt and '当时汇总不完整' not in tot_a_txt, tot_a_txt
+                        assert '当时估算：¥2.4000' in tot_a_txt and '现价汇总不完整' not in tot_a_txt and '当时汇总不完整' not in tot_a_txt, tot_a_txt
                         expect(sp4.locator('#histTotals .cost-summary-card')).to_have_attribute('data-now-complete', 'true')
                         expect(sp4.locator('#histTotals .cost-summary-card')).to_have_attribute('data-start-complete', 'true')
 
@@ -1229,12 +1249,15 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                         assert all('beta_model_y' not in t for t in att_rows.all_text_contents())
                         alpha_g1_att = [a for a in sum_attempts if group_key_json(a) == g1_skey and a['model'] == 'alpha_model_x']
                         assert_board_summary(sp4, alpha_g1_att, False)
+                        assert_totals(alpha_g1_lanes)
 
                         # Archive-only round run id matches zero summary seats (archive excluded).
                         sp4.locator('#boardTabStats').click()
                         sp4.locator('#histSearch').fill('20261228-120000-000004')
                         assert_totals([])
                         assert '暂无匹配席位记录' in sp4.locator('#histTotals').text_content()
+                        assert sp4.locator('#histTotals strong').first.text_content().strip() == '0'
+                        assert sp4.locator('#histTotals .cost-summary-card strong').text_content().strip() == '—'
                         assert_board_summary(sp4, [], True)
 
                         # Task filter + keyword narrows totals, group and summary together; reset restores.
@@ -1255,10 +1278,11 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                         # Difficulty filter narrows non-archive seats by difficulty; reset restores full non-archive seats.
                         sp4.locator('#histResetFilter').click()
                         sp4.locator('#histDiffFilter').select_option(t1_diff)
-                        assert_totals(matched_non_archive_lanes([r for r in sum_rounds if r['task_difficulty'] == t1_diff]))
+                        assert sp4.locator('#boardGroupSelect').input_value() == g1_skey
+                        assert_totals(g1_lanes)
                         sp4.locator('#histResetFilter').click()
                         assert sp4.locator('#histSearch').input_value() == '' and sp4.locator('#histTaskFilter').input_value() == '' and sp4.locator('#histDiffFilter').input_value() == ''
-                        assert_totals(all_non_arch)
+                        assert_totals(g1_lanes)
                         assert_board_summary(sp4, g1_all_stats, True)
 
                         # /history-records keeps round-level note search and full-lane totals (incl. archive).
@@ -1389,6 +1413,142 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     finally:
                         p0ctx.close()
                     print('P0 rank rate main column, hover precision, null/legacy and copy checks ok')
+
+                    # P1-1 & P1-2 synthetic checks: tab-specific 4 summary cards and group+seat-scoped Token/cost totals.
+                    c1ctx = browser.new_context(viewport={'width': 1440, 'height': 960})
+                    p1p = c1ctx.new_page()
+                    p1p.set_default_timeout(10000)
+                    p1_errors = []
+                    p1p.on('pageerror', lambda e: p1_errors.append(str(e)))
+
+                    def c_lane(model, lim, tin, tc, tout, cost, cstart, passed, score, status='已交卷', archive=False):
+                        return dict(model=model, effort='high', status=status, score=None if archive else score,
+                                    score_version=3, task_version=1, task_id='led-chaser', limit=lim,
+                                    passed=None if archive else passed, audit_status='archive' if archive else 'complete',
+                                    archive_only=archive, seconds=60, score_detail=[], groups={},
+                                    tokens={'input': tin, 'cached': tc, 'output': tout, 'total': tin + tout},
+                                    cost=cost, cost_complete=True, usage_state='complete',
+                                    cost_at_start=cstart, cost_at_start_currency=('¥' if cstart is not None else None),
+                                    cost_at_start_complete=(cstart is not None))
+
+                    t_diff = tasks.get_task('led-chaser')['difficulty'] or ''
+                    t_title = tasks.get_task('led-chaser')['title']
+                    cost_rounds, cost_attempts = [], []
+
+                    def add_cr(rid, lim, la, lb, arch=False):
+                        cost_rounds.append(dict(run=rid, lanes=[la, lb], task_id='led-chaser', task_version=1,
+                                                score_version=3, task_title=t_title, task_difficulty=t_diff,
+                                                archive_only=arch, legacy=arch, winner=None, counted=False, note=''))
+                        if not arch:
+                            for side, v in zip('AB', (la, lb)):
+                                if v['status'] == '已交卷' and not v.get('archive_only'):
+                                    cost_attempts.append(dict(run=rid, side=side, model=v['model'], name=v['model'],
+                                        effort=v['effort'], task_id='led-chaser', task_version=1, score_version=3,
+                                        limit=lim, task_title=t_title, task_difficulty=t_diff, score=v['score'],
+                                        passed=v['passed'], seconds=60, cost=v['cost'], rank=1))
+
+                    for i in range(5):
+                        passed_a = i < 3
+                        la = c_lane('m_p11_cost', 600, 10000, 2000, 2000, 0.2, 0.1, passed_a,
+                                    90 if passed_a else None, '已交卷' if passed_a else '已超时')
+                        lb = c_lane('m_rival_other', 600, 77777, 1000, 1000, 7.0, 7.0, False, 40)
+                        add_cr(f'20261228-15000{i + 1}-00000{i + 1}', 600, la, lb)
+                    add_cr('20261228-150006-000006', 900,
+                           c_lane('m_p11_cost', 900, 10000, 1000, 500, 0.04, None, True, 88),
+                           c_lane('m_rival_other', 900, 55555, 500, 500, 9.0, 9.0, False, 30))
+                    add_cr('20261228-150007-000007', 600,
+                           c_lane('m_p11_cost', 600, 999999, 0, 0, 99.0, 99.0, False, None, archive=True),
+                           c_lane('m_rival_other', 600, 999999, 0, 0, 99.0, 99.0, False, None, archive=True), arch=True)
+
+                    cost_stats = [
+                        mk_st('m_p11_cost', 1, True, 3, 5, 5, 0.6, 3, 0.6, 1.0, limit=600, median_score=90, best_score=90, avg_score=90, pass_time_n=3,
+                              attribution=dict(passed=3, hard_gate_failed=0, timeouts=2, stopped=0, errors=0, audit_incomplete=0, other=0)),
+                        mk_st('m_rival_other', 2, True, 0, 5, 5, 0.0, 5, 0.0, 0.0, limit=600, median_score=None, best_score=None, avg_score=None, pass_time_n=0,
+                              attribution=dict(passed=0, hard_gate_failed=5, timeouts=0, stopped=0, errors=0, audit_incomplete=0, other=0)),
+                        mk_st('m_p11_cost', None, False, 1, 1, 1, 1.0, 1, 1.0, 1.0, limit=900, median_score=88, best_score=88, avg_score=88, pass_time_n=1,
+                              attribution=dict(passed=1, hard_gate_failed=0, timeouts=0, stopped=0, errors=0, audit_incomplete=0, other=0)),
+                        mk_st('m_rival_other', None, False, 0, 1, 1, 0.0, 1, 0.0, 0.0, limit=900, median_score=None, best_score=None, avg_score=None, pass_time_n=0,
+                              attribution=dict(passed=0, hard_gate_failed=1, timeouts=0, stopped=0, errors=0, audit_incomplete=0, other=0)),
+                    ]
+                    g600_key = group_key_json(dict(task_id='led-chaser', task_version=1, score_version=3, limit=600))
+                    g900_key = group_key_json(dict(task_id='led-chaser', task_version=1, score_version=3, limit=900))
+                    cost_hist = dict(rounds=cost_rounds, stats=cost_stats, attempts=cost_attempts, pricing={'currency': '¥'}, totals={})
+
+                    try:
+                        p1p.route('**/history', lambda r: r.fulfill(
+                            status=200, content_type='application/json; charset=utf-8',
+                            body=json.dumps(cost_hist, ensure_ascii=False)))
+                        p1p.goto(base_url + '/leaderboard', wait_until='domcontentloaded')
+                        expect(p1p.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                        assert p1p.locator('#boardGroupSelect').input_value() == g600_key
+                        p1p.locator('#histSearch').fill('m_p11_cost')
+                        expect(p1p.locator('#boardGroupSelect option')).to_have_count(2)
+                        assert p1p.locator('#boardGroupSelect').input_value() == g600_key
+
+                        s_a600 = [s for s in cost_stats if s['limit'] == 600 and s['model'] == 'm_p11_cost']
+                        assert_board_summary(p1p, s_a600, True)
+                        assert p1p.locator('#boardSummary [data-summary="tests"] strong').text_content().strip() == '5'
+                        assert p1p.locator('#boardSummary [data-summary="rate"] strong').text_content().strip() == '60.0%'
+                        in_strong = p1p.locator('#histTotals strong').nth(0)
+                        assert ''.join(ch for ch in (in_strong.get_attribute('title') or '') if ch.isdigit()) == '50000'
+                        assert in_strong.text_content() == '50.0k'
+                        tot_g6 = p1p.locator('#histTotals').text_content()
+                        assert f'其中缓存 {fmt_tok(10000)}' in tot_g6 and f'输入+输出 {fmt_tok(60000)}' in tot_g6, tot_g6
+                        assert '¥1.0000' in tot_g6 and '当时估算：¥0.5000' in tot_g6
+                        assert '现价已覆盖全部 5 个匹配席位' in tot_g6 and '当时完整覆盖' in tot_g6
+                        assert p1p.locator('#histTotals .cost-summary-card').get_attribute('data-now-complete') == 'true'
+                        assert p1p.locator('#histTotals .cost-summary-card').get_attribute('data-start-complete') == 'true'
+
+                        p1p.locator('#boardTabAttempts').click()
+                        assert p1p.locator('#boardGroupSelect').input_value() == g600_key
+                        a_a600 = [a for a in cost_attempts if a['limit'] == 600 and a['model'] == 'm_p11_cost']
+                        assert len(a_a600) == 3
+                        assert_board_summary(p1p, a_a600, False)
+                        assert p1p.locator('#boardSummary [data-summary="tests"] strong').text_content().strip() == '3'
+                        assert p1p.locator('#boardSummary [data-summary="rate"] strong').text_content().strip() == '100.0%'
+                        assert ''.join(ch for ch in (p1p.locator('#histTotals strong').nth(0).get_attribute('title') or '') if ch.isdigit()) == '50000'
+                        assert '现价已覆盖全部 5 个匹配席位' in p1p.locator('#histTotals').text_content()
+
+                        p1p.locator('#boardGroupSelect').select_option(g900_key)
+                        assert p1p.locator('#boardGroupSelect').input_value() == g900_key
+                        in900 = p1p.locator('#histTotals strong').nth(0)
+                        assert ''.join(ch for ch in (in900.get_attribute('title') or '') if ch.isdigit()) == '10000'
+                        assert in900.text_content() == '10.0k'
+                        tot_g9 = p1p.locator('#histTotals').text_content()
+                        assert '¥0.0400' in tot_g9 and '现价已覆盖全部 1 个匹配席位' in tot_g9 and '当时汇总不完整' in tot_g9, tot_g9
+                        assert p1p.locator('#histTotals .cost-summary-card').get_attribute('data-now-complete') == 'true'
+                        assert p1p.locator('#histTotals .cost-summary-card').get_attribute('data-start-complete') == 'false'
+                        a_a900 = [a for a in cost_attempts if a['limit'] == 900 and a['model'] == 'm_p11_cost']
+                        assert_board_summary(p1p, a_a900, False)
+
+                        p1p.locator('#boardTabStats').click()
+                        assert p1p.locator('#boardGroupSelect').input_value() == g900_key
+                        s_a900 = [s for s in cost_stats if s['limit'] == 900 and s['model'] == 'm_p11_cost']
+                        assert_board_summary(p1p, s_a900, True)
+                        assert ''.join(ch for ch in (p1p.locator('#histTotals strong').nth(0).get_attribute('title') or '') if ch.isdigit()) == '10000'
+
+                        p1p.locator('#histSearch').fill('')
+                        assert ''.join(ch for ch in (p1p.locator('#histTotals strong').nth(0).get_attribute('title') or '') if ch.isdigit()) == str(10000 + 55555)
+                        assert '现价已覆盖全部 2 个匹配席位' in p1p.locator('#histTotals').text_content()
+                        p1p.locator('#boardGroupSelect').select_option(g600_key)
+                        assert ''.join(ch for ch in (p1p.locator('#histTotals strong').nth(0).get_attribute('title') or '') if ch.isdigit()) == str(50000 + 5 * 77777)
+                        assert '现价已覆盖全部 10 个匹配席位' in p1p.locator('#histTotals').text_content()
+
+                        p1p.locator('#histSearch').fill('20261228-150001-000001')
+                        assert p1p.locator('#boardGroupSelect').input_value() == g600_key
+                        assert ''.join(ch for ch in (p1p.locator('#histTotals strong').nth(0).get_attribute('title') or '') if ch.isdigit()) == str(10000 + 77777)
+                        assert '现价已覆盖全部 2 个匹配席位' in p1p.locator('#histTotals').text_content()
+
+                        p1p.locator('#histSearch').fill('no_such_token_xyz_999')
+                        expect(p1p.locator('#boardGroupSelect')).to_be_disabled()
+                        assert p1p.locator('#histTotals strong').nth(0).text_content().strip() == '0'
+                        assert p1p.locator('#histTotals .cost-summary-card strong').text_content().strip() == '—'
+                        assert '暂无匹配席位记录' in p1p.locator('#histTotals').text_content()
+                        assert_board_summary(p1p, [], True)
+                        assert p1_errors == [], p1_errors
+                    finally:
+                        c1ctx.close()
+                    print('P1 tab summary cards and group/seat-scoped Token/cost totals checks ok')
 
                     # Real backend + local ranking-review.json end-to-end check (isolated temp Runs, no mock of /history).
                     runs_rev = tmp/'runs_rev'
