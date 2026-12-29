@@ -47,6 +47,17 @@
  const minsec=t=>[Math.floor(Math.max(0,Number(t)||0)/60),Math.floor(Math.max(0,Number(t)||0))%60].map(n=>String(n).padStart(2,'0')).join(':');
  const fmtTok=n=>n===null||n===undefined?'—':n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e4?(n/1e3).toFixed(1)+'k':Number(n).toLocaleString();
  const pct=x=>x===null||x===undefined?'—':(x*100).toFixed(1)+'%';
+ const rankRate=s=>{
+  const attempts=s.rank_attempts===undefined?s.rounds:s.rank_attempts;
+  const raw=s.rank_success_rate!==undefined?s.rank_success_rate:(typeof attempts==='number'&&attempts>0?(Number(s.passes)||0)/attempts:null);
+  return {attempts,value:typeof raw==='number'&&Number.isFinite(raw)?raw:null};
+ };
+ const rankRateTitle=s=>{
+  const r=rankRate(s);
+  return r.value===null||!(typeof r.attempts==='number'&&r.attempts>0)
+   ?'排名成功率：—（应计次数为 0，暂无比例）'
+   :'排名成功率：'+(r.value*100).toFixed(6)+'%（'+(s.passes??0)+'/'+r.attempts+'）';
+ };
  const post=(path,body)=>fetch(path,{method:'POST',headers:{'X-Arena':'1',...(body!==undefined?{'Content-Type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body)});
  const costHtml=(c,t,cur)=>c!==null&&c!==undefined?'<span title="按当前单价估算，非账单">'+esc(cur)+Number(c).toFixed(4)+'</span>':(t?'<button type="button" class="linkbtn price-open" title="尚未配置该模型的 Token 单价，点击设置">未设单价</button>':'<span class="muted">—</span>');
  const costAtStartHtml=v=>{
@@ -345,6 +356,6 @@
   }
  }
 
- window.Platform=Object.freeze({$,esc,icon,minsec,fmtTok,pct,post,costHtml,costAtStartHtml,openPrice,openStatus:()=>{const b=$('#platformStatusBtn');if(b)b.click();},refreshState,syncState,getState:()=>shellState});
+ window.Platform=Object.freeze({$,esc,icon,minsec,fmtTok,pct,rankRate,rankRateTitle,post,costHtml,costAtStartHtml,openPrice,openStatus:()=>{const b=$('#platformStatusBtn');if(b)b.click();},refreshState,syncState,getState:()=>shellState});
  document.addEventListener('click',e=>{if(e.target.closest('#priceBtn,.price-open')){e.preventDefault();openPrice();}});
 })();

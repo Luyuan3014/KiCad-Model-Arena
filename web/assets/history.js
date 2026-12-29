@@ -1,4 +1,4 @@
-const {$,esc,minsec,fmtTok,pct,costHtml,costAtStartHtml,post}=window.Platform;
+const {$,esc,minsec,fmtTok,pct,costHtml,costAtStartHtml,post,rankRate,rankRateTitle}=window.Platform;
 let data=null,state=null,tasksList=[];
 let boardTab='stats',selectedGroup='';
 const IS_RECORDS=location.pathname.replace(/\/+$/,'')==='/history-records';
@@ -45,7 +45,7 @@ function syncHistoryView(){
  document.title=(IS_RECORDS?'历史战绩':'排行榜')+' · KiCad 硬件评测平台';
  $('#historyPageEyebrow').textContent=IS_RECORDS?'ROUND HISTORY · 历史复盘':'LEADERBOARD · 同口径榜单';
  $('#historyPageTitle').textContent=IS_RECORDS?'历史战绩':'排行榜';
- $('#historyPageSubtitle').textContent=IS_RECORDS?'按赛题与难度筛选历史轮次，打开只读复盘、工程文件与评审记录。':'单题实力榜按同口径聚合模型的实际成功率（通过/测试次数）与中位表现，单次成绩榜在同题版本、评分版本与时限内对单次已交卷工程排名。';
+ $('#historyPageSubtitle').textContent=IS_RECORDS?'按赛题与难度筛选历史轮次，打开只读复盘、工程文件与评审记录。':'单题实力榜按同口径比较模型的排名成功率（合格 / 应计）与中位表现，单次成绩榜在同题、同评分规则与时限下比较单次工程成绩。';
  $('#leaderboardPanel').hidden=IS_RECORDS;
  $('#recordsPanel').hidden=!IS_RECORDS;
  $('#histFootLeaderboard').hidden=IS_RECORDS;
@@ -88,7 +88,7 @@ function miniBar(ratio,color){return '<span class="mini-bar"><i style="width:'+M
 function costPerPassEntry(e){
  if(!e)return '';
  const val=e.per_pass!==null&&e.per_pass!==undefined?esc(e.currency||'')+Number(e.per_pass).toFixed(4):'—';
- return '<span title="'+esc('cost='+e.cost+'，passes='+e.passes+'，attempts='+e.attempts)+'">'+val+'</span>'+(e.reason?'<br><small class="muted cpp-reason" style="display:inline-block;max-width:240px;white-space:normal">'+esc(e.reason)+'</small>':'');
+ return '<span title="'+esc('总成本 '+e.cost+'，合格工程 '+e.passes+' 个，计入尝试 '+e.attempts+' 次')+'">'+val+'</span>'+(e.reason?'<br><small class="muted cpp-reason" style="display:inline-block;max-width:240px;white-space:normal">'+esc(e.reason)+'</small>':'');
 }
 function costPerPassHtml(s){
  const cpp=s.cost_per_pass;if(!cpp)return '<span class="muted">—</span>';
@@ -98,7 +98,7 @@ function costPerPassHtml(s){
 }
 function costPerPassCell(s){return '<td style="font-size:11.5px;min-width:170px">'+costPerPassHtml(s)+'</td>';}
 let detailHtmlMap=new Map();
-const STAT_HEAD='<thead><tr><th>名次</th><th>模型 / 档位</th><th title="实际成功率 = 通过次数 / 测试次数">成功率</th><th title="通过作品得分中位数">中位分</th><th title="通过作品最高分">最佳分</th><th title="通过作品用时中位数（仅计有效用时）">用时</th><th title="均次成本（现价估算）">均次成本</th><th>详情</th></tr></thead>';
+const STAT_HEAD='<thead><tr><th>名次</th><th>模型 / 档位</th><th title="排名成功率 = 合格工程占应计次数的比例">排名成功率</th><th title="通过作品得分中位数">中位分</th><th title="通过作品最高分">最佳分</th><th title="通过作品用时中位数（仅计有效用时）">用时</th><th title="均次成本（现价估算）">均次成本</th><th>详情</th></tr></thead>';
 function avgCostHtml(s,cur){
  if(s.avg_cost!==null&&s.avg_cost!==undefined)return '<span title="现价估算（非账单）">'+esc(cur)+Number(s.avg_cost).toFixed(4)+'</span><br><small class="muted">现价估算</small>';
  return s.unpriced_lanes?'<button type="button" class="linkbtn price-open" title="尚未配置该模型的 Token 单价，点击设置">未设单价</button>':'<span class="muted">—</span>';
@@ -110,10 +110,11 @@ function totalCostHtml(s,cur){
 function statRowHtml(s,cur,isObs,dkey){
  const medTitle='通过作品得分中位数（仅计硬门槛通过的工程）；均分 '+(s.avg_score===null||s.avg_score===undefined?'—':s.avg_score)+'，最高 '+(s.best_score===null||s.best_score===undefined?'—':s.best_score);
  const passTimeN=s.pass_time_n===null||s.pass_time_n===undefined?s.passes:s.pass_time_n;
+ const rr=rankRate(s),raTxt=rr.attempts===null||rr.attempts===undefined?'—':rr.attempts;
  return '<tr data-score-version="'+esc(s.score_version)+'" data-group-key="'+esc(attemptGroupKey(s))+'" data-model="'+esc(s.model)+'" data-row-key="'+esc(dkey)+'">'+
   '<td>'+(isObs?'<span class="muted">–</span>':'<b class="mono">'+esc(s.rank)+'</b>')+'</td>'+
   '<td class="wrap"><b>'+esc(s.name||s.model)+'</b><br><small class="muted">'+esc(s.effort||'—')+' · '+esc(s.model)+'</small></td>'+
-  '<td title="实际成功率 = 通过次数 / 测试次数；交卷通过率 pass_rate 见展开详情"><b>'+pct(s.success_rate)+'</b><br><small class="muted">合格 '+esc(s.passes??0)+' / 测试 '+esc(s.rounds??0)+'</small></td>'+
+  '<td title="'+esc(rankRateTitle(s))+'"><b>'+pct(rr.value)+'</b><br><small class="muted">合格 '+esc(s.passes??0)+' / 应计 '+esc(raTxt)+'</small></td>'+
   '<td title="'+esc(medTitle)+'">'+(s.median_score===null||s.median_score===undefined?'<span class="muted">—</span>':'<b>'+esc(s.median_score)+'</b>')+'<br><small class="muted">(n='+esc(s.passes??0)+')</small></td>'+
   '<td title="通过作品最高分（仅计硬门槛通过的工程）">'+(s.best_score===null||s.best_score===undefined?'<span class="muted">—</span>':'<b>'+esc(s.best_score)+'</b>')+'</td>'+
   '<td class="mono" title="通过作品用时中位数（仅计有效用时）">'+(s.median_seconds===null||s.median_seconds===undefined?'<span class="muted">—</span>':minsec(s.median_seconds))+'<br><small class="muted">(n='+esc(passTimeN??0)+')</small></td>'+
@@ -123,28 +124,41 @@ function statRowHtml(s,cur,isObs,dkey){
 function statDetailHtml(s,cur){
  const attr=s.attribution&&typeof s.attribution==='object'?s.attribution:{};
  const av=k=>{const v=attr[k];return typeof v==='number'&&Number.isFinite(v)?v:0;};
+ const cnt=v=>(typeof v==='number'&&Number.isFinite(v))?esc(v):'—';
  const attrDefs=[['passed','硬门槛通过'],['hard_gate_failed','未过硬门槛'],['timeouts','超时'],['stopped','主动停止'],['errors','调用/运行异常'],['audit_incomplete','复核不完整'],['other','其他']];
  const attrSum=attrDefs.reduce((sum,item)=>sum+av(item[0]),0);
  const sampleTxt=s.sufficient_sample?'样本充足':'样本不足（'+(s.valid_lanes??0)+'/3）';
  const tok=(v,label)=>v===null||v===undefined?'<span class="muted">—</span>':'<span title="'+label+'：'+esc(v)+'（'+Number(v).toLocaleString()+'）">'+fmtTok(v)+'</span>';
  const dash=v=>v===null||v===undefined?'—':esc(v);
+ const rr=rankRate(s),raTxt=rr.attempts===null||rr.attempts===undefined?'—':rr.attempts;
  return '<div class="stats-detail" data-detail-model="'+esc(s.model)+'"><div class="stats-detail-grid">'+
   '<div class="stats-detail-card" data-section="scope"><h4>口径与样本</h4><dl>'+
    '<dt>赛题全名</dt><dd title="'+esc(s.task_id||'')+'">'+esc(s.task_title||s.task_id||'—')+'</dd>'+
    '<dt>版本 / 时限</dt><dd>题目 v'+esc(s.task_version??'—')+' · 评分 v'+esc(s.score_version??'—')+' · '+esc(s.limit??'—')+'s</dd>'+
-   '<dt title="rounds">测试次数</dt><dd><b>'+esc(s.rounds??0)+'</b> 次 <small class="muted">（全部非归档出场）</small></dd>'+
-   '<dt title="valid_lanes">有效交卷</dt><dd><b>'+esc(s.valid_lanes??0)+'</b> 次 <small class="muted">（正常交卷且复核完整）</small></dd>'+
+    '<dt title="全部非归档出场次数">测试次数</dt><dd><b>'+esc(s.rounds??0)+'</b> 次 <small class="muted">（全部出场）</small></dd>'+
+    '<dt title="正常交卷且复核完整的次数">有效交卷</dt><dd><b>'+esc(s.valid_lanes??0)+'</b> 次 <small class="muted">（正常交卷且复核完整）</small></dd>'+
+    '<dt title="计入排名的出场次数">应计次数</dt><dd><b>'+esc(raTxt)+'</b> 次 <small class="muted">（计入排名）</small></dd>'+
    '<dt>有效样本状态</dt><dd><span class="pill '+(s.sufficient_sample?'ok':'warn')+'">'+esc(sampleTxt)+'</span></dd>'+
   '</dl></div>'+
   '<div class="stats-detail-card" data-section="ref"><h4>参考指标</h4><dl>'+
-   '<dt title="pass_rate = passes / valid_lanes">交卷通过率</dt><dd><b>'+pct(s.pass_rate)+'</b>（'+esc(s.passes??0)+' / '+esc(s.valid_lanes??0)+'）</dd>'+
-   '<dt title="avg_score：仅通过作品均分，非全样本均分">通过作品均分</dt><dd>'+dash(s.avg_score)+' <small class="muted">（非全样本）</small></dd>'+
-   '<dt title="正式胜负 wins-losses-draws / win_rate">胜-负-平</dt><dd><b class="mono">'+esc(s.wins??0)+'-'+esc(s.losses??0)+'-'+esc(s.draws??0)+'</b> · 胜率 '+pct(s.win_rate)+'</dd>'+
-   '<dt title="timeout_rate / error_rate">超时 / 异常率</dt><dd>'+pct(s.timeout_rate)+' / '+pct(s.error_rate)+'</dd>'+
+    '<dt title="合格工程占应计次数的比例">排名成功率</dt><dd><b>'+pct(rr.value)+'</b>（'+esc(s.passes??0)+' / '+esc(raTxt)+'）</dd>'+
+    '<dt title="合格工程占全部出场次数的比例">实际成功率</dt><dd><b>'+pct(s.success_rate)+'</b>（'+esc(s.passes??0)+' / '+esc(s.rounds??0)+'）</dd>'+
+    '<dt title="合格工程占有效交卷次数的比例">交卷通过率</dt><dd><b>'+pct(s.pass_rate)+'</b>（'+esc(s.passes??0)+' / '+esc(s.valid_lanes??0)+'）</dd>'+
+    '<dt title="仅统计通过硬门槛作品的平均得分">通过作品均分</dt><dd>'+dash(s.avg_score)+' <small class="muted">（仅通过作品）</small></dd>'+
+    '<dt title="正式对局的胜、负、平局次数与胜率">胜-负-平</dt><dd><b class="mono">'+esc(s.wins??0)+'-'+esc(s.losses??0)+'-'+esc(s.draws??0)+'</b> · 胜率 '+pct(s.win_rate)+'</dd>'+
+    '<dt title="全部出场中超时与异常所占的比例">超时 / 异常率</dt><dd>'+pct(s.timeout_rate)+' / '+pct(s.error_rate)+'</dd>'+
   '</dl></div>'+
   '<div class="stats-detail-card" data-section="attr"><h4>异常归因</h4>'+
    '<div class="attr-tags">'+attrDefs.map(item=>'<span data-attr="'+item[0]+'">'+item[1]+' <b>'+av(item[0])+'</b></span>').join('')+'</div>'+
-   '<small class="muted" style="display:block;margin-top:6px">七桶互斥且穷尽，归因合计 <b>'+attrSum+'</b> 次 = 测试次数 <b>'+esc(s.rounds??0)+'</b> 次。</small>'+
+    '<small class="muted" style="display:block;margin-top:6px">七类出场归因互不重叠，归因合计 <b>'+attrSum+'</b> 次 = 全部出场 <b>'+esc(s.rounds??0)+'</b> 次。</small>'+
+    '<dl style="margin-top:8px">'+
+     '<dt>应计次数</dt><dd data-rank-field="rank_attempts">'+cnt(s.rank_attempts)+'</dd>'+
+     '<dt>排除次数</dt><dd data-rank-field="rank_excluded">'+cnt(s.rank_excluded)+'</dd>'+
+     '<dt>暂缓次数</dt><dd data-rank-field="rank_pending">'+cnt(s.rank_pending)+'</dd>'+
+     '<dt>其中待审停止</dt><dd data-rank-field="stops_pending">'+cnt(s.stops_pending)+'</dd>'+
+     '<dt>确认模型失败</dt><dd data-rank-field="model_failures">'+cnt(s.model_failures)+'</dd>'+
+    '</dl>'+
+    '<small class="muted" style="display:block;margin-top:6px">排名成功率 = 合格工程 ÷ 应计次数。完整交卷（不论是否通过硬门槛）、超时、确认模型失败和待审停止均计入应计；平台故障与作废停止（排除次数）以及复核未完成或归因待确认的出场（暂缓次数）不计入应计。待审停止已包含在应计中，确认模型失败不含超时与硬门槛未过。应计次数为 0 时显示 —，不代表通过率为零。</small>'+
   '</div>'+
   '<div class="stats-detail-card" data-section="cost"><h4>成本明细</h4>'+
    '<div><b>每个合格工程成本</b> <small class="muted">（现价 / 当时）</small></div>'+
@@ -214,7 +228,7 @@ function syncBoardTabs(){
  $('#attemptsPanel').hidden=isStats;
  $('#leaderboardHeading').textContent=isStats?'单题实力榜':'单次成绩榜';
  $('#boardHeadNote').textContent=isStats
-  ?'主排名指标为实际成功率（通过/测试次数）；有效交卷 ≥ 3 次为样本充足进入正式排名，其余进观察区（样本不足）；按实际成功率、中位分、用时中位数排序，并列同名次，关键词筛选不改变名次。'
+  ?'主排名指标为排名成功率（合格 / 应计）；有效交卷满 3 次（样本充足）进入正式排名，不足 3 次进入观察区；按精确比例、中位分与用时排定，并列同名次，筛选不改变原始名次。'
   :'仅显示所选「赛题 + 题目版本 + 评分版本 + 时限」分组；按硬门槛通过、得分降序、用时升序排名，指标相同并列同名次，关键词筛选不改变原始名次。';
 }
 function boardGroupPart(v){
@@ -345,7 +359,7 @@ function renderHistory(){
  renderBoardSummary(statRows,attemptRows);
  syncBoardTabs();
  if(boardTab==='stats'){
-  const rule='主排名指标为实际成功率（通过/测试次数），有效交卷 ≥ 3 次进正式排名（并列同名次），其余进观察区不占名次；名次预先算好，关键词筛选不改变原始名次。';
+  const rule='主排名指标为排名成功率（合格 / 应计），有效交卷满 3 次进入正式排名（并列同名次并跳号），其余进入观察区不占名次；筛选不改变原始名次。';
   $('#histFootLeaderboard').textContent=activeGroup
    ?'当前分组：'+attemptGroupTitle(activeGroup)+'；显示 '+statRows.length+' / '+activeGroup.statsItems.length+' 个模型档位。'+rule
    :'当前无匹配的同口径分组，显示 0 条。'+rule;

@@ -74,6 +74,7 @@ def check_stats_headers(table_loc):
     headers = [t.strip() for t in table_loc.locator('thead th').all_text_contents()]
     assert len(headers) == 8, headers
     assert headers[0] == '名次' and headers[-1] == '详情', headers
+    assert headers[2] == '排名成功率', headers
     for tok in ('成功率', '中位分', '最佳分', '用时', '成本'):
         assert any(tok in h for h in headers), (tok, headers)
     for bad in ('工具失败', '截断证据', '胜-负-平'):
@@ -110,6 +111,24 @@ def assert_board_summary(page, rows, is_stats):
     sum_txt = page.locator('#boardSummary').text_content()
     for bad in ('passes', 'rounds', 'rank_', '#'):
         assert bad not in sum_txt, (bad, sum_txt)
+
+
+def rank_rate_expected(s):
+    ra = s['rank_attempts'] if 'rank_attempts' in s else s.get('rounds')
+    if 'rank_success_rate' in s:
+        rs = s['rank_success_rate']
+    else:
+        rs = (s.get('passes') or 0) / ra if isinstance(ra, (int, float)) and ra > 0 else None
+    p = s.get('passes', 0)
+    ra_txt = '—' if ra is None else ra
+    if not isinstance(rs, (int, float)) or not isinstance(ra, (int, float)) or ra <= 0:
+        return '—', f'合格 {p} / 应计 {ra_txt}', '排名成功率：—（应计次数为 0，暂无比例）'
+    return f'{rs * 100:.1f}%', f'合格 {p} / 应计 {ra}', f'排名成功率：{rs * 100:.6f}%（{p}/{ra}）'
+
+
+BANNED_UI_JARGON = ('四元组', 'passes', 'rounds', 'rank_', 'success_rate', 'pass_rate', 'valid_lanes',
+                    '#histTotals', '#boardSummary', '恒等式', '回退全局', '前端尊重后端',
+                    'ranking-review.json', 'score_version=')
 
 
 def assert_stats_in_group(page, hist):
@@ -520,9 +539,12 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                             assert r_insuff.locator('td').first.text_content().strip() == '–'
                             assert r_insuff.locator('td').first.locator('span.muted').count() == 1
                             assert r_suff.locator('td').first.locator('b.mono').text_content() == '1'
-                            expect(r_suff.locator('td').nth(2)).to_contain_text(js_pct(st_suff['success_rate']))
-                            expect(r_suff.locator('td').nth(2)).to_contain_text(f"合格 {st_suff['passes']} / 测试 {st_suff['rounds']}")
+                            rs_txt, s_txt, t_txt = rank_rate_expected(st_suff)
+                            expect(r_suff.locator('td').nth(2)).to_contain_text(rs_txt)
+                            expect(r_suff.locator('td').nth(2)).to_contain_text(s_txt)
+                            assert r_suff.locator('td').nth(2).get_attribute('title') == t_txt
                             expect(r_insuff.locator('td').nth(2)).to_contain_text('100.0%')
+                            assert '应计' in r_insuff.locator('td').nth(2).text_content()
                             assert '观察区' in lp.locator('#observeHeading').text_content()
                             expect(lp.locator('#observeBoard')).to_contain_text('样本不足，仅展示参考指标，不参与正式排名')
                             y_off = lp.locator('#officialBoard').bounding_box()['y']
@@ -551,6 +573,8 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                             expect(off_det).to_be_visible()
                             ref_txt = off_det.locator('[data-section="ref"]').text_content()
                             assert f"{st_suff['wins']}-{st_suff['losses']}-{st_suff['draws']}" in ref_txt and '胜-负-平' in ref_txt and '胜率' in ref_txt
+                            assert '实际成功率' in ref_txt and js_pct(st_suff['success_rate']) in ref_txt and f"{st_suff['passes']} / {st_suff['rounds']}" in ref_txt
+                            assert '排名成功率' in ref_txt
                             assert js_pct(st_suff['pass_rate']) in ref_txt and f"{st_suff['passes']} / {st_suff['valid_lanes']}" in ref_txt
                             assert js_pct(st_suff['timeout_rate']) in ref_txt and js_pct(st_suff['error_rate']) in ref_txt
                             scope_txt = off_det.locator('[data-section="scope"]').text_content()
@@ -567,9 +591,12 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                             assert lp.locator('#boardSummary [data-summary="models"]').is_visible()
                             note_stats = lp.locator('#boardHeadNote').text_content()
                             rules_txt = lp.locator('.history-controls details.rules').text_content()
-                            assert 'score_version=3' in rules_txt and '硬门槛通过优先' in rules_txt and '样本充足' in rules_txt
+                            assert '评分 v3' in rules_txt and '硬门槛通过优先' in rules_txt and '样本充足' in rules_txt
                             assert '并列' in rules_txt and '1、1、3' in rules_txt and '原始名次' in rules_txt
-                            assert '筛选与汇总口径' in rules_txt and '不含对手信息' in rules_txt
+                            assert '筛选与汇总口径' in rules_txt and '不含对手信息' in rules_txt and '排名成功率' in rules_txt
+                            for ui_txt in (rules_txt, note_stats, lp.locator('#totalsCaption').text_content(), lp.locator('#histFootLeaderboard').text_content()):
+                                for bad in BANNED_UI_JARGON:
+                                    assert bad not in ui_txt, (bad, ui_txt)
 
                             # 2. Keyboard switch to 单次成绩榜 and rank rule verification.
                             lp.locator('#boardTabStats').focus()
@@ -925,10 +952,10 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                                 expect(b3p.locator('#statsTable tr', has_text='m_b3_obs_one')).to_have_count(0)
                                 obs_one_main = b3p.locator('#observeTable tbody tr[data-group-key]', has_text='m_b3_obs_one')
                                 expect(obs_one_main.locator('td').nth(2)).to_contain_text('33.3%')
-                                expect(obs_one_main.locator('td').nth(2)).to_contain_text('合格 1 / 测试 3')
+                                expect(obs_one_main.locator('td').nth(2)).to_contain_text('合格 1 / 应计 3')
                                 assert_board_summary(b3p, g1_b3_stats, True)
                                 note_b3 = b3p.locator('#boardHeadNote').text_content()
-                                assert '实际成功率' in note_b3 and '观察区' in note_b3 and '并列同名次' in note_b3, note_b3
+                                assert '排名成功率' in note_b3 and '观察区' in note_b3 and '并列同名次' in note_b3, note_b3
 
                                 obs_per_row = b3p.locator('#observeTable tbody tr[data-group-key]', has_text='m_b3_obs_perfect')
                                 obs_per_btn = obs_per_row.locator('button[data-detail-key]')
@@ -945,6 +972,13 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                                 attr_row = b3p.locator('#statsTable tbody tr[data-group-key]', has_text='m_b3_attr')
                                 st_attr = next(s for s in exp_off_b3 if s['model'] == 'm_b3_attr')
                                 assert (st_attr['rounds'], st_attr['valid_lanes'], st_attr['passes']) == (11, 4, 3)
+                                assert (st_attr['rank_attempts'], st_attr['rank_excluded'], st_attr['rank_pending'], st_attr['stops_pending'], st_attr['model_failures']) == (7, 0, 4, 1, 0), st_attr
+                                assert abs(st_attr['rank_success_rate'] - 3 / 7) < 1e-12 and abs(st_attr['success_rate'] - 3 / 11) < 1e-12 and abs(st_attr['pass_rate'] - 0.75) < 1e-12
+                                attr_main_rate = attr_row.locator('td').nth(2)
+                                expect(attr_main_rate).to_contain_text(js_pct(3 / 7))
+                                expect(attr_main_rate).to_contain_text('合格 3 / 应计 7')
+                                assert '27.3%' not in attr_main_rate.text_content() and '75.0%' not in attr_main_rate.text_content()
+                                assert attr_main_rate.get_attribute('title') == f'排名成功率：{3 / 7 * 100:.6f}%（3/7）'
                                 attr_btn = attr_row.locator('button[data-detail-key]')
                                 attr_btn.click()
                                 dkey = attr_btn.get_attribute('data-detail-key')
@@ -958,6 +992,9 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                                 expect(scope_d).to_contain_text(f"{st_attr['limit']}s")
                                 expect(scope_d).to_contain_text('样本充足')
                                 ref_d = det.locator('[data-section="ref"]')
+                                expect(ref_d).to_contain_text('实际成功率')
+                                expect(ref_d).to_contain_text(js_pct(st_attr['success_rate']))
+                                expect(ref_d).to_contain_text(f"{st_attr['passes']} / {st_attr['rounds']}")
                                 expect(ref_d).to_contain_text(js_pct(st_attr['pass_rate']))
                                 expect(ref_d).to_contain_text('3 / 4')
                                 expect(ref_d).to_contain_text(js_num(st_attr['avg_score']))
@@ -974,6 +1011,10 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                                     expect(attr_card).to_contain_text(label)
                                 expect(attr_card).to_contain_text('归因合计')
                                 expect(attr_card).to_contain_text('11')
+                                for fld, fv in (('rank_attempts', 7), ('rank_excluded', 0), ('rank_pending', 4), ('stops_pending', 1), ('model_failures', 0)):
+                                    assert attr_card.locator(f'[data-rank-field="{fld}"]').text_content().strip() == str(fv), fld
+                                for lbl in ('应计次数', '排除次数', '暂缓次数', '待审停止', '确认模型失败'):
+                                    expect(attr_card).to_contain_text(lbl)
                                 cost_d = det.locator('[data-section="cost"]')
                                 expect(cost_d).to_contain_text('每个合格工程成本')
                                 expect(cost_d).to_contain_text('现价')
@@ -1122,7 +1163,9 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                                 task_title=r0['task_title'], task_difficulty=r0['task_difficulty'], rounds=rnds, valid_lanes=valid, passes=passes,
                                 sufficient_sample=valid >= 3, pass_rate=round(passes / valid, 4) if valid else None,
                                 success_rate=round(passes / rnds, 4) if rnds else None, median_score=80, best_score=90, avg_score=80,
-                                median_seconds=100, pass_time_n=passes, wins=0, losses=0, draws=0, games=0, rank=None, attribution={}))
+                                median_seconds=100, pass_time_n=passes, wins=0, losses=0, draws=0, games=0, rank=None, attribution={},
+                                rank_attempts=rnds, rank_success_rate=(passes / rnds if rnds else None),
+                                rank_excluded=0, rank_pending=0, stops_pending=0, model_failures=0))
                         for gk in {(s['task_id'], s['task_version'], s['score_version'], s['limit']) for s in sum_stats}:
                             grp = sorted([s for s in sum_stats if (s['task_id'], s['task_version'], s['score_version'], s['limit']) == gk],
                                          key=lambda s: (s['sufficient_sample'], s['success_rate']), reverse=True)
@@ -1231,6 +1274,192 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                         assert s4_errors == [], s4_errors
                     finally:
                         sctx4.close()
+
+                    # P0 synthetic board checks: rank_success_rate main column, raw display formatting, hover precision,
+                    # backend rank/order preserved, observation rank rate, explicit null vs zero denominator, legacy fallback.
+                    p0ctx = browser.new_context(viewport={'width': 1440, 'height': 960})
+                    p0p = p0ctx.new_page()
+                    p0p.set_default_timeout(10000)
+                    p0_errors = []
+                    p0p.on('pageerror', lambda e: p0_errors.append(str(e)))
+
+                    def mk_st(model, rank, sufficient, passes, rounds, ra, rsr, valid, sr, pr, **extra):
+                        d = dict(model=model, name=model, effort='high', rank=rank, sufficient_sample=sufficient,
+                                 task_id='led-chaser', task_version=1, score_version=3, limit=4200,
+                                 task_title='五灯流水板', task_difficulty=tasks.get_task('led-chaser')['difficulty'] or '',
+                                 rounds=rounds, passes=passes, valid_lanes=valid,
+                                 rank_attempts=ra, rank_success_rate=rsr, success_rate=sr, pass_rate=pr,
+                                 rank_excluded=0, rank_pending=0, stops_pending=0, model_failures=0,
+                                 median_score=80, best_score=90, avg_score=80, median_seconds=100, pass_time_n=passes,
+                                 wins=0, losses=0, draws=0, win_rate=None, timeout_rate=0.0, error_rate=0.0,
+                                 attribution=dict(passed=passes, hard_gate_failed=max(0, valid - passes), timeouts=0,
+                                                  stopped=0, errors=0, audit_incomplete=0, other=max(0, rounds - valid)),
+                                 avg_cost=None, unpriced_lanes=0)
+                        d.update(extra)
+                        return d
+
+                    st_43108 = mk_st('m_r_43108', 1, True, 43, 108, 108, 43 / 108, 108, 43 / 108, 43 / 108, median_score=90)
+                    st_41103 = mk_st('m_r_41103', 2, True, 41, 103, 103, 41 / 103, 103, 41 / 103, 41 / 103, median_score=95)
+                    st_zpass = mk_st('m_zero_pass', 3, True, 0, 5, 5, 0.0, 3, 0.0, 0.0)
+                    st_legacy = mk_st('m_legacy_no_new_keys', 5, True, 3, 4, 4, 0.75, 4, 0.75, 0.75)
+                    del st_legacy['rank_attempts'], st_legacy['rank_success_rate']
+                    st_null = mk_st('m_null_rate', None, False, 0, 5, 0, None, 0, 0.0, None,
+                                    rank_excluded=3, rank_pending=2)
+                    st_trap = mk_st('m_trap_null', None, False, 0, 4, 0, None, 0, 0.75, None, rank_excluded=4)
+                    st_obs_pr = mk_st('m_obs_pr', None, False, 1, 5, 5, 0.2, 1, 0.2, 1.0)
+                    p0_stats = [st_43108, st_41103, st_zpass, st_legacy, st_null, st_trap, st_obs_pr]
+                    p0_hist = dict(rounds=[], stats=p0_stats, attempts=[], pricing={'currency': '¥'}, totals={})
+
+                    try:
+                        p0p.route('**/history', lambda r: r.fulfill(
+                            status=200, content_type='application/json; charset=utf-8',
+                            body=json.dumps(p0_hist, ensure_ascii=False)))
+                        p0p.goto(base_url + '/leaderboard', wait_until='domcontentloaded')
+                        expect(p0p.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                        check_stats_headers(p0p.locator('#statsTable'))
+                        check_stats_headers(p0p.locator('#observeTable'))
+                        off_rows = p0p.locator('#statsTable tbody tr[data-group-key]')
+                        assert off_rows.evaluate_all('rows => rows.map(r => r.dataset.model)') == [
+                            'm_r_43108', 'm_r_41103', 'm_zero_pass', 'm_legacy_no_new_keys']
+                        assert [t.strip() for t in off_rows.locator('td:first-child').all_text_contents()] == ['1', '2', '3', '5']
+                        r_a = off_rows.nth(0).locator('td').nth(2)
+                        r_b = off_rows.nth(1).locator('td').nth(2)
+                        assert r_a.locator('b').text_content() == r_b.locator('b').text_content() == '39.8%'
+                        assert r_a.get_attribute('title') == '排名成功率：39.814815%（43/108）'
+                        assert r_b.get_attribute('title') == '排名成功率：39.805825%（41/103）'
+                        assert r_a.locator('small').text_content() == '合格 43 / 应计 108'
+                        assert r_b.locator('small').text_content() == '合格 41 / 应计 103'
+                        r_zp = off_rows.nth(2).locator('td').nth(2)
+                        assert r_zp.locator('b').text_content() == '0.0%'
+                        assert r_zp.get_attribute('title') == '排名成功率：0.000000%（0/5）'
+                        r_lg = off_rows.nth(3).locator('td').nth(2)
+                        assert r_lg.locator('b').text_content() == '75.0%'
+                        assert r_lg.locator('small').text_content() == '合格 3 / 应计 4'
+                        off_txt = ' '.join(off_rows.all_text_contents())
+                        assert 'undefined' not in off_txt and 'NaN' not in off_txt
+
+                        obs_rows = p0p.locator('#observeTable tbody tr[data-group-key]')
+                        assert obs_rows.evaluate_all('rows => rows.map(r => r.dataset.model)') == [
+                            'm_null_rate', 'm_trap_null', 'm_obs_pr']
+                        r_nul = obs_rows.nth(0).locator('td').nth(2)
+                        assert r_nul.locator('b').text_content() == '—'
+                        assert r_nul.get_attribute('title') == '排名成功率：—（应计次数为 0，暂无比例）'
+                        assert '%' not in (r_nul.get_attribute('title') or '')
+                        assert r_nul.locator('small').text_content() == '合格 0 / 应计 0'
+                        r_trp = obs_rows.nth(1).locator('td').nth(2)
+                        assert r_trp.locator('b').text_content() == '—'
+                        r_opr = obs_rows.nth(2).locator('td').nth(2)
+                        assert r_opr.locator('b').text_content() == '20.0%'
+                        assert r_opr.locator('small').text_content() == '合格 1 / 应计 5'
+
+                        btn_null = obs_rows.nth(0).locator('button[data-detail-key]')
+                        btn_null.click()
+                        expect(p0p.locator('.stats-detail-row')).to_have_count(1)
+                        det_null = p0p.locator('.stats-detail-row').first
+                        expect(det_null).to_be_visible()
+                        ref_null = det_null.locator('[data-section="ref"]').text_content()
+                        assert '实际成功率' in ref_null and '0.0%' in ref_null and '交卷通过率' in ref_null
+                        for fld, fv in (('rank_attempts', '0'), ('rank_excluded', '3'), ('rank_pending', '2'),
+                                        ('stops_pending', '0'), ('model_failures', '0')):
+                            assert det_null.locator(f'[data-rank-field="{fld}"]').text_content().strip() == fv
+                        expect(det_null.locator('[data-section="attr"]')).to_contain_text('应计次数为 0 时显示 —')
+                        btn_null.click()
+
+                        btn_opr = obs_rows.nth(2).locator('button[data-detail-key]')
+                        btn_opr.click()
+                        det_opr = p0p.locator('.stats-detail-row').first
+                        ref_opr = det_opr.locator('[data-section="ref"]').text_content()
+                        assert '100.0%' in ref_opr and '1 / 1' in ref_opr and '20.0%' in ref_opr and '1 / 5' in ref_opr
+                        btn_opr.click()
+
+                        ui_text = ' '.join(p0p.locator(s).text_content() for s in (
+                            '#historyPageSubtitle', '#boardHeadNote', '#totalsCaption', '.rules', '#histFootLeaderboard',
+                            '#boardSummary', '#statsBoardPanel', '#observeBoard', '#attemptsPanel'))
+                        for bad in BANNED_UI_JARGON:
+                            assert bad not in ui_text, (bad, ui_text)
+                        all_titles = p0p.locator('#leaderboardPanel [title]').evaluate_all('els => els.map(e => e.getAttribute("title"))')
+                        for t in all_titles:
+                            for bad in BANNED_UI_JARGON + ('cost=',):
+                                assert bad not in t, (bad, t)
+                        p0p.locator('#boardTabAttempts').click()
+                        assert_board_summary(p0p, [], False)
+                        assert p0p.locator('#boardSummary [data-summary="rate"] strong').text_content().strip() == '—'
+                        p0p.locator('#boardTabStats').click()
+                        assert p0_errors == [], p0_errors
+                    finally:
+                        p0ctx.close()
+                    print('P0 rank rate main column, hover precision, null/legacy and copy checks ok')
+
+                    # Real backend + local ranking-review.json end-to-end check (isolated temp Runs, no mock of /history).
+                    runs_rev = tmp/'runs_rev'
+                    runs_rev.mkdir()
+                    lim_rev = 3611
+                    rev_plan = [
+                        ('已交卷', True, 90, 'complete'),
+                        ('已交卷', True, 85, 'complete'),
+                        ('已交卷', True, 88, 'complete'),
+                        ('已停止', False, None, 'complete'),
+                        ('后台中断', False, None, 'complete'),
+                        ('启动或运行失败', False, None, 'complete'),
+                        ('调用异常', False, None, 'complete'),
+                    ]
+                    rev_rids = []
+                    for n, (st_a, ps_a, sc_a, au_a) in enumerate(rev_plan, start=1):
+                        rid = f'20261228-16{n:04d}-{n:06d}'
+                        rev_rids.append(rid)
+                        folder = runs_rev/rid
+                        folder.mkdir()
+                        la = b3_lane('m_rev_model', sc_a, ps_a, lim_rev, status=st_a, audit=au_a)
+                        lb = b3_lane(f'm_rev_fill_{n}', 20, False, lim_rev)
+                        (folder/'results.json').write_text(json.dumps([la, lb], ensure_ascii=False), encoding='utf-8')
+                        (folder/'自动评审.md').write_text('# 离线复核测试\n', encoding='utf-8')
+                    rvctx = browser.new_context(viewport={'width': 1440, 'height': 960})
+                    rvp = rvctx.new_page()
+                    rvp.set_default_timeout(10000)
+                    rv_errors = []
+                    rvp.on('pageerror', lambda e: rv_errors.append(str(e)))
+                    try:
+                        with patch.object(arena, 'RUNS', runs_rev):
+                            arena.history_cache['key'] = None
+                            try:
+                                rvp.goto(base_url + '/leaderboard', wait_until='domcontentloaded')
+                                expect(rvp.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                                row_rev = rvp.locator('#statsTable tbody tr[data-group-key][data-model="m_rev_model"]')
+                                expect(row_rev).to_have_count(1)
+                                # Unreviewed stop (1) in rank_attempts; 后台中断+启动或运行失败 (2) excluded; 调用异常 (1) pending.
+                                expect(row_rev.locator('td').nth(2).locator('b')).to_have_text('75.0%')
+                                expect(row_rev.locator('td').nth(2)).to_contain_text('合格 3 / 应计 4')
+                                btn_rev = row_rev.locator('button[data-detail-key]')
+                                btn_rev.click()
+                                det_rev = rvp.locator('.stats-detail-row').first
+                                for fld, fv in (('rank_attempts', '4'), ('rank_excluded', '2'), ('rank_pending', '1'),
+                                                ('stops_pending', '1'), ('model_failures', '0')):
+                                    assert det_rev.locator(f'[data-rank-field="{fld}"]').text_content().strip() == fv, fld
+                                btn_rev.click()
+
+                                # Review: void the stopped seat, mark the 调用异常 seat as confirmed model failure.
+                                (runs_rev/rev_rids[3]/'ranking-review.json').write_text(
+                                    json.dumps({'A': {'decision': 'void', 'reason': '主动取消测试'}}, ensure_ascii=False), encoding='utf-8')
+                                (runs_rev/rev_rids[6]/'ranking-review.json').write_text(
+                                    json.dumps({'A': {'decision': 'model_failure', 'reason': '查明是模型自身失败'}}, ensure_ascii=False), encoding='utf-8')
+                                rvp.locator('#histRefresh').click()
+                                expect(rvp.locator('#mainContent')).to_have_attribute('aria-busy', 'false')
+                                expect(rvp.locator('#histRefresh')).to_be_enabled()
+                                row_rev2 = rvp.locator('#statsTable tbody tr[data-group-key][data-model="m_rev_model"]')
+                                expect(row_rev2.locator('td').nth(2).locator('b')).to_have_text('75.0%')
+                                expect(row_rev2.locator('td').nth(2)).to_contain_text('合格 3 / 应计 4')
+                                row_rev2.locator('button[data-detail-key]').click()
+                                det_rev2 = rvp.locator('.stats-detail-row').first
+                                for fld, fv in (('rank_attempts', '4'), ('rank_excluded', '3'), ('rank_pending', '0'),
+                                                ('stops_pending', '0'), ('model_failures', '1')):
+                                    assert det_rev2.locator(f'[data-rank-field="{fld}"]').text_content().strip() == fv, fld
+                                expect(det_rev2.locator('[data-section="ref"]')).to_contain_text('100.0%')
+                                assert rv_errors == [], rv_errors
+                            finally:
+                                arena.history_cache['key'] = None
+                    finally:
+                        rvctx.close()
+                    print('Real-backend ranking-review browser checks ok')
 
                     # Hostile strings in history payload remain text only on both pages.
                     xctx = browser.new_context(viewport={'width': 1280, 'height': 900})

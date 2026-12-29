@@ -1,6 +1,6 @@
 (function(){
  if(window.__platformRedirect)return;
- const {$,esc,icon,minsec,fmtTok,pct}=window.Platform;
+ const {$,esc,icon,minsec,fmtTok,pct,rankRate,rankRateTitle}=window.Platform;
  const taskTopology=window.TaskTopology;
  let homeState=null,homeStateOk=false,stateLoading=true;
  let historyData=null,historyOk=false,historyLoading=true;
@@ -172,7 +172,7 @@
    sel.innerHTML=groups.map(g=>'<option value="'+esc(g.key)+'">'+esc(scopeLabel(g.meta))+'</option>').join('');
    sel.value=active.key;
   }else{$('#homeBoardPicker').hidden=true;sel.hidden=true;}
-  scope.textContent='当前范围：'+scopeLabel(active.meta)+'。按实际成功率（通过/测试次数）排名，仅展示达到门槛的正式 Top 5。';
+  scope.textContent='当前范围：'+scopeLabel(active.meta)+'。按排名成功率（合格 / 应计）排名，仅展示达到门槛的正式 Top 5。';
   const hasRank=s=>s.rank!==null&&s.rank!==undefined;
   const isRanked=s=>hasRank(s)?s.sufficient_sample!==false:s.sufficient_sample===true;
   const ranked=active.items.filter(isRanked),unranked=active.items.filter(s=>!isRanked(s));
@@ -180,18 +180,18 @@
    list.innerHTML='<div class="home-empty"><strong>该分组暂无达到排名门槛（有效交卷 ≥ 3）的模型</strong><small class="muted" style="display:block;margin-top:4px">有 '+unranked.length+' 个模型样本不足（在观察区），可在排行榜页查看。</small></div>';
    return;
   }
-  const crit=s=>[s.success_rate??s.pass_rate??-1,s.median_score??-1,s.median_seconds??Infinity];
+  const crit=s=>[rankRate(s).value??-1,s.median_score??-1,s.median_seconds??Infinity];
   const byMetric=[...ranked].sort((a,b)=>{const x=crit(a),y=crit(b);return (y[0]-x[0])||(y[1]-x[1])||(x[2]-y[2]);});
   const fallbackRank=new Map();let prevKey='',lastFb=0;
   byMetric.forEach((s,i)=>{const k=crit(s).map(v=>Number.isFinite(v)?v:'inf').join('|');if(i===0||k!==prevKey){lastFb=i+1;prevKey=k;}fallbackRank.set(s,lastFb);});
   list.innerHTML=ranked.slice(0,5).map(s=>{
    const name=s.name||homeState?.models?.[s.model]?.name||s.model||'未知模型';
    const games=s.games??((s.wins||0)+(s.losses||0)+(s.draws||0));
-   const rk=hasRank(s)?s.rank:fallbackRank.get(s),sr=(s.success_rate===null||s.success_rate===undefined)?s.pass_rate:s.success_rate;
+   const rr=rankRate(s),rk=hasRank(s)?s.rank:fallbackRank.get(s),sr=rr.value;
    return '<div class="home-board-row'+(rk===1?' is-top':'')+'" role="listitem" data-rank="'+esc(rk)+'" data-group-key="'+esc(active.key)+'" data-model="'+esc(s.model)+'" data-task-id="'+esc(s.task_id??'')+'" data-task-version="'+esc(s.task_version??'')+'" data-score-version="'+esc(s.score_version??'')+'" data-limit="'+esc(s.limit??'')+'">'
     +'<span class="board-rank">'+esc(rk)+'</span>'
     +'<div class="board-model"><b title="'+esc(name)+'">'+esc(name)+'</b><small>'+esc(s.effort||'—')+' · '+esc(s.model||'')+'</small></div>'
-    +'<div class="board-rate"><b>'+pct(sr)+'</b><small>合格 '+esc(s.passes??0)+' / 测试 '+esc(s.rounds??0)+'</small></div>'
+    +'<div class="board-rate" title="'+esc(rankRateTitle(s))+'"><b>'+pct(sr)+'</b><small>合格 '+esc(s.passes??0)+' / 应计 '+esc(rr.attempts===null||rr.attempts===undefined?'—':rr.attempts)+'</small></div>'
     +'<div class="board-med"><b>'+(s.median_score===null||s.median_score===undefined?'—':esc(s.median_score))+'</b><small>通过中位分</small></div>'
     +'<div class="board-record"><b>'+esc(s.wins??0)+'-'+esc(s.losses??0)+'-'+esc(s.draws??0)+'</b><small>'+esc(s.rounds??games)+' 场</small></div></div>';
   }).join('')+(unranked.length?'<div class="home-board-more-note muted" style="padding:8px 2px 2px;font-size:11px;text-align:center">另有 '+unranked.length+' 组样本不足，未列入正式 Top 5</div>':'');

@@ -55,6 +55,19 @@ def fmt_tok(n):
     return ('%.2fM' % (n/1e6)) if n >= 1e6 else (('%.1fk' % (n/1e3)) if n >= 1e4 else f'{n:,}')
 
 
+def expected_home_rank(s):
+    ra = s['rank_attempts'] if 'rank_attempts' in s else s.get('rounds')
+    if 'rank_success_rate' in s:
+        rs = s['rank_success_rate']
+    else:
+        rs = (s.get('passes') or 0) / ra if isinstance(ra, (int, float)) and ra > 0 else None
+    p = s.get('passes', 0)
+    ra_txt = '—' if ra is None else ra
+    if not isinstance(rs, (int, float)) or not isinstance(ra, (int, float)) or ra <= 0:
+        return '—', f'合格 {p} / 应计 {ra_txt}', '排名成功率：—（应计次数为 0，暂无比例）'
+    return f'{rs * 100:.1f}%', f'合格 {p} / 应计 {ra}', f'排名成功率：{rs * 100:.6f}%（{p}/{ra}）'
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -183,7 +196,7 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                         if s.get('rank') is not None and s.get('sufficient_sample') is not False and hkey(s) not in official_keys:
                             official_keys.append(hkey(s))
                     assert official_keys, hist_api['stats']
-                    assert '同口径分组内按实际成功率排名，有效交卷 ≥ 3 进入正式榜' in page.locator('#homeBoardTitle').locator('..').text_content()
+                    assert '同口径分组内按排名成功率排名，有效交卷 ≥ 3 进入正式榜' in page.locator('#homeBoardTitle').locator('..').text_content()
                     expect(page.locator('#homeBoardPicker')).to_be_visible()
                     page.locator('#homeBoardGroup').select_option(official_keys[0])
                     keys = page.locator('.home-board-row').evaluate_all('els => els.map(e => e.dataset.groupKey)')
@@ -191,11 +204,13 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     exp_off = [s for s in hist_api['stats'] if hkey(s) == official_keys[0] and s.get('rank') is not None and s.get('sufficient_sample') is not False][:5]
                     assert page.locator('.home-board-row .board-rank').all_text_contents() == [str(s['rank']) for s in exp_off]
                     assert page.locator('.home-board-row').evaluate_all('els => els.map(e => e.dataset.rank)') == [str(s['rank']) for s in exp_off]
-                    assert page.locator('.home-board-row .board-rate b').all_text_contents() == [
-                        f"{(s['success_rate'] if s.get('success_rate') is not None else s.get('pass_rate')) * 100:.1f}%" for s in exp_off]
+                    exp_rates = [expected_home_rank(s) for s in exp_off]
+                    assert page.locator('.home-board-row .board-rate b').all_text_contents() == [r[0] for r in exp_rates]
                     for row, s in zip(page.locator('.home-board-row').all(), exp_off):
-                        assert row.locator('.board-rate small').text_content() == f"合格 {s['passes']} / 测试 {s['rounds']}"
-                    assert '按实际成功率（通过/测试次数）排名，仅展示达到门槛的正式 Top 5' in page.locator('#homeBoardScope').text_content()
+                        b_txt, s_txt, t_txt = expected_home_rank(s)
+                        assert row.locator('.board-rate small').text_content() == s_txt
+                        assert row.locator('.board-rate').get_attribute('title') == t_txt
+                    assert '按排名成功率（合格 / 应计）排名，仅展示达到门槛的正式 Top 5' in page.locator('#homeBoardScope').text_content()
                     if len(official_keys) > 1:
                         page.locator('#homeBoardGroup').select_option(official_keys[1])
                         keys2 = page.locator('.home-board-row').evaluate_all('els => els.map(e => e.dataset.groupKey)')
@@ -383,17 +398,21 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     def top5_history(route):
                         data = copy.deepcopy(hist_api)
 
-                        def st(model, rank, sufficient, sr, pr, passes, rounds, tid='led-chaser', tv=1, lim=1200):
+                        miss = object()
+
+                        def st(model, rank, sufficient, sr, pr, passes, rounds, tid='led-chaser', tv=1, lim=1200, ra=miss, rsr=miss):
                             return dict(model=model, name=model, effort='high', rank=rank, sufficient_sample=sufficient,
                                         success_rate=sr, pass_rate=pr, passes=passes, valid_lanes=rounds, rounds=rounds,
+                                        rank_attempts=(rounds if ra is miss else ra),
+                                        rank_success_rate=(sr if rsr is miss else rsr),
                                         task_id=tid, task_version=tv, score_version=3, limit=lim,
                                         task_title='五灯流水板' if tid == 'led-chaser' else '测试赛题',
                                         median_score=80, median_seconds=100, wins=1, losses=1, draws=0)
 
                         items_a = [
                             st('obs_decoy_model', None, False, 1.0, 1.0, 1, 2),
-                            st('tie_a_model', 1, True, 0.5, 1.0, 2, 4),
-                            st('tie_b_model', 1, True, 0.5, 1.0, 2, 4),
+                            st('tie_a_model', 1, True, 0.5, 1.0, 2, 4, ra=8, rsr=0.25),
+                            st('tie_b_model', 1, True, 0.5, 1.0, 2, 4, ra=8, rsr=0.25),
                             st('third_model', 3, True, 0.4, 0.5, 2, 5),
                             st('fourth_model', 4, True, 0.25, 0.3, 1, 4),
                             st('fifth_model', 5, True, 0.2, 0.5, 1, 5),
@@ -401,8 +420,13 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                             st('obs_tail_model', None, False, 0.9, 1.0, 1, 3),
                         ]
                         legacy = st('legacy_cached_model', None, True, 0.3, 0.6, 3, 10, tid='led-chaser', tv=2, lim=1200)
-                        del legacy['rank']
-                        items_b = [st('tv2_ranked_model', 1, True, 0.8, 1.0, 4, 5, tid='led-chaser', tv=2, lim=1200), legacy]
+                        del legacy['rank'], legacy['rank_attempts'], legacy['rank_success_rate']
+                        items_b = [
+                            st('tv2_ranked_model', 1, True, 0.8, 1.0, 43, 108, tid='led-chaser', tv=2, lim=1200, ra=108, rsr=43/108),
+                            st('tv2_frac_41103', 2, True, 0.5, 1.0, 41, 103, tid='led-chaser', tv=2, lim=1200, ra=103, rsr=41/103),
+                            st('tv2_null_rate', 3, True, 0.75, 0.0, 0, 4, tid='led-chaser', tv=2, lim=1200, ra=0, rsr=None),
+                            legacy,
+                        ]
                         items_c = [st('obs_only_limit_model', None, False, 1.0, 1.0, 2, 2, tid='led-chaser', tv=1, lim=1800)]
                         data['stats'] = items_a + items_b + items_c
                         route.fulfill(status=200, content_type='application/json; charset=utf-8', body=json.dumps(data, ensure_ascii=False))
@@ -425,8 +449,9 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
                     assert 'obs_decoy_model' not in t5p.locator('#homeLeaderboard').text_content()
                     assert 'sixth_model' not in t5p.locator('#homeLeaderboard').text_content()
                     tie_rate = t5p.locator('.home-board-row[data-model="tie_a_model"] .board-rate')
-                    assert tie_rate.locator('b').text_content() == '50.0%'
-                    assert tie_rate.locator('small').text_content() == '合格 2 / 测试 4'
+                    assert tie_rate.locator('b').text_content() == '25.0%'
+                    assert tie_rate.locator('small').text_content() == '合格 2 / 应计 8'
+                    assert tie_rate.get_attribute('title') == '排名成功率：25.000000%（2/8）'
                     more_note = t5p.locator('#homeLeaderboard .home-board-more-note')
                     assert more_note.count() == 1 and more_note.get_attribute('class').find('home-board-row') == -1
                     assert '另有 2 组样本不足' in more_note.text_content()
@@ -440,9 +465,25 @@ with tempfile.TemporaryDirectory() as tmp, arena.ThreadingHTTPServer(('127.0.0.1
 
                     t5p.locator('#homeBoardGroup').select_option(opt_vals[1])
                     b_rows = t5p.locator('.home-board-row')
-                    assert b_rows.count() == 2
-                    assert b_rows.evaluate_all('els => els.map(e => e.dataset.taskVersion)') == ['2', '2']
+                    assert b_rows.count() == 4
+                    assert b_rows.evaluate_all('els => els.map(e => e.dataset.model)') == [
+                        'tv2_ranked_model', 'tv2_frac_41103', 'tv2_null_rate', 'legacy_cached_model']
+                    assert b_rows.evaluate_all('els => els.map(e => e.dataset.taskVersion)') == ['2', '2', '2', '2']
                     assert all(k == opt_vals[1] for k in b_rows.evaluate_all('els => els.map(e => e.dataset.groupKey)'))
+                    r_43108 = t5p.locator('.home-board-row[data-model="tv2_ranked_model"] .board-rate')
+                    r_41103 = t5p.locator('.home-board-row[data-model="tv2_frac_41103"] .board-rate')
+                    assert r_43108.locator('b').text_content() == r_41103.locator('b').text_content() == '39.8%'
+                    assert r_43108.get_attribute('title') == '排名成功率：39.814815%（43/108）'
+                    assert r_41103.get_attribute('title') == '排名成功率：39.805825%（41/103）'
+                    assert r_43108.locator('small').text_content() == '合格 43 / 应计 108'
+                    assert r_41103.locator('small').text_content() == '合格 41 / 应计 103'
+                    r_null = t5p.locator('.home-board-row[data-model="tv2_null_rate"] .board-rate')
+                    assert r_null.locator('b').text_content() == '—'
+                    assert '%' not in (r_null.get_attribute('title') or '')
+                    assert r_null.locator('small').text_content() == '合格 0 / 应计 0'
+                    r_leg = t5p.locator('.home-board-row[data-model="legacy_cached_model"] .board-rate')
+                    assert r_leg.locator('b').text_content() == '30.0%'
+                    assert r_leg.locator('small').text_content() == '合格 3 / 应计 10'
                     assert t5p.locator('#homeLeaderboard .home-board-more-note').count() == 0
                     assert t5_errors == [], t5_errors
                     t5ctx.close()
